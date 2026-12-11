@@ -668,5 +668,21 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
 
 
+    def test_experimental_copc_writer_options_count_only_when_it_is_on(self):
+        # write_copc() writes experimental_writer and max_extra_depth in every configuration:
+        # with the writer off they change nothing
+        output = self.root / "result_*.copc.laz"
+        report = pylasr.write_copc(str(output)).plan(self.input_file)
+        self.assertEqual(report["status"], "valid")
+        self.assertFalse(self.diagnostics(report, "unmodeled_option"))
+
+        # With the writer on, the planner has no model for it and says so once
+        pipeline = pylasr.write_copc(str(output), experimental_writer=True, max_points_per_chunk=100000)
+        report = pipeline.plan(self.input_file)
+        self.assertEqual(report["status"], "incomplete")
+        options = self.diagnostics(report, "unmodeled_option", "deferred")
+        self.assertEqual([item["option"] for item in options], ["experimental_writer"])
+        self.assertEqual(os.listdir(self.root), [])
+
 if __name__ == "__main__":
     unittest.main()
