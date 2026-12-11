@@ -52,9 +52,9 @@ Raster::Raster(const Raster& raster) : Grid(raster), GDALdataset()
   GDALdataset::set_raster(this->xmin, this->ymax, this->ncols, this->nrows, this->xres);
   buffer = raster.buffer;
   circular = raster.circular;
-  circle_center_x = raster.circle_center_x;
-  circle_center_y = raster.circle_center_y;
-  circle_radius = raster.circle_radius;
+  circle_center_col = raster.circle_center_col;
+  circle_center_row = raster.circle_center_row;
+  circle_hwidth = raster.circle_hwidth;
   aoi = raster.aoi;
   set_nbands(raster.nBands);
   band_names = raster.band_names;
@@ -260,10 +260,20 @@ void Raster::set_chunk(const Chunk& chunk)
   circular = chunk.shape == ShapeType::CIRCLE;
   aoi = chunk.aoi;
 
+  //print("Chunk %.1lf %.1lf %.1lf %.1lf (+%.1lf m)\n", chunk.xmin, chunk.xmax, chunk.ymin, chunk.ymax, chunk.buffer);
+
+  // Adjust the grid to the chunk
+  xmin = ROUNDANY(chunk.xmin - 0.5 * xres, xres) ;
+  ymin = ROUNDANY(chunk.ymin - 0.5 * xres, xres) ;
+  xmax = ROUNDANY(chunk.xmax - 0.5 * xres, xres) + xres;
+  ymax = ROUNDANY(chunk.ymax - 0.5 * yres, yres) + yres;
+
   // Keep the existing pixel-aligned circular mask, located in the original
   // query rather than centred on a grid cropped to the available data: the
-  // chunk bounds used for the grid below are clamped to the extent of the
-  // files, the requested circle is the one query_bounds() returns.
+  // chunk bounds the grid is built from are clamped to the extent of the
+  // files, the requested circle is the one query_bounds() returns. The mask
+  // is the grid the requested circle would have, counted in whole pixels from
+  // the corner of the actual grid so that the test in write() is exact.
   if (circular)
   {
     double qxmin, qymin, qxmax, qymax;
@@ -272,18 +282,10 @@ void Raster::set_chunk(const Chunk& chunk)
     double query_ymin = ROUNDANY(qymin - 0.5 * yres, yres);
     double query_xmax = ROUNDANY(qxmax - 0.5 * xres, xres) + xres;
     double query_ymax = ROUNDANY(qymax - 0.5 * yres, yres) + yres;
-    circle_center_x = (query_xmin + query_xmax) / 2;
-    circle_center_y = (query_ymin + query_ymax) / 2;
-    circle_radius = (query_xmax - query_xmin) / 2;
+    circle_hwidth = std::round((query_xmax - query_xmin) / xres) / 2;
+    circle_center_col = std::round((query_xmin - xmin) / xres) + circle_hwidth;
+    circle_center_row = std::round((ymax - query_ymax) / yres) + std::round((query_ymax - query_ymin) / yres) / 2;
   }
-
-  //print("Chunk %.1lf %.1lf %.1lf %.1lf (+%.1lf m)\n", chunk.xmin, chunk.xmax, chunk.ymin, chunk.ymax, chunk.buffer);
-
-  // Adjust the grid to the chunk
-  xmin = ROUNDANY(chunk.xmin - 0.5 * xres, xres) ;
-  ymin = ROUNDANY(chunk.ymin - 0.5 * xres, xres) ;
-  xmax = ROUNDANY(chunk.xmax - 0.5 * xres, xres) + xres;
-  ymax = ROUNDANY(chunk.ymax - 0.5 * yres, yres) + yres;
 
   //print("Raster %.1lf %.1lf %.1lf %.1lf (+%d pix)\n", xmin, xmax, ymin, ymax, buffer);
 
@@ -499,9 +501,9 @@ bool Raster::write()
           // Remove the buffer but the query is circular
           if (circular)
           {
-            double dx = xmin + col*xres - circle_center_x;
-            double dy = ymax - row*yres - circle_center_y;
-            if (dx*dx + dy*dy > circle_radius*circle_radius) val = NA_F32_RASTER;
+            double dx = new_col - circle_center_col;
+            double dy = new_row - circle_center_row;
+            if (dx*dx + dy*dy > circle_hwidth*circle_hwidth) val = NA_F32_RASTER;
           }
 
           // Stripping the buffer only cuts a rectangular frame. The pixels the buffer points fed

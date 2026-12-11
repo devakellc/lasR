@@ -40,9 +40,10 @@ public:
 private:
   int buffer;
   bool circular;
-  double circle_center_x = 0;
-  double circle_center_y = 0;
-  double circle_radius = 0;
+  // The circular mask of a buffered circular chunk, in pixels of the grid without its buffer
+  double circle_center_col = 0;
+  double circle_center_row = 0;
+  double circle_hwidth = 0;
   std::shared_ptr<const PolygonShape> aoi;
   double extent[4]; // The actual full bbox of the underlying raster which is constant contrary to the grid bbox that correspond to the current chunk
   std::vector<float> data;
