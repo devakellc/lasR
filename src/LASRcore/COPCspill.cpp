@@ -14,6 +14,9 @@
 #include <sys/types.h>
 
 #ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX // windows.h would define min() and max() macros over std::min and std::max
+  #endif
   #include <direct.h>
   #include <io.h>
   #include <windows.h>
