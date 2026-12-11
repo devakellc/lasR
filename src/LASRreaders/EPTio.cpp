@@ -420,7 +420,12 @@ bool EPTio::read_point(Point* p)
 {
   while (true)
   {
-    // Try reading from current tile
+    // Try reading from current tile. LASlib throws when a tile cannot be decoded to its end (a
+    // truncated or corrupt tile, a connection lost in the middle of it), with the name of the tile
+    // in its message. The error ends the run: execute() abandons the chunk and raises the error on
+    // the main thread. The old LASlib ended the tile there without a word, so the chunk silently
+    // lacked the rest of the tile. A tile that cannot be opened at all is still skipped with a
+    // warning, see open_next_tile().
     if (current_tile && current_tile->read_point(p))
     {
       points_read++;
