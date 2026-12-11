@@ -691,7 +691,10 @@ void LASio::write_lax(const std::string& file, bool overwrite, bool embedded, IP
   const char* filechar = const_cast<char*>(file.c_str());
   LASreadOpener lasreadopener;
   lasreadopener.set_file_name(filechar);
-  LASreader* lasreader = lasreadopener.open();
+
+  // LASlib throws its errors (see byebye()): the reader is released on every path
+  struct Closer { void operator()(LASreader* r) const { try { r->close(); } catch (...) {} delete r; } };
+  std::unique_ptr<LASreader, Closer> lasreader(lasreadopener.open());
 
   if (!lasreader)
     throw std::runtime_error("LASlib internal error"); // # nocov
@@ -705,8 +708,6 @@ void LASio::write_lax(const std::string& file, bool overwrite, bool embedded, IP
   // This file is already indexed
   if (lasreader->get_index() && !overwrite)
   {
-    lasreader->close();
-    delete lasreader;
     return;
   }
 
@@ -754,8 +755,7 @@ void LASio::write_lax(const std::string& file, bool overwrite, bool embedded, IP
     }
   }
 
-  lasreader->close();
-  delete lasreader;
+  lasreader.reset();
 
   int minimum_points = 100000;
   int maximum_intervals = -20;
