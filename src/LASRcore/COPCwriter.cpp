@@ -11,6 +11,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__GLIBC__)
+#include <malloc.h> // malloc_trim(), see grow_octree()
+#endif
+
 #include "laswriter_las.hpp"
 #include "lasdefinitions.hpp"
 #include "lascopc.hpp"
@@ -773,22 +777,54 @@ bool COPCwriter::grow_octree()
   octree_growths++;
 
   // A new spill receives the points as they are routed in the new octree.
-  // The previous one is read cell by cell, each cell released once read, so
-  // the two together hold the points once, plus the memory budgets of the
-  // previous one until its last cell is read.
+  // The previous one is read cell by cell, each cell released once read. The
+  // two share the memory budgets of one spill: the write buffers of the
+  // previous one are written out and released before the new one opens, and
+  // the new one may keep in RAM only what the previous one no longer holds
+  // there, a budget that grows back to the full one as the cells of the
+  // previous one are released. The cells are read in the same order as
+  // before, so the output does not change. On disk, the file of the previous
+  // spill is removed only at the end: a rebuild needs room for a second copy
+  // of the points written so far.
   COPCspill* previous = spill;
+  if (!previous->flush_all_write_bufs())
+  {
+    fail(std::string("COPCspill error while the octree was rebuilt: ") + previous->last_error());
+    return false;
+  }
+  const U64 ram_budget = previous->get_ram_budget();
+  auto ram_left = [&]() -> U64 {
+    const U64 held = previous->aggregate_ram_bytes();
+    return (held < ram_budget) ? ram_budget - held : 0;
+  };
+  const U64 previous_ram = previous->aggregate_ram_bytes();
+  const U64 previous_wb = previous->aggregate_write_buf_bytes();
   const U32 point_size = copc_header->point_data_record_length;
   spill = new COPCspill(output_path, point_size,
                         spill_ram_budget,
                         COPCspill::DEFAULT_WRITE_BUF_SIZE,
                         COPCspill::DEFAULT_CHECK_CADENCE,
                         spill_write_buf_budget);
+  spill->set_ram_budget(ram_left());
+  const U64 new_ram_budget = spill->get_ram_budget();
+
+  // What the two spills hold together, after each point, for the debug line
+  // below: the memory a rebuild costs on top of the resident budget.
+  const char* dbg = std::getenv("LASR_COPC_DEBUG_BUDGETS");
+  const bool debug = dbg && *dbg;
+  U64 peak_ram = previous_ram, peak_wb = previous_wb;
 
   // route_or_spill() changes the bytes it is given: a copy of each point.
   std::vector<U8> bytes(point_size);
   auto route_again = [&](const U8* p) -> bool {
     std::memcpy(bytes.data(), p, point_size);
-    return route_or_spill(bytes.data(), point_hash(bytes.data(), point_size), /*start_depth=*/0);
+    if (!route_or_spill(bytes.data(), point_hash(bytes.data(), point_size), /*start_depth=*/0)) return false;
+    if (debug)
+    {
+      peak_ram = std::max(peak_ram, previous->aggregate_ram_bytes() + spill->aggregate_ram_bytes());
+      peak_wb = std::max(peak_wb, previous->aggregate_write_buf_bytes() + spill->aggregate_write_buf_bytes());
+    }
+    return true;
   };
 
   const auto counts = previous->cell_counts();
@@ -811,20 +847,37 @@ bool COPCwriter::grow_octree()
       break;
     }
     previous->drop_octant(cell);
+    spill->set_ram_budget(ram_left());
     routed += n;
   }
   delete previous;
+  spill->set_ram_budget(ram_budget);
+#if defined(__GLIBC__)
+  // The previous spill was released in many blocks of all sizes that glibc
+  // keeps in the process for reuse, and the larger buffers allocated at close
+  // do not fit in them: the process would hold both. Hand them back.
+  malloc_trim(0);
+#endif
   if (!ok) return false;
 
-  if (const char* dbg = std::getenv("LASR_COPC_DEBUG_BUDGETS"); dbg && *dbg)
+  if (debug)
     warning("COPC octree rebuilt (%u): a point fell outside it. New box "
             "x=(%.3f, %.3f) y=(%.3f, %.3f) z=(%.3f, %.3f), %llu points "
-            "routed again\n",
+            "routed again. Spills: budget_ram=%llu budget_wb=%llu "
+            "previous_ram=%llu previous_wb=%llu new_ram_budget=%llu "
+            "peak_ram=%llu peak_wb=%llu\n",
             (unsigned)octree_growths,
             copc_header->min_x, copc_header->max_x,
             copc_header->min_y, copc_header->max_y,
             copc_header->min_z, copc_header->max_z,
-            (unsigned long long)routed);
+            (unsigned long long)routed,
+            (unsigned long long)ram_budget,
+            (unsigned long long)spill_write_buf_budget,
+            (unsigned long long)previous_ram,
+            (unsigned long long)previous_wb,
+            (unsigned long long)new_ram_budget,
+            (unsigned long long)peak_ram,
+            (unsigned long long)peak_wb);
 
   return true;
 }

@@ -117,6 +117,14 @@ public:
   bool spill_dir_exists() const { return spill_dir_created; }
   const std::string& spill_dir_path() const { return spill_dir; }
   U64 aggregate_ram_bytes() const { return agg_ram; }
+  U64 aggregate_write_buf_bytes() const { return agg_write_buf_bytes; }
+
+  // The RAM budget in force, environment override included. A writer that
+  // reads one spill into another (COPCwriter::grow_octree()) gives the new
+  // one only what the old one no longer holds, and raises it as the old one
+  // is released. A lower budget takes effect at the next eviction check.
+  U64 get_ram_budget() const { return ram_budget; }
+  void set_ram_budget(U64 bytes) { ram_budget = bytes; }
 
 private:
   // Single append-only spill log + per-cell extents. Replaces the

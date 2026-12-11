@@ -1039,6 +1039,17 @@ test_that("write_copc rebuilds the octree when a later chunk falls outside it",
   rebuilt = grep("COPC octree rebuilt", out, value = TRUE)
   expect_length(rebuilt, 1L)
   expect_match(rebuilt, paste(n1, "points routed again"), fixed = TRUE)
+
+  # The rebuild holds the memory budgets of one spill, not two: the spill being read wrote out and
+  # released its write buffers before the new one opened, and the new one was given only the RAM
+  # the previous one did not hold. A new spill opened with the full budgets would hold the RAM of
+  # both, about 1.6 MiB here, and the write buffers of both.
+  spills = function(name) as.numeric(sub(paste0(".* ", name, "=([0-9]+).*"), "\\1", rebuilt))
+  expect_equal(spills("budget_ram"), 1024 * 1024)
+  expect_gt(spills("previous_ram"), 0)
+  expect_equal(spills("previous_wb"), 0)
+  expect_equal(spills("new_ram_budget"), max(0, spills("budget_ram") - spills("previous_ram")))
+  expect_lt(spills("peak_ram"), 1.5 * spills("budget_ram"))
   expect_length(grep("stale spill dir", out), 0L)
   expect_length(list.files(dirname(o), pattern = paste0(basename(o), ".copc-spill-")), 0L)
 

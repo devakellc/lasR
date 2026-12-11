@@ -1922,6 +1922,10 @@ write_las = function(ofile = paste0(tempdir(), "/*.las"), filter = "", keep_buff
 #' point falls outside the octree, the writer rebuilds the octree on a larger box and routes again
 #' the points written so far. The output is valid whatever the stages did; each rebuild costs a
 #' second pass over the points already written. A box given in \code{bbox} is never enlarged.
+#' A rebuild stays within the memory budgets above: the points are read back from the spill file
+#' one cell after the other and routed again into a new spill, which keeps in RAM only what the
+#' previous one has released. It needs temporary disk space next to the output for a second copy
+#' of the points written so far, released when the rebuild ends.
 #'
 #' \strong{Collapse heuristic.} The writer absorbs any final octant holding fewer than 100
 #' points into its nearest existing ancestor (cap-aware: skips when the absorption would
