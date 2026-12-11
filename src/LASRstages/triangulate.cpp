@@ -376,10 +376,14 @@ bool LASRtriangulate::write()
 
   progress->done();
 
+  bool success;
+
   #pragma omp critical (write_triangulation)
   {
-    vector.write(triangles);
+    success = vector.write(triangles);
   }
+
+  if (!success) return false;
 
   if (verbose)
   {

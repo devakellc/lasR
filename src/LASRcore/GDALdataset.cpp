@@ -295,6 +295,64 @@ bool GDALdataset::read_file()
 
   return true;
 }
+
+// Flushes the dataset and closes it if nothing else holds it, and tells if GDAL could finish the
+// file. GDAL goes on writing after the last write call returned: the last tiles and the directory
+// of a GeoTIFF, the commit of a GeoPackage, are written when the dataset is flushed and closed.
+// The shared_ptr deleter calls GDALClose() and drops its result, so a disk that filled up there
+// went unnoticed.
+bool GDALdataset::close()
+{
+  if (!dataset) return true;
+
+  layer = nullptr; // owned by the dataset
+
+  // FlushCache() and Close() return an error from GDAL 3.7 only. The error state is per thread
+  // and is set by every failure whatever the version
+  bool ok = true;
+  std::string reason;
+  auto check = [&ok, &reason](bool success)
+  {
+    CPLErr type = CPLGetLastErrorType();
+    if (success && type != CE_Failure && type != CE_Fatal) return;
+    if (ok) reason = CPLGetLastErrorMsg();
+    ok = false;
+  };
+
+  CPLErrorReset();
+
+#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,7,0)
+  check(dataset->FlushCache(false) == CE_None);
+#else
+  dataset->FlushCache();
+  check(true);
+#endif
+
+  // A dataset shared with the other clones of the stage (one file for all the chunks) stays open
+  // for them: the last one to let go closes it
+  if (dataset.use_count() == 1)
+  {
+    CPLErrorReset();
+#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,7,0)
+    check(dataset->Close() == CE_None);
+#endif
+    dataset.reset();
+    check(true);
+  }
+  else
+  {
+    dataset.reset();
+  }
+
+  if (!ok)
+  {
+    last_error = "GDAL failed to finish writing '" + file + "'";
+    if (!reason.empty()) last_error += ": " + reason;
+  }
+
+  return ok;
+}
+
 bool GDALdataset::set_band_name(std::string name, int band)
 {
   if (!check_dataset_is_raster())
