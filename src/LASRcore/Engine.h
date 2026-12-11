@@ -40,6 +40,7 @@ public:
   bool is_parallelized() const;
   bool is_streamable() const;
   bool use_rcapi() const;
+  bool writes_per_chunk_files() const;
   double need_buffer();
   double memory_per_point() const;
   double memory_per_area() const;

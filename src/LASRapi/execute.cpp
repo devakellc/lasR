@@ -26,6 +26,7 @@
 
 #include "Engine.h"
 #include "FileCollection.h"
+#include "ept_partition_gate.h"
 
 #include "DrawflowParser.h"
 
@@ -157,6 +158,27 @@ ReturnType execute(const std::string& config_file)
     bool is_parallelizable = pipeline.is_parallelizable();  // concurrent-files
 
     FileCollection* lascatalog = pipeline.get_catalog(); // the pipeline owns the catalog
+
+    // Split one EPT endpoint into octree cells first, so concurrent files read it in parallel.
+    // The memory budget below then splits any cell, or any other query, that is still too large
+    // for a chunk: its tiles keep the strict ownership of the cell they come from.
+    if (api_internal::should_auto_partition_ept(
+            lascatalog->get_format(), is_parallelizable,
+            use_rcapi, ncpu_outer_loop, pipeline.writes_per_chunk_files()))
+    {
+      int target = api_internal::default_ept_auto_partitions;
+      if (const char* env = getenv("LASR_EPT_PARTITIONS")) {
+        int parsed = 0;
+        try { parsed = std::stoi(env); } catch (...) { parsed = 0; }
+        if (parsed > 0 && parsed <= 4096) {
+          target = parsed;
+        } else {
+          warning("Ignoring invalid LASR_EPT_PARTITIONS=%s (must be 1..4096)\n", env);
+        }
+      }
+      if (!lascatalog->partition_ept(target))
+        throw std::runtime_error(last_error);
+    }
 
     // The chunks held at once are the concurrent files. A concurrent-points run holds one
     size_t point_size = lascatalog->get_point_size();

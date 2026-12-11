@@ -24,11 +24,29 @@ static void requantize(Point* p, const Header& from, const Header* to)
   p->set_Z((int)std::round((p->get_Z() * from.z_scale_factor + from.z_offset - to->z_offset) / to->z_scale_factor));
 }
 
+LASRmultireader::StrictClipDecision LASRmultireader::strict_clip_decide(
+    double px, double py,
+    double xmin, double xmax, double ymin, double ymax,
+    double buffer, double catalog_xmax, double catalog_ymax)
+{
+  const double bxmin = xmin - buffer;
+  const double bxmax = xmax + buffer;
+  const double bymin = ymin - buffer;
+  const double bymax = ymax + buffer;
+  if (px < bxmin || px > bxmax || py < bymin || py > bymax) return DROP;
+  bool owns_x = (px >= xmin) && (px < xmax || (px == xmax && xmax == catalog_xmax));
+  bool owns_y = (py >= ymin) && (py < ymax || (py == ymax && ymax == catalog_ymax));
+  return (owns_x && owns_y) ? CORE : BUFFERED;
+}
+
 LASRmultireader::LASRmultireader()
 {
   header = nullptr;
   current_source = 0;
   streaming = true;
+  chunk_strict_clip = false;
+  catalog_xmax = 0;
+  catalog_ymax = 0;
 }
 
 LASRmultireader::LASRmultireader(const LASRmultireader& other) : Stage(other)
@@ -37,6 +55,9 @@ LASRmultireader::LASRmultireader(const LASRmultireader& other) : Stage(other)
   header = nullptr;
   current_source = 0;
   streaming = other.streaming;
+  chunk_strict_clip = false;
+  catalog_xmax = 0;
+  catalog_ymax = 0;
 }
 
 bool LASRmultireader::set_chunk(Chunk& chunk)
@@ -45,6 +66,9 @@ bool LASRmultireader::set_chunk(Chunk& chunk)
 
   sources.clear();
   current_source = 0;
+  chunk_strict_clip = chunk.strict_clip;
+  catalog_xmax = chunk.catalog_xmax;
+  catalog_ymax = chunk.catalog_ymax;
 
   try
   {
@@ -131,9 +155,25 @@ bool LASRmultireader::process(Point*& point)
       if (current_source > 0 && !same_quantization(others[current_source-1], header))
         requantize(point, others[current_source-1], header);
 
+      // A cell of a partitioned endpoint owns the points of its seams once: the buffer is what the
+      // other cells own, beyond it nothing is read
+      if (chunk_strict_clip)
+      {
+        StrictClipDecision decision = strict_clip_decide(point->get_x(), point->get_y(), xmin, xmax, ymin, ymax, buffer, catalog_xmax, catalog_ymax);
+        if (decision == DROP)
+        {
+          position = AOI_OUTSIDE;
+        }
+        else
+        {
+          position = aoi_position(point->get_x(), point->get_y());
+          if (position != AOI_INSIDE || decision == BUFFERED)
+            point->set_buffered();
+        }
+      }
       // The chunk is the cheapest test and the one that rejects most of a tile's points: the other
       // parts of the area of interest are not this chunk's whatever their position in the area
-      if (in_chunk(point->get_x(), point->get_y()))
+      else if (in_chunk(point->get_x(), point->get_y()))
       {
         position = aoi_position(point->get_x(), point->get_y());
         if (position != AOI_INSIDE || point->inside_buffer(xmin, ymin, xmax, ymax, circular))
@@ -180,12 +220,25 @@ bool LASRmultireader::process(PointCloud*& las)
       if (rescale) requantize(&p, others[i-1], header);
       if (pointfilter.filter(&p)) continue;
 
-      if (!in_chunk(p.get_x(), p.get_y())) continue;
+      if (chunk_strict_clip)
+      {
+        StrictClipDecision decision = strict_clip_decide(p.get_x(), p.get_y(), xmin, xmax, ymin, ymax, buffer, catalog_xmax, catalog_ymax);
+        if (decision == DROP) continue;
 
-      AOIposition position = aoi_position(p.get_x(), p.get_y());
-      if (position == AOI_OUTSIDE) continue;
+        AOIposition position = aoi_position(p.get_x(), p.get_y());
+        if (position == AOI_OUTSIDE) continue;
 
-      if (position == AOI_BUFFER || p.inside_buffer(xmin, ymin, xmax, ymax, circular)) p.set_buffered();
+        if (position == AOI_BUFFER || decision == BUFFERED) p.set_buffered();
+      }
+      else
+      {
+        if (!in_chunk(p.get_x(), p.get_y())) continue;
+
+        AOIposition position = aoi_position(p.get_x(), p.get_y());
+        if (position == AOI_OUTSIDE) continue;
+
+        if (position == AOI_BUFFER || p.inside_buffer(xmin, ymin, xmax, ymax, circular)) p.set_buffered();
+      }
       if (!las->add_point(p)) return false;
 
       progress->update(read + source.second->p_count());
