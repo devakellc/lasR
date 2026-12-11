@@ -10,7 +10,9 @@ triangulation_reuse_cloud = function()
     PointSourceID = 1:5,
     ReturnNumber = 1L,
     NumberOfReturns = 1L,
-    Terrain = c(100, 20, 16, 30, 10))
+    Terrain = c(100, 20, 16, 30, 10),
+    # The first point and the last ground vertex belong to an older acquisition.
+    Acquisition = c(1, 2, 2, 2, 1))
   attr(cloud, "crs") = sf::st_crs(32631)$wkt
   cloud
 }
@@ -37,7 +39,10 @@ test_that("triangulations retain their source geometry and interpolation values"
     delete = delete_points(keep_ground()),
     edit = edit_attribute(attribute = "Terrain", value = 999),
     remove = remove_attributes("Terrain"),
-    translate = transform_with(translate))
+    translate = transform_with(translate),
+    # Deletes points 1 and 5: the buffer is compacted from its first point on
+    # and the mesh outlives one of its vertices.
+    keep_latest = keep_latest(res = 1000, window = 0.5, use_attribute = "Acquisition"))
 
   for (name in names(mutations))
   {
@@ -54,7 +59,7 @@ test_that("triangulations retain their source geometry and interpolation values"
 
     points = read_las(ans$write_las)
     points = points[order(points$PointSourceID), ]
-    ids = if (name == "delete") 3L else 2:5
+    ids = switch(name, delete = 3L, keep_latest = 2:4, 2:5)
     expected_z = ifelse(ids == 3L, 5, 0)
     if (name == "translate") expected_z = expected_z + 100
     expect_equal(points$PointSourceID, ids, info = name)
