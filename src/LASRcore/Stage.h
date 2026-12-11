@@ -91,8 +91,19 @@ public:
   virtual bool is_parallelizable() const { return true; }; // concurrent-files
   virtual bool is_parallelized() const { return false; };  // concurrent-points
   virtual bool use_rcapi() const { return false; };
-  virtual bool writes_per_chunk_files() const { return false; }; // output path is a template with '*'
   virtual double need_buffer() const { return 0; };
+
+  // True when the chunks are none of this stage's business: cutting the region of a chunk into
+  // smaller chunks, each read with the buffer need_buffer() asks for, changes nothing in what the
+  // stage returns or writes. The engine cuts a chunk on its own (FileCollection::partition_ept)
+  // only if every stage of the pipeline says so (Engine::is_chunk_agnostic). False by default: a
+  // stage is not handed chunks nobody asked for before it is known to cope with them. It stays
+  // false for a stage that
+  // - reports one result per chunk: a row, a feature, a file, an element of a list;
+  // - decides on the chunk itself, its rank or its extent;
+  // - derives a point or a pixel from more than the buffer it asks for: a triangulation, a cloth,
+  //   a statistic of the whole chunk, an identifier numbered chunk after chunk.
+  virtual bool is_chunk_agnostic() const { return false; };
 
   // Bytes held for a chunk, per point read and per m2 covered. Summed over the pipeline to size it
   virtual double memory_per_point() const { return 0; };
@@ -236,8 +247,9 @@ public:
 
   nlohmann::json to_json() const override;
 
-  // One output file per chunk, named from the chunk: the output path is a template with '*'
-  bool writes_per_chunk_files() const override { return !merged && template_filename.find('*') != std::string::npos; };
+  // One output file per chunk, named from the chunk: the output path is a template with '*'.
+  // Such a stage is never chunk agnostic, see Stage::is_chunk_agnostic()
+  bool writes_per_chunk_files() const { return !merged && template_filename.find('*') != std::string::npos; };
 
 protected:
   bool merged;

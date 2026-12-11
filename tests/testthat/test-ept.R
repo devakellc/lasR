@@ -312,24 +312,24 @@ test_that("EPT auto-partition gate matches all downgrade scenarios",
 {
   gate <- lasR:::.APITEST$cpp_ept_should_auto_partition
 
-  # Positive: EPT + parallelizable + no R callback + outer > 1 + no per-chunk files
-  expect_true(gate("EPTF", TRUE, FALSE, 4, FALSE))
+  # Positive: EPT + parallelizable + no R callback + outer > 1 + no stage that can tell the chunks
+  expect_true(gate("EPTF", TRUE, FALSE, 4, TRUE))
 
   # Downgrade A: pipeline not parallelizable
-  expect_false(gate("EPTF", FALSE, FALSE, 4, FALSE))
+  expect_false(gate("EPTF", FALSE, FALSE, 4, TRUE))
 
   # Downgrade B: pipeline injects R code (use_rcapi)
-  expect_false(gate("EPTF", TRUE, TRUE, 4, FALSE))
+  expect_false(gate("EPTF", TRUE, TRUE, 4, TRUE))
 
   # Downgrade C: only one outer thread requested
-  expect_false(gate("EPTF", TRUE, FALSE, 1, FALSE))
+  expect_false(gate("EPTF", TRUE, FALSE, 1, TRUE))
 
-  # Downgrade D: a stage writes one file per chunk (templated output path)
-  expect_false(gate("EPTF", TRUE, FALSE, 4, TRUE))
+  # Downgrade D: a stage whose result depends on the chunks (one file, row or feature per chunk)
+  expect_false(gate("EPTF", TRUE, FALSE, 4, FALSE))
 
   # Format guard: non-EPT sources are not auto-partitioned
-  expect_false(gate("LASF", TRUE, FALSE, 4, FALSE))
-  expect_false(gate("PCDF", TRUE, FALSE, 4, FALSE))
+  expect_false(gate("LASF", TRUE, FALSE, 4, TRUE))
+  expect_false(gate("PCDF", TRUE, FALSE, 4, TRUE))
 })
 
 test_that("EPT non-parallelizable pipeline still produces correct results",
@@ -936,4 +936,278 @@ test_that("a local EPT tile that cannot be opened is skipped with a warning", {
   expect_match(paste(msg, collapse = "\n"), "Failed to open EPT tile .*1-1-1-0\\.laz")
   expect_gt(ans$npoints, 0)
   expect_lt(ans$npoints, full$npoints)
+})
+
+# ----- What a run returns does not depend on the endpoint being partitioned -----
+#
+# execute.cpp cuts an endpoint into cells only for a pipeline whose stages cannot tell the cells from
+# the chunks the user asked for (Stage::is_chunk_agnostic). ept-test-multi is cut in four cells, at
+# x = 273500 and y = 5274500, and each read below reaches across them.
+
+ept_reads <- list(
+  whole     = function() reader(),
+  rectangle = function() reader_rectangles(273360, 5274360, 273640, 5274640),
+  # Two rectangles across the cells, one inside a cell
+  rectangles = function() reader_rectangles(c(273360, 273420, 273520), c(5274360, 5274420, 5274520),
+                                            c(273560, 273640, 273640), c(5274560, 5274640, 5274640)),
+  # An L that misses the upper right cell
+  polygon   = function() reader(aoi = "POLYGON((273360 5274360, 273640 5274360, 273640 5274480, 273480 5274480, 273480 5274640, 273360 5274640, 273360 5274360))"))
+
+# Number of chunks of a run, from its log
+ept_chunks <- function(pipeline, strategy, ...)
+{
+  log <- tempfile()
+  on.exit(unlink(log))
+  with_strategy(strategy, exec(pipeline, on = ept, log_file = log, ...))
+  as.integer(sub("^ *Chunks: ", "", grep("^ *Chunks: [0-9]+$", readLines(log), value = TRUE)))
+}
+
+# Whether the engine may cut the chunks of a pipeline on its own
+chunk_agnostic <- function(pipeline, ...)
+{
+  json <- lasR:::.APIOPERATIONS$generate_json(pipeline, ept, lasR:::parse_options(ept, NULL, ...))
+  on.exit(unlink(json))
+  lasR:::.APITEST$cpp_pipeline_chunk_agnostic(json)
+}
+
+# Runs the pipeline `make()` builds, sequentially and under concurrent_files(4)
+both_ways <- function(make, ...)
+{
+  list(ser = with_strategy(sequential(), exec(make(), on = ept, ...)),
+       par = with_strategy(concurrent_files(4), exec(make(), on = ept, ...)))
+}
+
+# The values of a raster file, without the name of the file
+raster_values <- function(file) as.vector(terra::values(terra::rast(file)))
+
+test_that("summarise(metrics) returns one row per chunk the user asked for under concurrent_files", {
+  skip_if_not(has_omp_support())
+
+  for (read in ept_reads)
+  {
+    make <- function() read() + summarise(metrics = c("z_mean", "z_max", "count"))
+    expect_false(chunk_agnostic(make()))
+
+    ans <- both_ways(make)
+    expect_equal(ans$par$metrics, ans$ser$metrics)
+    expect_equal(sum(ans$par$metrics$count), ans$par$npoints)
+    expect_equal(ept_chunks(make(), concurrent_files(4)), nrow(ans$ser$metrics))
+  }
+})
+
+test_that("hulls() returns one polygon per chunk the user asked for under concurrent_files", {
+  skip_if_not(has_omp_support())
+
+  # The chunks of several queries are written in the order they complete
+  areas <- function(x) sort(as.numeric(sf::st_area(x)))
+
+  for (read in ept_reads)
+  {
+    make <- function() read() + hulls()
+    expect_false(chunk_agnostic(make()))
+
+    ans <- both_ways(make)
+    expect_equal(nrow(ans$par), nrow(ans$ser))
+    expect_equal(areas(ans$par), areas(ans$ser))
+  }
+
+  # The contour of a triangulation, and the triangulation itself, are one feature per chunk too
+  make <- function() { mesh <- triangulate(filter = keep_ground(), ofile = tempgpkg()); reader() + mesh + hulls(mesh) }
+  ans <- both_ways(make)
+  expect_equal(nrow(ans$par$hulls), 1L)
+  expect_equal(nrow(ans$par$triangulate), nrow(ans$ser$triangulate))
+  expect_equal(areas(ans$par$hulls), areas(ans$ser$hulls))
+})
+
+test_that("callback() returns one value per chunk the user asked for under concurrent_files", {
+  skip_if_not(has_omp_support())
+
+  for (read in ept_reads)
+  {
+    make <- function() read() + callback(function(data) nrow(data), expose = "xyz")
+    expect_false(chunk_agnostic(make()))
+
+    # A pipeline that calls R is not run with concurrent files and says so
+    capture.output(ans <- both_ways(make), type = "message")
+    expect_equal(ans$par, ans$ser)
+  }
+})
+
+test_that("stages that write one file per chunk write the files of a sequential run under concurrent_files", {
+  skip_if_not(has_omp_support())
+
+  # Runs `stage(dir)` after `read` under `strategy` and returns the names of the files it wrote
+  files <- function(read, stage, strategy)
+  {
+    d <- tempfile("ept-template-")
+    dir.create(d)
+    on.exit(unlink(d, recursive = TRUE))
+    with_strategy(strategy, exec(read() + stage(d), on = ept))
+    sort(list.files(d))
+  }
+
+  stages <- list(
+    write_las     = function(d) write_las(file.path(d, "*.las")),
+    write_pcd     = function(d) write_pcd(file.path(d, "*.pcd")),
+    rasterize     = function(d) rasterize(5, "z_p95", ofile = file.path(d, "*.tif")),
+    local_maximum = function(d) local_maximum(5, ofile = file.path(d, "*.gpkg")),
+    multichm      = function(d) multichm(ofile = file.path(d, "*.gpkg")))
+
+  for (name in names(stages))
+  {
+    stage <- stages[[name]]
+    expect_false(chunk_agnostic(reader() + stage(tempdir())), label = paste(name, "to templated files is chunk agnostic"))
+
+    for (read in ept_reads[c("whole", "rectangle", "rectangles")])
+    {
+      ser <- files(read, stage, sequential())
+      par <- files(read, stage, concurrent_files(4))
+      expect_gt(length(ser), 0L)
+      expect_equal(par, ser, label = paste("files of", name))
+    }
+  }
+})
+
+test_that("local_maximum() and multichm() return the tree tops of a sequential run under concurrent_files", {
+  skip_if_not(has_omp_support())
+
+  tops <- function(x) { xyz <- sf::st_coordinates(x); xyz[order(xyz[, 1], xyz[, 2], xyz[, 3]), , drop = FALSE] }
+
+  for (make in list(function() reader() + local_maximum(5), function() reader() + multichm()))
+  {
+    expect_false(chunk_agnostic(make()))
+    ans <- both_ways(make)
+    expect_gt(nrow(ans$ser), 0L)
+    expect_equal(tops(ans$par), tops(ans$ser))
+  }
+})
+
+test_that("stop_if stages decide on the chunks the user asked for under concurrent_files", {
+  skip_if_not(has_omp_support())
+
+  make <- function() stop_if_outside(273360, 5274360, 273490, 5274490) + reader() + rasterize(2, "z_p95")
+  expect_false(chunk_agnostic(make()))
+  expect_equal(ept_chunks(make(), concurrent_files(4)), 1L)
+})
+
+test_that("an endpoint is not partitioned for a stage that a chunk edge would change", {
+  skip_if_not(has_omp_support())
+
+  # Each of these returned something else on the four cells of the endpoint than on the endpoint:
+  # a triangulation or a cloth stops at the edge of the chunk whatever the buffer, a statistic of
+  # the chunk is one of the cell, a window reaches further than the buffer of its stage.
+  dtm <- function(f) { mesh <- triangulate(filter = keep_ground()); reader() + mesh + rasterize(2, mesh, ofile = f) }
+  rasters <- list(
+    dtm      = dtm,
+    windowed = function(f) reader() + rasterize(c(1, 3), "max", ofile = f),
+    pit_fill = function(f) { chm <- rasterize(1, "max"); reader() + chm + pit_fill(chm, ofile = f) },
+    spikefree = function(f) reader() + spikefree(1, ofile = f))
+
+  for (name in names(rasters))
+  {
+    make <- rasters[[name]]
+    f <- c(tempfile(fileext = ".tif"), tempfile(fileext = ".tif"))
+    expect_false(chunk_agnostic(make(f[1])), label = paste(name, "is chunk agnostic"))
+    with_strategy(sequential(), exec(make(f[1]), on = ept))
+    with_strategy(concurrent_files(4), exec(make(f[2]), on = ept))
+    expect_equal(raster_values(f[2]), raster_values(f[1]), label = paste("raster of", name))
+    unlink(f)
+  }
+
+  classes <- list(
+    sor      = function() reader() + classify_with_sor() + summarise(),
+    voxel    = function() reader() + sampling_voxel(2) + summarise())
+
+  for (name in names(classes))
+  {
+    make <- classes[[name]]
+    expect_false(chunk_agnostic(make()), label = paste(name, "is chunk agnostic"))
+    ans <- both_ways(make)
+    expect_equal(ans$par$npoints_per_class, ans$ser$npoints_per_class, label = paste("classes of", name))
+  }
+
+  # The ground classifications do not return the same from one run to the next, or from one
+  # number of threads to another, so there is nothing to compare: they are not agnostic either
+  expect_false(chunk_agnostic(reader() + classify_with_csf() + summarise()))
+  expect_false(chunk_agnostic(reader() + classify_with_ptd() + summarise()))
+
+  # Not checked yet, so not partitioned
+  expect_false(chunk_agnostic(reader() + geometry_features(10, features = "p") + summarise()))
+  expect_false(chunk_agnostic(reader() + classify_with_ivf() + summarise()))
+  expect_false(chunk_agnostic(reader() + transform_crs(32617) + summarise()))
+})
+
+test_that("a streamed raster is not cut where a pixel would get the points of one side only", {
+  skip_if_not(has_omp_support())
+
+  # The cells of the endpoint are not aligned on the pixels. Without a buffer the pixels astride
+  # two cells were written twice, each time from the points of one cell
+  for (op in c("max", "count"))
+  {
+    make <- function(f) reader() + rasterize(1, op, ofile = f)
+    f <- c(tempfile(fileext = ".tif"), tempfile(fileext = ".tif"), tempfile(fileext = ".tif"), tempfile(fileext = ".tif"))
+
+    expect_false(chunk_agnostic(make(f[1])))
+    with_strategy(sequential(), exec(make(f[1]), on = ept))
+    with_strategy(concurrent_files(4), exec(make(f[2]), on = ept))
+    expect_equal(raster_values(f[2]), raster_values(f[1]))
+
+    # With the buffer of a pixel the run asks for, both sides of a seam are read: the endpoint is cut
+    expect_true(chunk_agnostic(make(f[3]), buffer = 1))
+    expect_equal(ept_chunks(make(f[3]), concurrent_files(4), buffer = 1), 4L)
+    with_strategy(sequential(), exec(make(f[4]), on = ept, buffer = 1))
+    expect_equal(raster_values(f[3]), raster_values(f[4]))
+    unlink(f)
+  }
+})
+
+test_that("a partitioned endpoint returns what the endpoint read in one chunk returns", {
+  skip_if_not(has_omp_support())
+
+  same_summary <- function(par, ser)
+  {
+    for (field in c("npoints", "nsingle", "nwithheld", "nsynthetic", "npoints_per_return", "npoints_per_class", "z_histogram", "i_histogram", "epsg"))
+      expect_equal(par[[field]], ser[[field]], label = field)
+  }
+
+  # Counts, for every kind of read. The log tells the endpoint was cut indeed
+  cells <- c(whole = 4L, rectangle = 4L, rectangles = 9L, polygon = 3L)
+  for (name in names(ept_reads))
+  {
+    make <- function() ept_reads[[name]]() + summarise()
+    expect_true(chunk_agnostic(make()))
+    expect_equal(ept_chunks(make(), concurrent_files(4)), cells[[name]], label = paste("chunks of", name))
+    expect_equal(ept_chunks(make(), sequential()), if (name == "rectangles") 3L else 1L)
+
+    ans <- both_ways(make)
+    same_summary(ans$par, ans$ser)
+  }
+
+  # Stages that work point by point or within the buffer they ask for
+  make <- function()
+  {
+    reader() + delete_points(keep_z_above(795)) + edit_attribute(keep_z_above(815), "UserData", 3L) +
+      add_extrabytes("int", "extra", "an attribute") + remove_attribute("PointSourceID") + set_crs(2949) +
+      classify_with_ipf(1, 2L) + filter_with_grid(1, "max") + keep_latest(5) + sort_points() + summarise()
+  }
+  expect_true(chunk_agnostic(make()))
+  expect_equal(ept_chunks(make(), concurrent_files(4)), 4L)
+  capture.output(ans <- both_ways(make), type = "message") # keep_latest warns about week time
+  same_summary(ans$par, ans$ser)
+
+  # Rasters, pixel by pixel
+  rasters <- list(
+    function(f) reader() + rasterize(2, c("z_p95", "count", "i_mean"), ofile = f),
+    function(f) { chm <- rasterize(1, "max"); reader() + chm + focal(chm, 3, fun = "mean", ofile = f) },
+    function(f) ept_reads$rectangles() + rasterize(2, "z_p95", ofile = f),
+    function(f) ept_reads$polygon() + rasterize(2, "z_p95", ofile = f))
+
+  for (make in rasters)
+  {
+    f <- c(tempfile(fileext = ".tif"), tempfile(fileext = ".tif"))
+    expect_true(chunk_agnostic(make(f[1])))
+    expect_gt(ept_chunks(make(f[1]), concurrent_files(4)), ept_chunks(make(f[2]), sequential()))
+    expect_equal(raster_values(f[1]), raster_values(f[2]))
+    unlink(f)
+  }
 })

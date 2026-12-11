@@ -159,12 +159,13 @@ ReturnType execute(const std::string& config_file)
 
     FileCollection* lascatalog = pipeline.get_catalog(); // the pipeline owns the catalog
 
-    // Split one EPT endpoint into octree cells first, so concurrent files read it in parallel.
+    // Split one EPT endpoint into octree cells first, so concurrent files read it in parallel,
+    // provided no stage can tell these cells from the chunks the user asked for.
     // The memory budget below then splits any cell, or any other query, that is still too large
     // for a chunk: its tiles keep the strict ownership of the cell they come from.
     if (api_internal::should_auto_partition_ept(
             lascatalog->get_format(), is_parallelizable,
-            use_rcapi, ncpu_outer_loop, pipeline.writes_per_chunk_files()))
+            use_rcapi, ncpu_outer_loop, pipeline.is_chunk_agnostic()))
     {
       int target = api_internal::default_ept_auto_partitions;
       if (const char* env = getenv("LASR_EPT_PARTITIONS")) {

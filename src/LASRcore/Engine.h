@@ -40,7 +40,7 @@ public:
   bool is_parallelized() const;
   bool is_streamable() const;
   bool use_rcapi() const;
-  bool writes_per_chunk_files() const;
+  bool is_chunk_agnostic();
   double need_buffer();
   double memory_per_point() const;
   double memory_per_area() const;
@@ -65,6 +65,7 @@ private:
   bool run_streamed();
   bool run_loaded();
   void clean();
+  double required_buffer(bool streamable_stages) const;
 
 private:
   int ncpu;

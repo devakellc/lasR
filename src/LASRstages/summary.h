@@ -16,6 +16,8 @@ public:
   bool process(Point*& p) override;
   bool process(PointCloud*& las) override;
   bool is_streamable() const override { return !metrics_engine.active(); }
+  // The counts add up whatever the chunks. The metrics are one row per chunk
+  bool is_chunk_agnostic() const override { return !metrics_engine.active(); }
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "summary"; }
 

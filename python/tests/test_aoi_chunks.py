@@ -155,5 +155,45 @@ class TestAOIPartsOwnTheirChunks(unittest.TestCase):
             self.assertLessEqual(reach, BOX + window, "the chunk reaches past the ring")
 
 
+# The four tile EPT of the R package: under concurrent files it is read as four octree cells
+EPT_FOUR_TILES = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "inst", "extdata", "ept-test-multi", "ept.json"
+)
+
+
+class TestTheCellsOfAnEPTAreNotChunks(unittest.TestCase):
+    """An EPT endpoint is cut into cells to be read by several threads. They are not the chunks the
+    user asked for: a stage that reports one result per chunk must not report one per cell."""
+
+    def setUp(self):
+        if not PYLASR_AVAILABLE:
+            self.skipTest("pylasr not available")
+        if not os.path.exists(EPT_FOUR_TILES):
+            self.skipTest("the EPT fixture of the R package is not available")
+        if not pylasr.has_omp_support():
+            self.skipTest("pylasr was built without OpenMP")
+
+    def summary(self, concurrent_files, **kwargs):
+        pipeline = pylasr.Pipeline()
+        pipeline += pylasr.summarise(**kwargs)
+        if concurrent_files > 1:
+            pipeline.set_concurrent_files_strategy(concurrent_files)
+        else:
+            pipeline.set_sequential_strategy()
+        result = pipeline.execute([EPT_FOUR_TILES])
+        self.assertTrue(result["success"], "Pipeline execution failed")
+        stages = {}
+        for item in result["data"]:
+            stages.update(item)
+        return stages["summary"]
+
+    def test_metrics_are_one_row_per_chunk_asked_for(self):
+        sequential = self.summary(1, metrics=["count", "z_max"])
+        concurrent = self.summary(4, metrics=["count", "z_max"])
+        self.assertEqual(len(sequential["metrics"]["count"]), 1)
+        self.assertEqual(concurrent["metrics"], sequential["metrics"])
+        self.assertEqual(concurrent["npoints"], sequential["npoints"])
+
+
 if __name__ == "__main__":
     unittest.main()

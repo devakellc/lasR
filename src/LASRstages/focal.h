@@ -9,6 +9,8 @@ public:
   LASRfocal() = default;
   bool process() override;
   double need_buffer() const override { return size; };
+  // The window of a pixel lies within the buffer, where the raster it reads is complete
+  bool is_chunk_agnostic() const override { return !writes_per_chunk_files(); };
   bool connect(const std::list<std::unique_ptr<Stage>>&, const std::string& uuid) override;
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "focal"; }

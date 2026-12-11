@@ -10,6 +10,7 @@ public:
   bool process(PointCloud*& las) override;
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "add_attribute"; };
+  bool is_chunk_agnostic() const override { return true; }; // edits the schema
 
   // multi-threading
   LASRaddattribute* clone() const override { return new LASRaddattribute(*this); };
@@ -36,6 +37,7 @@ public:
   bool process(PointCloud*& las) override;
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "remove_attributes"; };
+  bool is_chunk_agnostic() const override { return true; }; // edits the schema
 
   // multi-threading
   LASRremoveattributes* clone() const override { return new LASRremoveattributes(*this); };

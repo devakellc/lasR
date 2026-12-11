@@ -9,6 +9,7 @@ public:
   LASRipf() = default;
   bool process(PointCloud*& las) override;
   double need_buffer() const override { return radius; };
+  bool is_chunk_agnostic() const override { return true; }; // the neighbours of a point are within the buffer
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "ipf"; };
 

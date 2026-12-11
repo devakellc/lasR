@@ -16,19 +16,22 @@ constexpr int default_ept_auto_partitions = 32;
 // Returns true iff the engine should call FileCollection::partition_ept
 // before reading the chunk count.
 //
-// Pipelines that write one file per chunk (an output path templated with
-// '*') are never partitioned: partitioning would change the number and the
-// names of the files they write with the parallel strategy, and the files
-// would no longer map to the user's AOIs.
+// The cells are chunks nobody asked for, so the endpoint is partitioned only
+// when no stage of the pipeline can tell (Engine::is_chunk_agnostic, from
+// Stage::is_chunk_agnostic): what a run returns and writes must not depend on
+// the parallel strategy. A stage that reports one result per chunk (a file
+// named from a path templated with '*', a row of metrics, a hull, the value
+// of a callback) keeps the chunks of the user, and so does a stage that has
+// not been checked.
 inline bool should_auto_partition_ept(PathType format,
                                       bool is_parallelizable,
                                       bool use_rcapi,
                                       int ncpu_outer_loop,
-                                      bool writes_per_chunk_files)
+                                      bool chunk_agnostic)
 {
   return is_parallelizable
       && !use_rcapi
-      && !writes_per_chunk_files
+      && chunk_agnostic
       && ncpu_outer_loop > 1
       && format == EPTFILE;
 }

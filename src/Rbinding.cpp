@@ -569,14 +569,14 @@ bool cpp_ept_should_auto_partition(std::string format_signature,
                                    bool is_parallelizable,
                                    bool use_rcapi,
                                    int ncpu_outer_loop,
-                                   bool writes_per_chunk_files)
+                                   bool chunk_agnostic)
 {
   PathType format = UNKNOWNFILE;
   if (format_signature == "EPTF") format = EPTFILE;
   else if (format_signature == "LASF") format = LASFILE;
   else if (format_signature == "PCDF") format = PCDFILE;
   return api_internal::should_auto_partition_ept(
-      format, is_parallelizable, use_rcapi, ncpu_outer_loop, writes_per_chunk_files);
+      format, is_parallelizable, use_rcapi, ncpu_outer_loop, chunk_agnostic);
 }
 
 // Returns 0=DROP, 1=CORE, 2=BUFFERED.
@@ -776,6 +776,21 @@ bool cpp_gdal_path_specific_options()
 #endif
 }
 
+// Whether the engine may cut the chunks of the pipeline that generate_json() wrote in
+// `config_file` on its own (Engine::is_chunk_agnostic), which is what lets execute.cpp partition
+// an EPT endpoint.
+bool cpp_pipeline_chunk_agnostic(std::string config_file)
+{
+  std::ifstream fjson(config_file);
+  if (!fjson.is_open()) Rcpp::stop("Could not open " + config_file);
+  nlohmann::json json;
+  fjson >> json;
+
+  Engine pipeline;
+  if (!pipeline.parse(json["pipeline"], false)) Rcpp::stop(last_error);
+  return pipeline.is_chunk_agnostic();
+}
+
 // EPTio declares it a friend. It puts the result of a tile fetch in the queue of a reader, as a
 // worker thread would have: the tests cannot make a real fetch throw.
 struct EPTioTestAccess
@@ -967,6 +982,7 @@ RCPP_MODULE(tests)
   function("cpp_ept_gdal_options_while_open", &cpp_ept_gdal_options_while_open, "GDAL configuration options while an EPT endpoint is open");
   function("cpp_gdal_path_specific_options", &cpp_gdal_path_specific_options, "GDAL supports path-specific options");
   function("cpp_ept_exec_partitioned", &cpp_ept_exec_partitioned, "Run a pipeline on a partitioned EPT endpoint");
+  function("cpp_pipeline_chunk_agnostic", &cpp_pipeline_chunk_agnostic, "The engine may cut the chunks of a pipeline");
   function("cpp_ept_staged_tiles", &cpp_ept_staged_tiles, "EPT tiles staged in /vsimem/");
   function("cpp_ept_read", &cpp_ept_read, "Read an EPT endpoint with a reader of its own");
   function("cpp_ept_failed_fetch", &cpp_ept_failed_fetch, "Outcome of an EPT tile fetch that threw");

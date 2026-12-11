@@ -22,6 +22,9 @@ public:
   bool set_chunk(Chunk& chunk) override;
   bool need_points() const override { return false; };
   bool is_streamable() const override { return true; };
+  // A point on the edge shared by two chunks cut from one is read as a core point once, see
+  // strict_clip_decide()
+  bool is_chunk_agnostic() const override { return true; };
   void clear(bool) override;
 
   // Per-point ownership under chunk.strict_clip (the cells of FileCollection::partition_ept).

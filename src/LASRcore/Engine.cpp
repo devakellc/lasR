@@ -437,15 +437,20 @@ bool Engine::use_rcapi() const
   return b;
 }
 
-bool Engine::writes_per_chunk_files() const
+bool Engine::is_chunk_agnostic()
 {
   for (auto&& stage : pipeline)
   {
-    if (stage->writes_per_chunk_files())
-      return true;
+    if (!stage->is_chunk_agnostic())
+      return false;
   }
 
-  return false;
+  // A stage is agnostic with the buffer it asks for, and need_buffer() does not count what the
+  // streamable stages ask for: their chunks are the files or the queries of the user, which have
+  // no neighbour to complete. A chunk cut in two has one. A pixel of a streamed raster astride
+  // the cut would be computed from the points of one side only, unless the run has that buffer
+  // anyway (the user asked for it, or another stage needs it).
+  return required_buffer(true) <= need_buffer();
 }
 
 bool Engine::need_points() const
@@ -465,12 +470,19 @@ bool Engine::need_points() const
 
 double Engine::need_buffer()
 {
+  return MAX(buffer, required_buffer(false));
+}
+
+// The buffer the stages ask for, in the units of the points as they are read. The streamable
+// stages are counted on demand only, see is_chunk_agnostic()
+double Engine::required_buffer(bool streamable_stages) const
+{
   double required = 0;
 
   for (auto it = pipeline.rbegin(); it != pipeline.rend(); ++it)
   {
     Stage* stage = it->get();
-    if (!stage->is_streamable())
+    if (streamable_stages || !stage->is_streamable())
     {
       required = MAX(required, stage->need_buffer());
     }
@@ -478,7 +490,7 @@ double Engine::need_buffer()
     required = stage->translate_buffer_to_input(required);
   }
 
-  return MAX(buffer, required);
+  return required;
 }
 
 double Engine::memory_per_point() const
