@@ -652,10 +652,28 @@ bool EPTio::read_point(Point* p)
     // the main thread. The old LASlib ended the tile there without a word, so the chunk silently
     // lacked the rest of the tile. A tile that cannot be opened at all is still skipped with a
     // warning, see open_next_tile().
-    if (current_tile && current_tile->read_point(p))
+    if (current_tile)
     {
-      points_read++;
-      return true;
+      bool read = false;
+      try
+      {
+        read = current_tile->read_point(p);
+      }
+      catch (const std::exception& e)
+      {
+        // A remote tile is decoded from its copy in /vsimem/: the error names the tile instead
+        if (current_vsimem_path.empty()) throw;
+        std::string what = e.what();
+        for (size_t pos = what.find(current_vsimem_path) ; pos != std::string::npos ; pos = what.find(current_vsimem_path, pos + current_label.size()))
+          what.replace(pos, current_vsimem_path.size(), current_label);
+        throw std::runtime_error(what);
+      }
+
+      if (read)
+      {
+        points_read++;
+        return true;
+      }
     }
 
     // Current tile exhausted, try next
@@ -836,6 +854,7 @@ void EPTio::release_current_tile() noexcept
   if (!current_vsimem_path.empty()) VSIUnlink(current_vsimem_path.c_str());
 #endif
   current_vsimem_path.clear();
+  current_label.clear();
 }
 
 size_t EPTio::fetch_threads_started() const
@@ -907,6 +926,7 @@ bool EPTio::open_next_tile()
     // LASlib reads the tile on this thread, the one lasR reads the points on: what LASlib and
     // LASio have to say (a malformed VLR, a truncated file) goes through lasR's messages
     current_tile = new LASio();
+    current_label = label;
 
     try
     {

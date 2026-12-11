@@ -180,9 +180,11 @@ private:
   int64_t total_points;
 
   // Current tile reader. For a remote tile, current_vsimem_path is the /vsimem/ file holding its
-  // bytes: release_current_tile() unlinks it when the tile is closed.
+  // bytes: release_current_tile() unlinks it when the tile is closed. current_label is what a
+  // message calls the tile (tile_label()).
   LASio* current_tile;
   std::string current_vsimem_path;
+  std::string current_label;
   // Remote tiles being fetched ahead of the one that is read, in the order of tile_queue:
   // open_next_tile() keeps `prefetch_depth` of them in flight on the threads of `fetch_pool`, so
   // their downloads overlap each other and the decoding of the current tile. AWS S3 is
