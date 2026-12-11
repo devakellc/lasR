@@ -1,7 +1,9 @@
 #ifndef CHUNK_H
 #define CHUNK_H
 
+#include "CRS.h"
 #include "Shape.h"
+#include <memory>
 #include <string>
 
 struct Chunk
@@ -24,12 +26,29 @@ struct Chunk
     ymax = 0;
     id = 0;
     shape = ShapeType::UNKNOWN;
-    crop_xmin = crop_ymin = crop_xmax = crop_ymax = 0;
+    crs = CRS();
+    aoi = nullptr;
     buffer = 0;
     process = true;
+    is_query = false;
+    qxmin = 0;
+    qymin = 0;
+    qxmax = 0;
+    qymax = 0;
     name.clear();
     main_files.clear();
     neighbour_files.clear();
+  };
+
+  // The region this chunk was asked for, as it reached the collection: xmin..ymax above are clamped
+  // to the extent of the files, which would move and shrink a circle reaching past the data. A chunk
+  // that is a whole file was asked for nothing: it reads its own bounds.
+  void query_bounds(double& bxmin, double& bymin, double& bxmax, double& bymax) const
+  {
+    bxmin = is_query ? qxmin : xmin;
+    bymin = is_query ? qymin : ymin;
+    bxmax = is_query ? qxmax : xmax;
+    bymax = is_query ? qymax : ymax;
   };
 
   // # nocov start
@@ -50,19 +69,16 @@ struct Chunk
   double xmax;
   double ymax;
   double buffer;
-  // Circular query geometry must remain intact. Raster work can still be
-  // limited to its intersection with the file collection's bounding box.
-  double crop_xmin;
-  double crop_ymin;
-  double crop_xmax;
-  double crop_ymax;
-  double raster_xmin() const { return shape == ShapeType::CIRCLE ? crop_xmin : xmin; }
-  double raster_ymin() const { return shape == ShapeType::CIRCLE ? crop_ymin : ymin; }
-  double raster_xmax() const { return shape == ShapeType::CIRCLE ? crop_xmax : xmax; }
-  double raster_ymax() const { return shape == ShapeType::CIRCLE ? crop_ymax : ymax; }
   bool process;
   int id;
   ShapeType shape;
+  CRS crs;
+  std::shared_ptr<const PolygonShape> aoi; // area of interest clipping the chunk, null when there is none
+  bool is_query;      // the chunk comes from a query; the region it was asked for is q* below
+  double qxmin;       // the query's own rectangle, before the clamp to the extent of the files
+  double qymin;
+  double qxmax;
+  double qymax;
   std::string name;
   std::vector<std::string> main_files;
   std::vector<std::string> neighbour_files;

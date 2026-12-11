@@ -55,6 +55,7 @@ Raster::Raster(const Raster& raster) : Grid(raster), GDALdataset()
   circle_center_x = raster.circle_center_x;
   circle_center_y = raster.circle_center_y;
   circle_radius = raster.circle_radius;
+  aoi = raster.aoi;
   set_nbands(raster.nBands);
   band_names = raster.band_names;
   nodata = raster.nodata;
@@ -63,7 +64,7 @@ Raster::Raster(const Raster& raster) : Grid(raster), GDALdataset()
 
 // Copy constructor with bounding box. Creates a raster identical to the input
 // (same number of bands, crs, band names, etc.) but with an extent that is different.
-Raster::Raster(const Raster& raster, const Chunk& chunk) : Grid (chunk.raster_xmin(), chunk.raster_ymin(), chunk.raster_xmax(), chunk.raster_ymax(), raster.get_xres()), GDALdataset()
+Raster::Raster(const Raster& raster, const Chunk& chunk) : Grid (chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax, raster.get_xres()), GDALdataset()
 {
   extent[0] = this->xmin;
   extent[1] = this->ymin;
@@ -257,15 +258,20 @@ void Raster::set_chunk(const Chunk& chunk)
 {
   buffer = std::ceil(chunk.buffer/xres); // buffer in pixel
   circular = chunk.shape == ShapeType::CIRCLE;
+  aoi = chunk.aoi;
 
   // Keep the existing pixel-aligned circular mask, located in the original
-  // query rather than centred on a grid cropped to the available data.
+  // query rather than centred on a grid cropped to the available data: the
+  // chunk bounds used for the grid below are clamped to the extent of the
+  // files, the requested circle is the one query_bounds() returns.
   if (circular)
   {
-    double query_xmin = ROUNDANY(chunk.xmin - 0.5 * xres, xres);
-    double query_ymin = ROUNDANY(chunk.ymin - 0.5 * yres, yres);
-    double query_xmax = ROUNDANY(chunk.xmax - 0.5 * xres, xres) + xres;
-    double query_ymax = ROUNDANY(chunk.ymax - 0.5 * yres, yres) + yres;
+    double qxmin, qymin, qxmax, qymax;
+    chunk.query_bounds(qxmin, qymin, qxmax, qymax);
+    double query_xmin = ROUNDANY(qxmin - 0.5 * xres, xres);
+    double query_ymin = ROUNDANY(qymin - 0.5 * yres, yres);
+    double query_xmax = ROUNDANY(qxmax - 0.5 * xres, xres) + xres;
+    double query_ymax = ROUNDANY(qymax - 0.5 * yres, yres) + yres;
     circle_center_x = (query_xmin + query_xmax) / 2;
     circle_center_y = (query_ymin + query_ymax) / 2;
     circle_radius = (query_xmax - query_xmin) / 2;
@@ -274,10 +280,10 @@ void Raster::set_chunk(const Chunk& chunk)
   //print("Chunk %.1lf %.1lf %.1lf %.1lf (+%.1lf m)\n", chunk.xmin, chunk.xmax, chunk.ymin, chunk.ymax, chunk.buffer);
 
   // Adjust the grid to the chunk
-  xmin = ROUNDANY(chunk.raster_xmin() - 0.5 * xres, xres) ;
-  ymin = ROUNDANY(chunk.raster_ymin() - 0.5 * xres, xres) ;
-  xmax = ROUNDANY(chunk.raster_xmax() - 0.5 * xres, xres) + xres;
-  ymax = ROUNDANY(chunk.raster_ymax() - 0.5 * yres, yres) + yres;
+  xmin = ROUNDANY(chunk.xmin - 0.5 * xres, xres) ;
+  ymin = ROUNDANY(chunk.ymin - 0.5 * xres, xres) ;
+  xmax = ROUNDANY(chunk.xmax - 0.5 * xres, xres) + xres;
+  ymax = ROUNDANY(chunk.ymax - 0.5 * yres, yres) + yres;
 
   //print("Raster %.1lf %.1lf %.1lf %.1lf (+%d pix)\n", xmin, xmax, ymin, ymax, buffer);
 
@@ -448,6 +454,25 @@ bool Raster::write()
   // Write the data to the raster band. If the raster is buffered we only write the main data
   // without the buffer
   CPLErr err;
+
+  // The area-of-interest mask does not depend on the band, so it is built once here instead of
+  // once per band inside the loop below
+  int ncols_no_buffer = ncols - 2*buffer;
+  int nrows_no_buffer = nrows - 2*buffer;
+  std::vector<bool> aoi_mask;
+  if (buffer != 0 && aoi != nullptr)
+  {
+    aoi_mask.resize((size_t)ncols_no_buffer*nrows_no_buffer);
+    for (int row = buffer ; row < nrows - buffer ; ++row)
+    {
+      for (int col = buffer ; col < ncols - buffer ; ++col)
+      {
+        size_t idx = (size_t)(row-buffer)*ncols_no_buffer + (col-buffer);
+        aoi_mask[idx] = aoi->contains(x_from_col(col), y_from_row(row));
+      }
+    }
+  }
+
   for (auto i = 1 ; i <= nBands ; ++i)
   {
     if (buffer == 0)
@@ -457,8 +482,6 @@ bool Raster::write()
     else
     {
       //printf("There is a buffer of size %d that need to be removed in the raster\n", buffer);
-      int ncols_no_buffer = ncols - 2*buffer;
-      int nrows_no_buffer = nrows - 2*buffer;
       std::vector<float> data_no_buffer(ncols_no_buffer*nrows_no_buffer);
       std::fill(data_no_buffer.begin(), data_no_buffer.end(), nodata);
       for (int row = buffer ; row < nrows - buffer ; ++row)
@@ -480,6 +503,10 @@ bool Raster::write()
             double dy = ymax - row*yres - circle_center_y;
             if (dx*dx + dy*dy > circle_radius*circle_radius) val = NA_F32_RASTER;
           }
+
+          // Stripping the buffer only cuts a rectangular frame. The pixels the buffer points fed
+          // outside the area of interest are still there and must be discarded as well
+          if (aoi != nullptr && !aoi_mask[(size_t)new_row*ncols_no_buffer + new_col]) val = NA_F32_RASTER;
 
           data_no_buffer[modifiedIndex] = val;
         }

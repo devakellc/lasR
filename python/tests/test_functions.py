@@ -163,6 +163,11 @@ class TestFilteringAndSampling(unittest.TestCase):
         if not PYLASR_AVAILABLE:
             self.skipTest("pylasr not available")
 
+    def test_keep_latest(self):
+        """Test keep_latest pipeline creation"""
+        pipeline = pylasr.keep_latest(res=5.0, window=3600.0)
+        self.assertIsInstance(pipeline, pylasr.Pipeline)
+
     def test_filter_with_grid(self):
         """Test filter_with_grid pipeline creation"""
         pipeline = pylasr.filter_with_grid(1.0, "min", [""])
@@ -208,6 +213,26 @@ class TestGeometricAnalysis(unittest.TestCase):
             use_attribute="Z",
             store_in_attributes="tree_top",
         )
+        self.assertIsInstance(pipeline, pylasr.Pipeline)
+
+    def test_multichm(self):
+        """Test multichm pipeline creation"""
+        pipeline = pylasr.multichm(res=1.0, ws=5.0, min_height=2.0)
+        self.assertIsInstance(pipeline, pylasr.Pipeline)
+
+    def test_multichm_depth_gate(self):
+        """Test multichm pipeline creation with the depth gate"""
+        pipeline = pylasr.multichm(
+            res=1.0, ws=5.0, depth_max=4.0, near_2d=3.0, zmin=3.0,
+            zmin_surface=3.0, lit_union=True, cover_min=0.6, report="zrep",
+        )
+        self.assertIsInstance(pipeline, pylasr.Pipeline)
+
+    def test_random_walker(self):
+        """Test random_walker pipeline creation"""
+        chm = pylasr.rasterize(res=1.0, window=1.0, operators=["max"])
+        seeds = pylasr.local_maximum_raster(chm, ws=5)
+        pipeline = pylasr.random_walker(chm, seeds, max_cr=10.0)
         self.assertIsInstance(pipeline, pylasr.Pipeline)
 
     def test_callback(self):
@@ -408,6 +433,25 @@ class TestReaders(unittest.TestCase):
         )
         self.assertIsInstance(pipeline, pylasr.Pipeline)
 
+    def test_reader_polygons(self):
+        """Test reader_polygons pipeline creation"""
+        pipeline = pylasr.reader_polygons(
+            aoi="POLYGON((0 0, 50 0, 50 50, 0 50, 0 0))",
+        )
+        self.assertIsInstance(pipeline, pylasr.Pipeline)
+
+    def test_reader_polygons_multipolygon(self):
+        """Test reader_polygons with several parts"""
+        pipeline = pylasr.reader_polygons(
+            aoi="MULTIPOLYGON(((0 0, 50 0, 50 50, 0 50, 0 0)),((100 100, 150 100, 150 150, 100 150, 100 100)))",
+        )
+        self.assertIsInstance(pipeline, pylasr.Pipeline)
+
+    def test_reader_polygons_invalid_geometry(self):
+        """Test reader_polygons rejects a non polygonal geometry"""
+        with self.assertRaises(Exception):
+            pylasr.reader_polygons(aoi="POINT(0 0)")
+
 
 class TestCRSOperations(unittest.TestCase):
     """Test CRS operation pipeline functions"""
@@ -425,6 +469,17 @@ class TestCRSOperations(unittest.TestCase):
         """Test set_crs with WKT string"""
         wkt = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]]]'
         pipeline = pylasr.set_crs(wkt)
+        self.assertIsInstance(pipeline, pylasr.Pipeline)
+
+    def test_transform_crs_epsg(self):
+        """Test transform_crs with EPSG code"""
+        pipeline = pylasr.transform_crs(4326)
+        self.assertIsInstance(pipeline, pylasr.Pipeline)
+
+    def test_transform_crs_wkt(self):
+        """Test transform_crs with WKT string"""
+        wkt = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]]]'
+        pipeline = pylasr.transform_crs(wkt)
         self.assertIsInstance(pipeline, pylasr.Pipeline)
 
 
