@@ -125,7 +125,10 @@ ReturnType execute(const std::string& config_file)
   bool independent_files = processing_options.value("independent_files",
       json_pipeline[0].value("independent_files", false));
   if (independent_files && (processing_options.value("buffer", 0.0) != 0 || chunk_size != 0))
+  {
+    if (flog) fclose(flog);
     throw std::invalid_argument("independent_files requires buffer = 0 and chunk = 0");
+  }
   json_pipeline[0]["independent_files"] = independent_files;
 
   // Check some multithreading stuff
