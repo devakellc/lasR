@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -786,12 +787,16 @@ bool COPCwriter::grow_octree()
   // before, so the output does not change. On disk, the file of the previous
   // spill is removed only at the end: a rebuild needs room for a second copy
   // of the points written so far.
-  COPCspill* previous = spill;
-  if (!previous->flush_all_write_bufs())
+  if (!spill->flush_all_write_bufs())
   {
-    fail(std::string("COPCspill error while the octree was rebuilt: ") + previous->last_error());
+    fail(std::string("COPCspill error while the octree was rebuilt: ") + spill->last_error());
     return false;
   }
+  // From here the previous spill belongs to this function, which deletes it
+  // on every way out, an exception included: its destructor removes its
+  // directory, which would otherwise stay on disk.
+  std::unique_ptr<COPCspill> previous(spill);
+  spill = nullptr;
   const U64 ram_budget = previous->get_ram_budget();
   auto ram_left = [&]() -> U64 {
     const U64 held = previous->aggregate_ram_bytes();
@@ -850,7 +855,7 @@ bool COPCwriter::grow_octree()
     spill->set_ram_budget(ram_left());
     routed += n;
   }
-  delete previous;
+  previous.reset();
   spill->set_ram_budget(ram_budget);
 #if defined(__GLIBC__)
   // The previous spill was released in many blocks of all sizes that glibc
