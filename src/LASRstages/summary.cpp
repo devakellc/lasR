@@ -164,6 +164,11 @@ void LASRsummary::sort(const std::vector<int>&)
     for (size_t i = 0 ; i < pair.second.size() ; i++) ordered[i] = pair.second[order[i]];
     pair.second.swap(ordered);
   }
+
+  // The ids follow their rows: they keep describing the table, and sorting again changes nothing.
+  std::vector<int> ordered_ids(metric_chunk_ids.size());
+  for (size_t i = 0 ; i < order.size() ; i++) ordered_ids[i] = metric_chunk_ids[order[i]];
+  metric_chunk_ids.swap(ordered_ids);
 }
 
 void LASRsummary::merge_maps(std::map<int, uint64_t>& map1, const std::map<int, uint64_t>& map2)
