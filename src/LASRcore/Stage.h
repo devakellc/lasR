@@ -12,6 +12,9 @@
 #include <string>
 #include <map>
 #include <list>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 // lasR
 #include "PointCloud.h"
@@ -198,8 +201,47 @@ protected:
   // the points of the requested circle it leaves out would be taken for buffer points
   bool in_buffer(Point* p) const
   {
-    if (clip_to_chunk) return p->inside_buffer(qxmin, qymin, qxmax, qymax, circular);
-    return p->inside_buffer(xmin, ymin, xmax, ymax, circular);
+    if (!clip_to_chunk) return p->inside_buffer(xmin, ymin, xmax, ymax, circular);
+    if (qrounding == 0 && qcarried == 0) return p->inside_buffer(qxmin, qymin, qxmax, qymax, circular);
+
+    // The region was moved with the points (Chunk::move_query()), and the moved coordinates were
+    // stored rounded to their storage unit: a point of the region may be stored a little outside it.
+    // The region is grown by as much, in the units the coordinates are stored in now. A buffer point
+    // stored within that margin is taken for a point of the region, never one of the region for a
+    // buffer point
+    double x = p->get_x();
+    double y = p->get_y();
+    double ux = storage_unit(p, AttributeCore::X, x);
+    double uy = storage_unit(p, AttributeCore::Y, y);
+    double carried = qcarried * std::max(ux, uy);
+    double mx = qrounding * ux + carried + EPSILON;
+    double my = qrounding * uy + carried + EPSILON;
+    if (x < qxmin - mx || x > qxmax + mx) return true;
+    if (y < qymin - my || y > qymax + my) return true;
+
+    if (circular)
+    {
+      double cx = (qxmin + qxmax) / 2;
+      double cy = (qymin + qymax) / 2;
+      double radius = (qxmax - qxmin) / 2 + std::hypot(qrounding * ux, qrounding * uy) + carried + EPSILON;
+      double dx = cx - x;
+      double dy = cy - y;
+      return dx * dx + dy * dy > radius * radius;
+    }
+
+    return false;
+  };
+
+  // The distance between two values a coordinate can be stored as, around 'value': the scale factor
+  // of an integer coordinate, the spacing of the floats there for a float. A double stores the value
+  // it is given
+  static double storage_unit(const Point* p, AttributeCore axis, double value)
+  {
+    const Attribute& attribute = p->schema->attributes[axis];
+    if (attribute.type == AttributeType::INT32) return attribute.scale_factor;
+    if (attribute.type != AttributeType::FLOAT) return 0;
+    float v = std::fabs(static_cast<float>(value));
+    return (double)std::nextafter(v, std::numeric_limits<float>::infinity()) - v;
   };
 
 protected:
@@ -217,6 +259,9 @@ protected:
   double qymin;
   double qxmax;
   double qymax;
+  // How far the stages that moved the region may have stored its points outside it, see Chunk
+  double qrounding;
+  double qcarried;
   std::shared_ptr<const PolygonShape> aoi;
   bool verbose;
   CRS crs;

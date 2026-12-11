@@ -1191,6 +1191,13 @@ rasterize = function(res, operators = "max", filter = "", ofile = temptif(), ...
 #' For remote files, COPC and EPT are strongly recommended as they support
 #' efficient spatial streaming (only relevant data is downloaded).
 #'
+#' With a buffer, the stages placed after `transform_with()` or `transform_crs()` tell the points
+#' of a circle from those of its buffer in the moved coordinates, which are stored rounded to their
+#' scale factor (often 1 cm). Not to leave out a point of the circle, they count with it the buffer
+#' points that lie within one storage unit of the moved circle on each axis and, when the move
+#' turns the circle into an ellipse (a shear, a projection that is not conformal), those that lie
+#' between the ellipse and the circle of its longest axis.
+#'
 #' @template param-filter
 #' @param xc,yc,r numeric. Circle centres and radius or radii.
 #' @param xmin,ymin,xmax,ymax numeric. Coordinates of the rectangles

@@ -16,6 +16,8 @@ Stage::Stage()
   qymin = 0;
   qxmax = 0;
   qymax = 0;
+  qrounding = 0;
+  qcarried = 0;
   verbose = false;
   circular = false;
   progress = nullptr;
@@ -42,6 +44,8 @@ Stage::Stage(const Stage& other)
   qymin = other.qymin;
   qxmax = other.qxmax;
   qymax = other.qymax;
+  qrounding = other.qrounding;
+  qcarried = other.qcarried;
   aoi = other.aoi;
   verbose = other.verbose;
   ifile = other.ifile;
@@ -75,6 +79,8 @@ bool Stage::set_chunk(Chunk& chunk)
   qymin = chunk.qymin;
   qxmax = chunk.qxmax;
   qymax = chunk.qymax;
+  qrounding = chunk.qrounding;
+  qcarried = chunk.qcarried;
   return true;
 }
 

@@ -36,6 +36,8 @@ struct Chunk
     qymin = 0;
     qxmax = 0;
     qymax = 0;
+    qrounding = 0;
+    qcarried = 0;
     name.clear();
     main_files.clear();
     neighbour_files.clear();
@@ -59,8 +61,10 @@ struct Chunk
   // centre and its radius, with the move taken as linear around the centre and measured over 'step'.
   // Moving the corners of its box instead would enlarge it under a rotation and reach far outside
   // the files, where a projection may not be defined. 'move(x, y)' moves one point and returns false
-  // when it cannot: the circle then follows the moved chunk too.
-  template <typename Move> void move_query(Move&& move, double step)
+  // when it cannot: the circle then follows the moved chunk too. 'rounding' is how far the stage
+  // stores a moved coordinate from the value it computed, in storage units of its axis (see
+  // qrounding below).
+  template <typename Move> void move_query(Move&& move, double step, double rounding)
   {
     if (!is_query) return;
 
@@ -73,29 +77,46 @@ struct Chunk
     qxmax = xmax;
     qymax = ymax;
 
-    if (shape != ShapeType::CIRCLE || !(step > 0)) return;
+    // The move is measured where the region is for a circle, and for the rounding earlier moves left
+    // in the coordinates, which this one moves too
+    bool measured = false;
+    double gain = 0;
+    double hwidth = 0;
+    double hheight = 0;
+    if ((shape == ShapeType::CIRCLE || qrounding > 0 || qcarried > 0) && step > 0)
+    {
+      double ux = cx + step;
+      double uy = cy;
+      double vx = cx;
+      double vy = cy + step;
+      if (move(cx, cy) && move(ux, uy) && move(vx, vy))
+      {
+        // A linear map turns the circle into an ellipse, and what the stages rebuild from the region
+        // is a circle: centred on the box, of radius half its width, cut to the height of the box.
+        // That circle has to cover the ellipse, so its radius is the semi-major axis of the ellipse
+        // and not half the width of its box: a tilted ellipse reaches further along its own axis
+        // than along x or y. The semi-major axis is the radius times the largest singular value of
+        // the map [a b; c d], its gain. That map is the sum of a scaled rotation and of a scaled
+        // reflection, and its largest singular value is the sum of their two scales, whether it
+        // flips the orientation or not. The height of the box is the height of the ellipse itself
+        double a = (ux - cx) / step;
+        double b = (vx - cx) / step;
+        double c = (uy - cy) / step;
+        double d = (vy - cy) / step;
+        gain = std::hypot((a + d) / 2, (c - b) / 2) + std::hypot((a - d) / 2, (c + b) / 2);
+        hwidth = radius * gain;
+        hheight = radius * std::hypot(c, d);
+        measured = std::isfinite(cx) && std::isfinite(cy) && std::isfinite(hwidth) && std::isfinite(hheight);
+      }
+    }
 
-    double ux = cx + step;
-    double uy = cy;
-    double vx = cx;
-    double vy = cy + step;
-    if (!move(cx, cy) || !move(ux, uy) || !move(vx, vy)) return;
+    // The roundings of the earlier moves, qrounding units on each axis and qcarried in any direction,
+    // are moved with the points: a distance in any direction, multiplied by the gain of this move
+    // (by 1 where it cannot be measured). This move then rounds the coordinates once more
+    qcarried = (measured ? gain : 1) * (qcarried + qrounding * std::sqrt(2.0));
+    qrounding = rounding;
 
-    // A linear map turns the circle into an ellipse, and what the stages rebuild from the region is
-    // a circle: centred on the box, of radius half its width, cut to the height of the box. That
-    // circle has to cover the ellipse, so its radius is the semi-major axis of the ellipse and not
-    // half the width of its box: a tilted ellipse reaches further along its own axis than along x
-    // or y. The semi-major axis is the radius times the largest singular value of the map
-    // [a b; c d]. That map is the sum of a scaled rotation and of a scaled reflection, and its
-    // largest singular value is the sum of their two scales, whether it flips the orientation or
-    // not. The height of the box is the height of the ellipse itself
-    double a = (ux - cx) / step;
-    double b = (vx - cx) / step;
-    double c = (uy - cy) / step;
-    double d = (vy - cy) / step;
-    double hwidth = radius * (std::hypot((a + d) / 2, (c - b) / 2) + std::hypot((a - d) / 2, (c + b) / 2));
-    double hheight = radius * std::hypot(c, d);
-    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(hwidth) || !std::isfinite(hheight)) return;
+    if (shape != ShapeType::CIRCLE || !measured) return;
 
     qxmin = cx - hwidth;
     qymin = cy - hheight;
@@ -131,6 +152,14 @@ struct Chunk
   double qymin;
   double qxmax;
   double qymax;
+  // A stage that moved the region (move_query()) stores the coordinates it moved rounded to the
+  // storage unit of their axis, the scale factor: a point of the moved region may be stored outside
+  // it, by up to qrounding units on each axis for the last move, plus qcarried times the larger of
+  // the two units in any direction for the moves before it. Both are 0 for a region never moved.
+  // qcarried takes the unit of the earlier moves for the unit of the last one: transform_with()
+  // keeps the unit, and so does transform_crs() between projected CRS with integer coordinates.
+  double qrounding;
+  double qcarried;
   std::string name;
   std::vector<std::string> main_files;
   std::vector<std::string> neighbour_files;
