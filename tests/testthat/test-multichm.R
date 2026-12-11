@@ -26,6 +26,8 @@ test_that("the depth gate of multichm keeps and drops the same peaks as the arm"
 })
 
 test_that("a chunk without first returns is an open stand, not an error", {
+  skip_if_not_installed("rlas")
+
   # every return is a second one, so the chunk has no cover to test the gate against
   data <- data.frame(
     X = c(100.5, 101.5, 101.5, 101.5, 100.5, 101.5),
