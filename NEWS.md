@@ -32,6 +32,12 @@
   pipelines and rechecks the target for each input chunk (#243).
 - Fix: summaries retain rows for loaded chunks emptied by preceding stages.
   Empty metrics are missing values, with zero counts, instead of raster nodata.
+- New: opt-in checkpoint and resume for supported local pipelines with separate
+  chunk outputs. R accepts `checkpoint` and `resume` execution options; Python
+  and C++ expose `Pipeline.set_checkpoint()`. Resume verifies inputs, settings,
+  the engine build, and completed outputs before reusing work.
+- Fix: detect point-cloud write and finalization failures before marking a chunk
+  complete, including delayed LAS/LAZ/COPC and PCD flush errors.
 - New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection, rebuilt on a larger box if a stage moved the points out of it. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`. The memory budgets bound the points, not the bookkeeping of the octree, which takes roughly 0.1 to 0.8 byte per point: above a third of a billion points raise `LASR_COPC_RESIDENT_BUDGET` as `?write_copc` explains
 - New: `write_vpc()` writes a 3D `proj:bbox`
 

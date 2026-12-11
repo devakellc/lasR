@@ -270,7 +270,7 @@ bool LASRlaswriter::process(Point*& p)
       // worker thread).
       try
       {
-        lasio->write_point(p);
+        if (!lasio->write_point(p)) return false;
       }
       catch (const std::exception& e)
       {
@@ -432,6 +432,23 @@ bool LASRlaswriter::set_chunk(Chunk& chunk)
   return true;
 }
 
+bool LASRlaswriter::write()
+{
+  // Merged writers stay open across chunks. A separate output must be fully
+  // flushed before Engine::run() can report success for this chunk.
+  if (merged || lasio == nullptr) return true;
+  try
+  {
+    if (lasio->finish()) return true;
+    last_error = "Failed to finalize LAS output: " + ofile;
+  }
+  catch (const std::exception& e)
+  {
+    last_error = e.what();
+  }
+  return false;
+}
+
 void LASRlaswriter::clear(bool last)
 {
   // In clear we are testing:
@@ -442,7 +459,10 @@ void LASRlaswriter::clear(bool last)
   {
     if (lasio)
     {
-      // lasio->close can throw on COPC finalize failure. We must:
+      // lasio->finish throws on COPC finalize failure and returns false when
+      // a LAS file could not be completed (close() would swallow both: it is
+      // the cleanup of destructors). A separate output was already finished
+      // by write(); this finishes a merged one. We must:
       //   (a) record the error,
       //   (b) clean up the lasio pointer regardless,
       //   (c) rethrow so the engine sees the failure.
@@ -450,11 +470,11 @@ void LASRlaswriter::clear(bool last)
       // clear()'s outcome and the parallel executor doesn't check
       // the cleanup either, so a corrupt-then-deleted .copc.laz would
       // be reported to the user as a successful write. We also keep
-      // (a) and (b) to avoid leaking the writer if close throws.
+      // (a) and (b) to avoid leaking the writer if finish throws.
       std::exception_ptr ex_ptr;
       try
       {
-        lasio->close();
+        if (!lasio->finish()) throw std::runtime_error("Failed to finalize LAS output: " + ofile);
       }
       catch (const std::exception& e)
       {

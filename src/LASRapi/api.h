@@ -24,6 +24,8 @@
 #include <Rinternals.h>
 #endif
 
+class Engine;
+
 namespace api
 {
 
@@ -160,6 +162,8 @@ public:
   void set_progress_file(const std::string& path) { opt_progress_file = path; };
   void set_log_file(const std::string& path) { opt_log_file = path; };
   void set_noprocess(const std::vector<bool>&);
+  void set_checkpoint(const std::string& path, bool resume = false)
+  { opt_checkpoint = path; opt_resume = resume; }
 
   bool has_reader() const;
   bool has_catalog() const;
@@ -186,9 +190,35 @@ private:
   std::string opt_profiling_file = "";
   std::string opt_progress_file = "";
   std::string opt_log_file = "";
+  std::string opt_checkpoint = "";
+  bool opt_resume = false;
 };
 
 ReturnType execute(const std::string& config_file);
+
+// 'memory' is the number of bytes the chunks are sized on, 0 to measure what the process may use.
+// A fresh run records it and a resume sizes its chunks on the record, whatever it is given here:
+// the tests use it to resume under another amount of memory than the first run found
+ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory = 0);
+
+// What FileCollection::set_auto_chunk() is given to size the chunks on the memory available
+struct AutoChunk
+{
+  bool sized = false;        // false if the point size or the memory is unknown: the chunks are left as they are
+  bool memory_known = false;
+  double budget = 0;         // bytes a chunk may hold
+  double bytes_per_point = 0;
+  double bytes_per_area = 0;
+};
+
+AutoChunk auto_chunk(const Engine& pipeline, int concurrent_chunks, unsigned long long memory = 0);
+
+// independent_files is a processing option and an option of the build_catalog stage, where the
+// engine reads it: the processing option wins and is written into the stage. Returns false, with
+// last_error set, if it comes with a buffer or a chunk size. execute() and execute_checkpoint()
+// both resolve it here, so a checkpointed run reads it as a run without checkpoint does
+bool resolve_independent_files(const nlohmann::json& processing_options, nlohmann::json& build_catalog);
+
 PipelineInfo pipeline_info(const std::string& config_file);
 
 Pipeline add_attribute(std::string data_type, std::string name, std::string description, double scale = 1, double offset = 0);

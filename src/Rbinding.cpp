@@ -34,6 +34,8 @@ namespace Rcpp
 
 #include <Rcpp.h>
 
+#include <fstream>
+
 using namespace Rcpp;
 
 // Generic tools that could be used by any API
@@ -193,6 +195,8 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   std::string profile_file = "";
   std::string progress_file = "";
   std::string log_file = "";
+  std::string checkpoint = "";
+  bool resume = false;
   std::vector<int> ncores = {1, 0};
   std::vector<bool> noprocess;
 
@@ -213,6 +217,8 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   update_if_present(profile_file, "profile_file");
   update_if_present(progress_file, "progress_file");
   update_if_present(log_file, "log_file");
+  update_if_present(checkpoint, "checkpoint");
+  update_if_present(resume, "resume");
   update_if_present(ncores, "ncores");
   update_if_present(noprocess, "noprocess");
 
@@ -230,6 +236,7 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   p.set_profile_file("");
   p.set_noprocess(noprocess);
   p.set_log_file(log_file);
+  p.set_checkpoint(checkpoint, resume);
   p.set_progress_file(progress_file);
   p.set_profile_file(profile_file);
 
@@ -495,6 +502,22 @@ SEXP cpp_test2(std::vector<std::string> on)
 }
 
 /*
+ * Runs a checkpointed configuration as if the process could use 'memory' bytes. The chunks of a
+ * fresh run are sized on the memory found at start, and a test cannot change what the machine has:
+ * this is how one gets a first run that found another amount of memory than its resume
+ */
+SEXP cpp_test_checkpoint_memory(std::string config_file, double memory)
+{
+  std::ifstream stream(config_file);
+  if (!stream.is_open()) throw std::runtime_error("Could not open the json file containing the pipeline");
+
+  nlohmann::json config;
+  stream >> config;
+
+  return api::execute_checkpoint(config, (unsigned long long)memory);
+}
+
+/*
  * Exists only to test the message queue of print.cpp. Each thread of a team of `ncores` queues `n`
  * messages numbered in the order it queued them, every third one as a warning. With `with_main = false`
  * the main thread queues nothing: it prints nothing while the team runs and everything is delivered
@@ -537,6 +560,7 @@ RCPP_MODULE(tests)
 {
   function("cpp_test1", &cpp_test1, "Test 1");
   function("cpp_test2", &cpp_test2, "Test 2");
+  function("cpp_test_checkpoint_memory", &cpp_test_checkpoint_memory, "Checkpointed run sized on a given amount of memory");
   function("cpp_test_print", &cpp_test_print, "Test of the message queue");
 }
 

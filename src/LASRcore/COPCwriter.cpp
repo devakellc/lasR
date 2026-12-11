@@ -1846,8 +1846,8 @@ I64 COPCwriter::close()
     // but ignore its byte count when finalize failed — the file is partial.
     total = writer_las->close(TRUE);
     // LASwriterLAS::close writes the hierarchy eVLR and returns the bytes
-    // written, at least the header, or FALSE as soon as one write of the
-    // eVLR fails: the file then has no usable hierarchy.
+    // written, at least the header, or -1 when a write failed, the eVLR or
+    // the last LAZ chunk among them: the file then has no usable hierarchy.
     if (finalize_ok && total <= 0)
     {
       finalize_ok = false;
