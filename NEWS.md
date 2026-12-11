@@ -14,6 +14,9 @@
 - Change: a triangulation can no longer be used by a stage placed after `transform_crs()`, where its surface would stay in the source CRS. The pipeline is rejected with an error: add the `triangulate()` stage after the reprojection.
 - Fix: queries outside the data extent no longer crash rasterization when
   only their buffer overlaps the input.
+- Fix: summary metrics remain ordered and safe when a later stage removes
+  all points from a chunk, including height normalization without ground points.
+- Fix: `summarise()` no longer crashes when a metric is named twice: the metric makes one column
 
 # lasR 0.21.1
 
