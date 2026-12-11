@@ -58,6 +58,13 @@ are reported as deferred. A valid report confirms only the checks performed;
 it does not guarantee that processing will succeed. Planning neither changes
 the supplied pipeline nor creates its outputs.
 
+The planner assesses the stages and options it has a model for. Each entry
+of \code{stages} has \code{modeled}, and \code{unmodeled_options} lists the options of the
+stage that its model does not account for. A stage or an option without a
+model, including a processing option, is named in a deferred
+\code{unmodeled_stage} or \code{unmodeled_option} diagnostic and the report is
+incomplete: what the planner does not know never counts as valid.
+
 Positive chunk sizes are unsupported for in-memory inputs (\code{data.frame},
 \code{LAS}, and \code{lasrcloud}). Use file inputs for chunked execution.
 }

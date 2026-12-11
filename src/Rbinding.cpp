@@ -309,6 +309,20 @@ SEXP plan_pipeline(SEXP ptr, std::vector<std::string> on, Rcpp::List with)
 }
 
 /*
+ * For the tests: the stages the engine parses, and the plan of a configuration given as JSON, which
+ * can carry what the R API does not build (a processing option of a later version, for example)
+ */
+std::vector<std::string> registered_stages()
+{
+  return api::registered_stages();
+}
+
+SEXP plan_json(std::string config)
+{
+  return json_to_r(api::pipeline_plan(nlohmann::json::parse(config)));
+}
+
+/*
  * R wrapper to execute the json file
  */
 SEXP execute_pipeline(std::string f)
@@ -552,6 +566,8 @@ RCPP_MODULE(tests)
 {
   function("cpp_test1", &cpp_test1, "Test 1");
   function("cpp_test2", &cpp_test2, "Test 2");
+  function("registered_stages", &registered_stages, "Stages the engine parses");
+  function("plan_json", &plan_json, "Plan a configuration given as JSON");
 }
 
 

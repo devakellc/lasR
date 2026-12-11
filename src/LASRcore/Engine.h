@@ -32,6 +32,7 @@ public:
   Engine(const Engine& other);
   ~Engine();
   bool parse(const nlohmann::json&, bool progress = false, bool inspection = false); // implemented in parser.cpp
+  static std::vector<std::string> stage_names(); // every 'algoname' parse() accepts, implemented in parser.cpp
   nlohmann::json inspection_stages() const;
   bool pre_run();
   bool run();

@@ -34,13 +34,15 @@ struct Report
 
   void add(const std::string& severity, const std::string& code,
            const std::string& message, int index = 0, const std::string& stage = "",
-           const std::string& input = "", const std::string& attribute = "")
+           const std::string& input = "", const std::string& attribute = "",
+           const std::string& option = "")
   {
     json d = {{"severity", severity}, {"code", code}, {"message", message}};
     if (index) d["stage_index"] = index;
     if (!stage.empty()) d["stage"] = stage;
     if (!input.empty()) d["input"] = input;
     if (!attribute.empty()) d["attribute"] = attribute;
+    if (!option.empty()) d["option"] = option;
     data["diagnostics"].push_back(d);
     errors |= severity == "error";
     deferred |= severity == "deferred";
@@ -103,6 +105,101 @@ void nonnegative(const json& obj, const std::string& key, bool positive = false)
   if (obj.at(key).is_null()) throw std::invalid_argument(key + " must be numeric");
 }
 
+// What the planner has a model for: each stage it can assess, with the options that the model
+// accounts for. `algoname`, `uid`, `filter` and `output` are handled for every stage.
+//
+// The planner describes stages from their declaration, so it can only vouch for what is listed
+// here. A stage that Engine::parse() accepts but that has no entry, and an option that is not
+// listed for its stage, are named in a `deferred` diagnostic (unmodeled_stage, unmodeled_option):
+// what the planner does not know makes a plan `incomplete`, never `valid`. The same holds for the
+// processing options. tests/testthat/test-pipeline-plan.R walks Engine::stage_names() against
+// this list, so that a stage registered later cannot be planned `valid` by omission.
+const std::map<std::string, std::set<std::string>>& stage_models()
+{
+  static const std::set<std::string> removal = {"name", "names", "keep"};
+  static const std::map<std::string, std::set<std::string>> models = {
+    {"add_attribute",        {"data_type", "name", "description", "scale", "offset"}},
+    {"add_rgb",              {}},
+    {"aggregate",            {"res", "window", "nmetrics", "call", "env"}},
+    {"build_catalog",        {"type", "files", "buffer", "chunk", "noprocess", "dataframe", "crs", "externalptr"}},
+    {"callback",             {"fun", "args", "expose", "drop_buffer", "no_las_update"}},
+    {"classify_with_csf",    {"slope_smooth", "class_threshold", "cloth_resolution", "iterations", "time_step", "class"}},
+    {"classify_with_ipf",    {"radius", "n", "class"}},
+    {"classify_with_ivf",    {"res_x", "res_y", "res_z", "n", "class"}},
+    {"classify_with_ptd",    {"distance", "angle", "res", "spacing", "max_iter", "class"}},
+    {"classify_with_sor",    {"k", "m", "class"}},
+    {"edit_attribute",       {"attribute", "value"}},
+    {"filter",               {}},
+    {"filter_grid",          {"res", "operator"}},
+    {"focal",                {"connect", "size", "fun"}},
+    {"hulls",                {"connect"}},
+    {"info",                 {}},
+    {"keep_attributes",      removal},
+    {"load_matrix",          {"matrix", "check"}},
+    {"load_raster",          {"file", "band"}},
+    {"local_maximum",        {"connect", "ws", "ws_lut", "ws_lut_min", "ws_lut_step", "min_height", "use_attribute", "record_attributes", "store_in_attribute"}},
+    {"neighborhood_metrics", {"connect", "k", "r", "metrics"}},
+    {"nothing",              {"read", "stream", "loop"}},
+    {"pit_fill",             {"connect", "lap_size", "thr_lap", "thr_spk", "med_size", "dil_radius"}},
+    {"rasterize",            {"connect", "res", "window", "method", "default_value"}},
+    {"reader",               {"xmin", "ymin", "xmax", "ymax", "xcenter", "ycenter", "radius", "aoi", "dataframe", "crs", "accuracy", "externalptr"}},
+    {"region_growing",       {"connect1", "connect2", "th_tree", "th_seed", "th_cr", "max_cr"}},
+    {"remove_attribute",     removal},
+    {"remove_attributes",    removal},
+    {"remove_rgb",           {}},
+    {"sampling_pixel",       {"res", "method", "use_attribute", "shuffle_size"}},
+    {"sampling_poisson",     {"distance", "shuffle_size"}},
+    {"sampling_voxel",       {"res", "method", "shuffle_size"}},
+    {"set_crs",              {"epsg", "wkt"}},
+    {"sort",                 {"spatial"}},
+    {"spikefree",            {"res", "freeze_distance", "height_buffer"}},
+    {"stop_if",              {"condition", "xmin", "ymin", "xmax", "ymax", "index"}},
+    {"summarise",            {"zwbin", "iwbin", "metrics"}},
+    {"svd",                  {"k", "r", "features", "always_up"}},
+    {"transform_with",       {"connect", "operator", "store_in_attribute", "bilinear"}},
+    {"triangulate",          {"max_edge", "use_attribute"}},
+    {"write_las",            {"keep_buffer", "version", "pdrf", "density", "max_depth"}},
+    {"write_lax",            {"embedded", "overwrite"}},
+    {"write_pcd",            {"binary"}},
+    {"write_vpc",            {"absolute_path", "use_gpstime"}},
+    {"xptr",                 {}}
+  };
+  return models;
+}
+
+// The processing options the planner reads or knows to have no effect on what a run does
+const std::set<std::string>& processing_models()
+{
+  static const std::set<std::string> options = {"ncores", "strategy", "buffer", "chunk", "progress", "verbose",
+    "log_file", "profile_file", "progress_file", "checkpoint", "resume"};
+  return options;
+}
+
+// What the planner has no model for in a stage: {"modeled": false} for the stage itself, or the
+// options its model does not account for
+json model_gaps(const json& s)
+{
+  static const std::set<std::string> common = {"algoname", "uid", "filter", "output"};
+  std::string name = s.at("algoname");
+  if (name == "reader_las") name = "reader"; // the parser reads it as a reader
+  const auto model = stage_models().find(name);
+  json gaps = {{"modeled", model != stage_models().end()}, {"unmodeled_options", json::array()}};
+  if (model != stage_models().end())
+    for (const auto& option : s.items())
+      if (!common.count(option.key()) && !model->second.count(option.key())) gaps["unmodeled_options"].push_back(option.key());
+  return gaps;
+}
+
+void report_model_gaps(const json& s, int index, Report& report)
+{
+  const std::string name = s.at("algoname");
+  const json gaps = model_gaps(s);
+  if (!gaps.at("modeled").get<bool>())
+    report.add("deferred", "unmodeled_stage", "Stage '" + name + "' is not modeled by the planner; its requirements, effects on the point cloud and restrictions are not assessed", index, name);
+  for (const auto& option : gaps.at("unmodeled_options"))
+    report.add("deferred", "unmodeled_option", "Option '" + option.get<std::string>() + "' of stage '" + name + "' is not modeled by the planner; its effect is not assessed", index, name, "", "", option.get<std::string>());
+}
+
 bool check_structure(const json& stages, Report& report)
 {
   if (!stages.is_array() || stages.empty())
@@ -117,6 +214,7 @@ bool check_structure(const json& stages, Report& report)
     {
       if (catalog || index != 0) throw std::invalid_argument("build_catalog must occur once, before all stages");
       catalog = true;
+      report_model_gaps(s, 0, report);
       nonnegative(s, "buffer"); nonnegative(s, "chunk");
       continue;
     }
@@ -125,6 +223,7 @@ bool check_structure(const json& stages, Report& report)
     if (uid.empty() || seen.count(uid))
       report.add("error", "duplicate_stage", "Stage identifiers must be nonempty and unique", index, name);
     if (name == "reader" || name == "reader_las") ++readers;
+    report_model_gaps(s, index, report);
     for (const auto& key : {"connect", "connect1", "connect2"})
     {
       if (!s.contains(key)) continue;
@@ -617,6 +716,9 @@ json make_plan(const json& config, Report& report)
     if (stage.is_object() && stage.value("algoname", "") == "build_catalog") report.data["scope"] = "inputs";
   finite_numbers(processing);
   nonnegative(processing, "buffer"); nonnegative(processing, "chunk");
+  for (const auto& option : processing.items())
+    if (!processing_models().count(option.key()))
+      report.add("deferred", "unmodeled_option", "Processing option '" + option.key() + "' is not modeled by the planner; its effect on execution is not assessed", 0, "", "", "", option.key());
   const std::string strategy = processing.value("strategy", "concurrent-points");
   std::vector<int> ncores;
   if (processing.contains("ncores"))
@@ -781,6 +883,7 @@ json make_plan(const json& config, Report& report)
     detail.erase("uid");
     detail["index"] = ++index;
     detail["name"] = name;
+    detail.update(model_gaps(s));
     stage_crs.push_back(CRS(detail.value("crs_wkt", "")));
     detail.erase("crs_wkt");
     detail["crs"] = describe_crs(stage_crs.back(), false);
@@ -833,6 +936,11 @@ json make_plan(const json& config, Report& report)
   return report.finish();
 }
 } // namespace
+
+std::vector<std::string> registered_stages()
+{
+  return Engine::stage_names();
+}
 
 nlohmann::json pipeline_plan(const nlohmann::json& config)
 {

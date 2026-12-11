@@ -231,6 +231,15 @@ requested.
 - Point-dependent results, resource availability during execution, and the
   correctness of user-selected processing parameters remain outside the plan.
 
+The planner describes stages from their declaration, so it only vouches for
+the stages and options it has a model for. Each entry of `stages` has `modeled`,
+and `unmodeled_options` lists the options of the stage that its model does not
+account for. A stage without a model produces a deferred `unmodeled_stage`
+diagnostic and an unknown option, of a stage or of the processing settings, a
+deferred `unmodeled_option` diagnostic that names it in `option`. Such a plan
+is incomplete: a stage or an option added to lasR after the planner was written
+is reported as not assessed instead of being counted as checked.
+
 Read the actual diagnostics for each pipeline. An unsupported or opaque step
 must not be interpreted as a successful check simply because no error was
 found. Planning is independent of execution and does not create a resumable

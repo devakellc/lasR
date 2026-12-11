@@ -191,6 +191,7 @@ private:
 ReturnType execute(const std::string& config_file);
 PipelineInfo pipeline_info(const std::string& config_file);
 nlohmann::json pipeline_plan(const nlohmann::json& config);
+std::vector<std::string> registered_stages(); // every stage the engine parses, by its 'algoname'
 
 Pipeline add_attribute(std::string data_type, std::string name, std::string description, double scale = 1, double offset = 0);
 Pipeline add_rgb();

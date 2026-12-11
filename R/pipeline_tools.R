@@ -126,6 +126,13 @@ address = function(x)
 #' it does not guarantee that processing will succeed. Planning neither changes
 #' the supplied pipeline nor creates its outputs.
 #'
+#' The planner assesses the stages and options it has a model for. Each entry
+#' of `stages` has `modeled`, and `unmodeled_options` lists the options of the
+#' stage that its model does not account for. A stage or an option without a
+#' model, including a processing option, is named in a deferred
+#' `unmodeled_stage` or `unmodeled_option` diagnostic and the report is
+#' incomplete: what the planner does not know never counts as valid.
+#'
 #' Positive chunk sizes are unsupported for in-memory inputs (`data.frame`,
 #' `LAS`, and `lasrcloud`). Use file inputs for chunked execution.
 #'

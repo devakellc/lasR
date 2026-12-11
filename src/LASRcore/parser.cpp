@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <cmath>
+#include <map>
 
 #include "Engine.h"
 #include "FileCollection.h"
@@ -77,6 +79,79 @@ static std::unique_ptr<Stage> create_instance()
   return std::make_unique<T>();
 }
 
+// Every stage the parser accepts, by its 'algoname'. A stage with a function is built from it. A
+// stage without one is built by its own branch of Engine::parse(), which is only reached for a name
+// listed here: the list is what Engine::stage_names() reports, and no stage can be parsed without
+// being on it.
+static const std::map<std::string, std::function<std::unique_ptr<Stage>()>>& stage_registry()
+{
+  static const std::map<std::string, std::function<std::unique_ptr<Stage>()>> registry =
+  {
+    {"add_attribute",        create_instance<LASRaddattribute>},
+    {"add_rgb",              create_instance<LASRaddrgb>},
+    {"build_catalog",        nullptr},
+    {"classify_with_csf",    create_instance<LASRcsf>},
+    {"classify_with_ptd",    create_instance<LASRptd>},
+    {"classify_with_ipf",    create_instance<LASRipf>},
+    {"classify_with_ivf",    create_instance<LASRivf>},
+    {"classify_with_sor",    create_instance<LASRsor>},
+    {"edit_attribute",       create_instance<LASRedit>},
+    {"filter",               create_instance<LASRfilter>},
+    {"filter_grid",          create_instance<LASRfiltergrid>},
+    {"focal",                create_instance<LASRfocal>},
+    {"hulls",                create_instance<LASRboundaries>},
+    {"info",                 create_instance<LASRinfo>},
+    {"keep_attributes",      create_instance<LASRremoveattributes>},
+    {"keep_latest",          create_instance<LASRkeeplatest>},
+    {"load_matrix",          create_instance<LASRloadmatrix>},
+    {"load_raster",          create_instance<LASRloadraster>},
+    {"local_maximum",        create_instance<LASRlocalmaximum>},
+    {"multichm",             create_instance<LASRmultichm>},
+    {"neighborhood_metrics", create_instance<LASRnnmetrics>},
+    {"nothing",              create_instance<LASRnothing>},
+    {"pit_fill",             create_instance<LASRpitfill>},
+    {"random_walker",        nullptr},
+    {"rasterize",            create_instance<LASRrasterize>},
+    {"reader",               nullptr},
+    {"region_growing",       nullptr},
+    {"remove_attribute",     create_instance<LASRremoveattributes>},
+    {"remove_attributes",    create_instance<LASRremoveattributes>},
+    {"remove_rgb",           create_instance<LASRremovergb>},
+    {"sampling_pixel",       create_instance<LASRsamplingpixels>},
+    {"sampling_poisson",     create_instance<LASRsamplingpoisson>},
+    {"sampling_voxel",       create_instance<LASRsamplingvoxels>},
+    {"spikefree",            create_instance<LASRspikefree>},
+    {"set_crs",              create_instance<LASRsetcrs>},
+    {"sort",                 create_instance<LASRsort>},
+    {"stop_if",              nullptr},
+    {"summarise",            create_instance<LASRsummary>},
+    {"svd",                  create_instance<LASRsvd>},
+    {"transform_with",       create_instance<LASRtransformwith>},
+    {"transform_crs",        create_instance<LASRtransformcrs>},
+    {"triangulate",          create_instance<LASRtriangulate>},
+    {"write_las",            create_instance<LASRlaswriter>},
+    {"write_lax",            nullptr},
+    {"write_vpc",            create_instance<LASRvpcwriter>},
+    {"write_pcd",            create_instance<LASRpcdwriter>}
+    #ifdef USING_R
+    ,{"aggregate",           create_instance<LASRaggregate>},
+    {"callback",             create_instance<LASRcallback>},
+    {"xptr",                 create_instance<LASRxptr>}
+    #elif defined(USING_PYTHON)
+    ,{"callback",            create_instance<LASRcallback>}
+    #endif
+  };
+
+  return registry;
+}
+
+std::vector<std::string> Engine::stage_names()
+{
+  std::vector<std::string> names;
+  for (const auto& entry : stage_registry()) names.push_back(entry.first);
+  return names;
+}
+
 static bool inspection_extent_valid(double xmin, double ymin, double xmax, double ymax)
 {
   return std::isfinite(xmin) && std::isfinite(ymin) &&
@@ -132,57 +207,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
   parsed = false;
   pipeline.clear();
 
-  // Create a map of type names to functions that create instances
-  std::unordered_map<std::string, std::function<std::unique_ptr<Stage>()>> factory_map =
-  {
-    {"add_attribute",        create_instance<LASRaddattribute>},
-    {"add_rgb",              create_instance<LASRaddrgb>},
-    {"classify_with_csf",    create_instance<LASRcsf>},
-    {"classify_with_ptd",    create_instance<LASRptd>},
-    {"classify_with_ipf",    create_instance<LASRipf>},
-    {"classify_with_ivf",    create_instance<LASRivf>},
-    {"classify_with_sor",    create_instance<LASRsor>},
-    {"edit_attribute",       create_instance<LASRedit>},
-    {"filter",               create_instance<LASRfilter>},
-    {"filter_grid",          create_instance<LASRfiltergrid>},
-    {"focal",                create_instance<LASRfocal>},
-    {"hulls",                create_instance<LASRboundaries>},
-    {"info",                 create_instance<LASRinfo>},
-    {"keep_attributes",      create_instance<LASRremoveattributes>},
-    {"keep_latest",          create_instance<LASRkeeplatest>},
-    {"load_matrix",          create_instance<LASRloadmatrix>},
-    {"load_raster",          create_instance<LASRloadraster>},
-    {"local_maximum",        create_instance<LASRlocalmaximum>},
-    {"multichm",             create_instance<LASRmultichm>},
-    {"neighborhood_metrics", create_instance<LASRnnmetrics>},
-    {"nothing",              create_instance<LASRnothing>},
-    {"pit_fill",             create_instance<LASRpitfill>},
-    {"rasterize",            create_instance<LASRrasterize>},
-    {"remove_attribute",     create_instance<LASRremoveattributes>},
-    {"remove_attributes",    create_instance<LASRremoveattributes>},
-    {"remove_rgb",           create_instance<LASRremovergb>},
-    {"sampling_pixel",       create_instance<LASRsamplingpixels>},
-    {"sampling_poisson",     create_instance<LASRsamplingpoisson>},
-    {"sampling_voxel",       create_instance<LASRsamplingvoxels>},
-    {"spikefree",            create_instance<LASRspikefree>},
-    {"set_crs",              create_instance<LASRsetcrs>},
-    {"sort",                 create_instance<LASRsort>},
-    {"summarise",            create_instance<LASRsummary>},
-    {"svd",                  create_instance<LASRsvd>},
-    {"transform_with",       create_instance<LASRtransformwith>},
-    {"transform_crs",        create_instance<LASRtransformcrs>},
-    {"triangulate",          create_instance<LASRtriangulate>},
-    {"write_las",            create_instance<LASRlaswriter>},
-    {"write_vpc",            create_instance<LASRvpcwriter>},
-    {"write_pcd",            create_instance<LASRpcdwriter>}
-    #ifdef USING_R
-    ,{"aggregate",           create_instance<LASRaggregate>},
-    {"callback",             create_instance<LASRcallback>},
-    {"xptr",                 create_instance<LASRxptr>}
-    #elif defined(USING_PYTHON)
-    ,{"callback",            create_instance<LASRcallback>}
-    #endif
-  };
+  const auto& registry = stage_registry();
 
   std::string current_stage;
 
@@ -196,8 +221,14 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
 
       if (name == "reader_las") name = "reader"; // for backward compatibility with Drawflow
 
-      auto iter = factory_map.find(name);
-      if (iter != factory_map.end())
+      auto iter = registry.find(name);
+      if (iter == registry.end())
+      {
+        last_error = "Unsupported stage: " + std::string(name.c_str()); // # nocov
+        return false; // # nocov
+      }
+
+      if (iter->second)
       {
         pipeline.push_back(iter->second());
 

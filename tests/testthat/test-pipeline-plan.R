@@ -562,3 +562,100 @@ test_that("collections with an EPT endpoint are deferred as a whole",
     expect_length(report$inputs, length(on))
   }
 })
+
+test_that("every stage the engine registers is modeled by the planner or planned as unassessed",
+{
+  # The stages the planner has a model for. A stage registered in Engine::parse() later is not on
+  # this list: its plan must name it as unassessed and cannot be valid, until a model is written
+  # for it and it is added here.
+  modeled <- c("add_attribute", "add_rgb", "aggregate", "build_catalog", "callback",
+               "classify_with_csf", "classify_with_ipf", "classify_with_ivf", "classify_with_ptd",
+               "classify_with_sor", "edit_attribute", "filter", "filter_grid", "focal", "hulls",
+               "info", "keep_attributes", "load_matrix", "load_raster", "local_maximum",
+               "neighborhood_metrics", "nothing", "pit_fill", "rasterize", "reader",
+               "region_growing", "remove_attribute", "remove_attributes", "remove_rgb",
+               "sampling_pixel", "sampling_poisson", "sampling_voxel", "set_crs", "sort",
+               "spikefree", "stop_if", "summarise", "svd", "transform_with", "triangulate",
+               "write_las", "write_lax", "write_pcd", "write_vpc", "xptr")
+  registered <- lasR:::.APITEST$registered_stages()
+  expect_gt(length(registered), 40L)
+  expect_length(setdiff(modeled, registered), 0L)
+
+  for (name in registered)
+  {
+    # A bare stage is enough: whether the planner knows a stage does not depend on its options
+    stage <- lasR:::.APIOPERATIONS$make_stage(name, list())
+    report <- pipeline_plan(stage, on = plan_fixture())
+    unassessed <- Filter(function(x) identical(x$stage, name),
+                         plan_diagnostics(report, "unmodeled_stage", "deferred"))
+    expect_identical(length(unassessed) > 0L, !(name %in% modeled), info = name)
+    if (!(name %in% modeled)) expect_false(identical(report$status, "valid"), info = name)
+  }
+})
+
+test_that("stages and options the planner does not know keep a plan from being valid",
+{
+  make <- lasR:::.APIOPERATIONS$make_stage
+  known <- make("summarise", list(zwbin = 2, iwbin = 50))
+  report <- pipeline_plan(known, on = plan_fixture())
+  expect_identical(report$status, "valid")
+  expect_true(report$stages[[2]]$modeled)
+  expect_length(report$stages[[2]]$unmodeled_options, 0L)
+
+  # An option added to a stage after the planner was written
+  unknown <- make("summarise", list(zwbin = 2, iwbin = 50, later_option = TRUE))
+  for (report in list(pipeline_plan(unknown, on = plan_fixture()), pipeline_plan(unknown)))
+  {
+    expect_identical(report$status, "incomplete")
+    expect_null(report$valid)
+    diagnostics <- plan_diagnostics(report, "unmodeled_option", "deferred")
+    expect_length(diagnostics, 1L)
+    expect_identical(diagnostics[[1]]$stage, "summarise")
+    expect_identical(diagnostics[[1]]$option, "later_option")
+  }
+  report <- pipeline_plan(unknown, on = plan_fixture())
+  expect_true(report$stages[[2]]$modeled)
+  expect_identical(unlist(report$stages[[2]]$unmodeled_options), "later_option")
+  expect_identical(validate_pipeline(unknown, on = plan_fixture(), stop_on_error = TRUE)$status,
+                   "incomplete")
+
+  # A stage the planner does not know is named even when the engine refuses it too
+  report <- pipeline_plan(make("later_stage", list(a = 1)), on = plan_fixture())
+  expect_identical(report$status, "invalid")
+  diagnostics <- plan_diagnostics(report, "unmodeled_stage", "deferred")
+  expect_length(diagnostics, 1L)
+  expect_identical(diagnostics[[1]]$stage, "later_stage")
+})
+
+test_that("processing and catalog options of a later version are planned as unassessed",
+{
+  # The configuration execution receives, with options the R API of this version cannot set
+  configuration <- function(processing = "", catalog = "")
+  {
+    path <- lasR:::.APIOPERATIONS$generate_json(summarise(), plan_fixture(),
+                                               lasR:::parse_options(plan_fixture(), list()))
+    on.exit(unlink(path), add = TRUE)
+    json <- paste(readLines(path, warn = FALSE), collapse = "\n")
+    json <- sub('("processing"\\s*:\\s*\\{)', paste0("\\1", processing), json)
+    sub('(\\{)(\\s*"algoname"\\s*:\\s*"build_catalog")', paste0("\\1", catalog, "\\2"), json)
+  }
+  plan <- function(...) lasR:::.APITEST$plan_json(configuration(...))
+  codes <- function(report, severity) vapply(plan_diagnostics(report, severity = severity),
+                                             function(x) x$code, character(1))
+
+  expect_identical(plan()$status, "valid")
+
+  # What the independent files mode adds: one processing option, mirrored on the catalog
+  report <- plan(processing = '"independent_files": false,', catalog = '"independent_files": false,')
+  expect_identical(report$status, "incomplete")
+  options <- plan_diagnostics(report, "unmodeled_option", "deferred")
+  expect_length(options, 2L)
+  expect_true(all(vapply(options, function(x) identical(x$option, "independent_files"), logical(1))))
+  expect_setequal(unlist(lapply(options, function(x) x$stage)), "build_catalog")
+
+  # What checkpoint and resume add. Unset, they change nothing; set, the plan defers to execution
+  expect_identical(plan(processing = '"checkpoint": "", "resume": false,')$status, "valid")
+  report <- plan(processing = '"checkpoint": "/data/job", "resume": true,')
+  expect_identical(report$status, "incomplete")
+  expect_identical(codes(report, "deferred"), "checkpoint_validation_deferred")
+})
