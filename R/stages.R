@@ -846,7 +846,9 @@ local_maximum_raster = function(raster, ws, min_height = 2, filter = "", ofile =
 #' @param cover_min numeric. Canopy cover (share of first returns above 2 m) at or above which a stand
 #' is closed. 0 closes every stand, a negative value closes none and keeps the distance filter. The
 #' cover and the first return density used by the column are measured on the chunk's own extent, so
-#' the gate needs return numbers and is sensitive to the chunk size.
+#' the gate needs return numbers and is sensitive to the chunk size. A chunk that holds no first
+#' return has no cover to test: it is not an error, and it is an open stand unless `cover_min` is 0.
+#' Every chunk of a point cloud without return numbers is such a chunk.
 #' @param report character. "z" records the height of the candidate, "zrep" the top of the contiguous
 #' column of returns above it.
 #'
@@ -1622,6 +1624,14 @@ summarise = function(zwbin = 2, iwbin = 50, metrics = NULL, filter = "")
 #' 2.5D Delaunay triangulation. Can be used to build a DTM, a CHM, normalize a point cloud, or any other
 #' application. This stage is typically used as an intermediate process without an output file.
 #' This stage does not modify the point cloud.
+#'
+#' The triangulation retains the coordinates and `use_attribute` values present when this stage
+#' runs. Later stages can reuse it after editing, sorting, or deleting points. To build a surface
+#' from the modified point cloud, add a new `triangulate()` stage after those changes.
+#'
+#' A triangulation cannot be used by a stage placed after \link{transform_crs}: its surface would
+#' remain in the source CRS while the points and the outputs are in the target CRS. Such a pipeline
+#' is rejected with an error. Add the `triangulate()` stage after the reprojection instead.
 #'
 #' @param max_edge numeric. Maximum edge length of a triangle in the Delaunay triangulation. If a
 #' triangle has an edge length greater than this value, it will be removed. If max_edge = 0, no trimming
