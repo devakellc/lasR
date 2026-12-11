@@ -230,13 +230,18 @@ pybind11_add_module(pylasr
   ${LASR_SOURCE_DIR}/src/LASRstages/focal.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/ipf.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/ivf.cpp
+  ${LASR_SOURCE_DIR}/src/LASRstages/keeplatest.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/loadmatrix.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/loadraster.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/localmaximum.cpp
+  ${LASR_SOURCE_DIR}/src/LASRstages/multichm.cpp
+  ${LASR_SOURCE_DIR}/src/LASRstages/multireader.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/nnmetrics.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/nothing.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/ptd.cpp
+  ${LASR_SOURCE_DIR}/src/LASRstages/randomwalker.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/rasterize.cpp
+  ${LASR_SOURCE_DIR}/src/LASRstages/readmixed.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/readlas.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/readpcd.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/readept.cpp
@@ -248,6 +253,7 @@ pybind11_add_module(pylasr
   ${LASR_SOURCE_DIR}/src/LASRstages/spikefree.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/svd.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/transformwith.cpp
+  ${LASR_SOURCE_DIR}/src/LASRstages/transformcrs.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/triangulate.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/writelas.cpp
   ${LASR_SOURCE_DIR}/src/LASRstages/writelax.cpp
