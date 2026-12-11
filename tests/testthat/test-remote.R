@@ -265,3 +265,81 @@ test_that("a GDAL option set by the user wins over the remote EPT tuning and sta
   expect_true(is.na(opts()[["VSI_CACHE"]]))
   expect_equal(opts(tile)[["GDAL_DISABLE_READDIR_ON_OPEN"]], "NO")
 })
+
+test_that("remote EPT tiles are fetched by a few threads that are reused and leave nothing in memory",
+{
+  skip_if_not_installed("httpuv")
+
+  ept_local <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  port   <- httpuv::randomPort()
+  server <- httpuv::startServer("127.0.0.1", port, list(staticPaths = list("/" = dirname(ept_local))))
+  on.exit(httpuv::stopServer(server), add = TRUE)
+  url <- paste0("http://127.0.0.1:", port, "/ept.json")
+
+  old <- Sys.getenv("LASR_EPT_PREFETCH", unset = NA)
+  on.exit(if (is.na(old)) Sys.unsetenv("LASR_EPT_PREFETCH") else Sys.setenv(LASR_EPT_PREFETCH = old), add = TRUE)
+  staged <- function() lasR:::.APITEST$cpp_ept_staged_tiles()
+
+  # Four tiles, two fetched at a time: a thread fetches more than one tile, so that the
+  # connection it has to the server serves the next tile
+  Sys.setenv(LASR_EPT_PREFETCH = "2")
+  out <- lasR:::.APITEST$cpp_ept_read(url, -1)
+  expect_equal(out$npoints, jsonlite::fromJSON(ept_local)$points)
+  expect_gte(out$threads, 1L)
+  expect_lte(out$threads, 2L)
+  expect_length(staged(), 0L)
+
+  # A reader closed while its fetches are in flight frees the tiles they staged
+  Sys.setenv(LASR_EPT_PREFETCH = "4")
+  out <- lasR:::.APITEST$cpp_ept_read(url, 10)
+  expect_equal(out$npoints, 10)
+  expect_length(staged(), 0L)
+
+  # and so does a whole run, sequential or not
+  strategies <- list(sequential())
+  if (has_omp_support()) strategies <- c(strategies, list(concurrent_files(4)))
+  for (strategy in strategies)
+  {
+    ans <- with_strategy(strategy, exec(reader() + summarise(), on = url))
+    expect_gt(ans$npoints, 0)
+    expect_length(staged(), 0L)
+  }
+})
+
+test_that("a remote EPT tile that cannot be fetched is skipped with a warning that hides the query string",
+{
+  skip_if_not_installed("httpuv")
+
+  ept_local <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  d <- tempfile("ept-missing-")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  file.copy(list.files(dirname(ept_local), full.names = TRUE), d, recursive = TRUE)
+  # Not the first tile: the reader opens that one to learn the schema
+  unlink(file.path(d, "ept-data", "1-1-1-0.laz"))
+
+  port   <- httpuv::randomPort()
+  server <- httpuv::startServer("127.0.0.1", port, list(staticPaths = list("/" = d)))
+  on.exit(httpuv::stopServer(server), add = TRUE)
+
+  # The query string of a signed URL is a credential
+  url <- paste0("http://127.0.0.1:", port, "/ept.json?token=SECRET0123456789")
+
+  capture.output(local <- with_strategy(sequential(), exec(reader() + summarise(), on = file.path(d, "ept.json"))), type = "message")
+
+  strategies <- list(sequential())
+  if (has_omp_support()) strategies <- c(strategies, list(concurrent_files(4)))
+  for (strategy in strategies)
+  {
+    msg <- capture.output(ans <- with_strategy(strategy, exec(reader() + summarise(), on = url)), type = "message")
+    msg <- paste(msg, collapse = "\n")
+
+    expect_match(msg, paste0("Failed to open EPT tile http://127\\.0\\.0\\.1:", port, "/ept-data/1-1-1-0\\.laz"))
+    expect_false(grepl("SECRET", msg, fixed = TRUE))
+    expect_false(grepl("token", msg, fixed = TRUE))
+
+    # The other tiles are read, as from the same endpoint on disk
+    expect_equal(ans$npoints, local$npoints)
+    expect_length(lasR:::.APITEST$cpp_ept_staged_tiles(), 0L)
+  }
+})

@@ -892,3 +892,48 @@ test_that("templated write_las on an EPT with seam points has no duplicates unde
   expect_length(ids, n)
   expect_setequal(ids, seq_len(n))
 })
+
+# ----- Tile fetches -----
+#
+# The tiles of a remote endpoint are fetched ahead of the reader by worker threads (see
+# test-remote.R). A local endpoint has no fetch, so cpp_ept_failed_fetch() puts the outcome of
+# one in the queue of a reader as a worker would have.
+
+test_that("a tile fetch that threw is raised where the tile is read, never where the reader is destroyed", {
+  out <- lasR:::.APITEST$cpp_ept_failed_fetch(ept)
+
+  # The reader that needs the tile hears about it, once
+  expect_equal(out$caught, "fetch failed on purpose")
+
+  # and finds its queue in order: it reads on, every point of the endpoint
+  expect_equal(out$npoints, jsonlite::fromJSON(ept)$points)
+
+  # A reader destroyed with fetches it gave up, one that threw and one that staged a tile in
+  # /vsimem/, does not throw (the process would have terminated) and frees the tile
+  expect_true(out$unlinked)
+  expect_length(lasR:::.APITEST$cpp_ept_staged_tiles(), 0L)
+})
+
+test_that("a local EPT endpoint is read without a fetch thread", {
+  out <- lasR:::.APITEST$cpp_ept_read(ept, -1)
+  expect_equal(out$npoints, jsonlite::fromJSON(ept)$points)
+  expect_equal(out$threads, 0L)
+  expect_length(lasR:::.APITEST$cpp_ept_staged_tiles(), 0L)
+})
+
+test_that("a local EPT tile that cannot be opened is skipped with a warning", {
+  d <- tempfile("ept-missing-")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  file.copy(list.files(dirname(ept), full.names = TRUE), d, recursive = TRUE)
+  # Not the first tile: the reader opens that one to learn the schema
+  unlink(file.path(d, "ept-data", "1-1-1-0.laz"))
+  broken <- file.path(d, "ept.json")
+
+  full <- exec(reader() + summarise(), on = ept)
+  msg <- capture.output(ans <- exec(reader() + summarise(), on = broken), type = "message")
+
+  expect_match(paste(msg, collapse = "\n"), "Failed to open EPT tile .*1-1-1-0\\.laz")
+  expect_gt(ans$npoints, 0)
+  expect_lt(ans$npoints, full$npoints)
+})

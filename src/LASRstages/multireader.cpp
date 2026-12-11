@@ -144,10 +144,22 @@ bool LASRmultireader::process(Point*& point)
   do
   {
     bool got = false;
-    while (current_source < sources.size())
+    try
     {
-      if (sources[current_source].second->read_point(point)) { got = true; break; }
-      current_source++;
+      while (current_source < sources.size())
+      {
+        if (sources[current_source].second->read_point(point)) { got = true; break; }
+        current_source++;
+      }
+    }
+    catch (const std::exception& e)
+    {
+      // A source that throws while it reads (the fetch of an EPT tile ran out of memory) fails the
+      // chunk like one that throws while it is opened, instead of unwinding through the engine
+      last_error = e.what();
+      delete point;
+      point = nullptr;
+      return false;
     }
 
     if (got)
@@ -214,8 +226,12 @@ bool LASRmultireader::process(PointCloud*& las)
     auto& source = sources[i];
     bool rescale = i > 0 && !same_quantization(others[i-1], header);
 
-    while (source.second->read_point(&p))
+    for (;;)
     {
+      // See process(Point*&)
+      try { if (!source.second->read_point(&p)) break; }
+      catch (const std::exception& e) { last_error = e.what(); return false; }
+
       if (progress->interrupted()) break;
       if (rescale) requantize(&p, others[i-1], header);
       if (pointfilter.filter(&p)) continue;

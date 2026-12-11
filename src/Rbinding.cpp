@@ -42,11 +42,14 @@ namespace Rcpp
 #include "Engine.h"
 #include "Progress.h"
 
+#include <cstring>
 #include <fstream>
+#include <future>
 #include <thread>
 
 #ifdef USING_GDAL
 #include <cpl_conv.h>
+#include <cpl_string.h>
 #include <cpl_vsi.h>
 #include <gdal_version.h>
 #endif
@@ -773,6 +776,107 @@ bool cpp_gdal_path_specific_options()
 #endif
 }
 
+// EPTio declares it a friend. It puts the result of a tile fetch in the queue of a reader, as a
+// worker thread would have: the tests cannot make a real fetch throw.
+struct EPTioTestAccess
+{
+  static void stage_exception(EPTio& ept, const std::string& what)
+  {
+    std::promise<EPTio::TileFetch> promise;
+    promise.set_exception(std::make_exception_ptr(std::runtime_error(what)));
+    ept.prefetch_queue.push_front(promise.get_future());
+  }
+
+  static void stage_file(EPTio& ept, const std::string& vsimem_path)
+  {
+    EPTio::TileFetch fetched;
+    fetched.label = vsimem_path;
+    fetched.vsimem_path = vsimem_path;
+    std::promise<EPTio::TileFetch> promise;
+    promise.set_value(fetched);
+    ept.prefetch_queue.push_back(promise.get_future());
+  }
+
+  static int fetch_threads(const EPTio& ept) { return (int)ept.fetch_threads_started(); }
+};
+
+// The files staged in /vsimem/ by the EPT readers. None is left once a reader is closed.
+Rcpp::CharacterVector cpp_ept_staged_tiles()
+{
+  Rcpp::CharacterVector out;
+#ifdef USING_GDAL
+  char** files = VSIReadDir("/vsimem/lasR_ept");
+  for (char** f = files; f != nullptr && *f != nullptr; ++f) out.push_back(*f);
+  CSLDestroy(files);
+#endif
+  return out;
+}
+
+// Reads `endpoint` with a reader of its own, up to `max_points` points (all of them when
+// negative), and closes it with whatever it was still fetching. Returns the number of points read
+// and the number of threads the reader started to fetch its tiles.
+Rcpp::List cpp_ept_read(std::string endpoint, double max_points)
+{
+  double npoints = 0;
+  int threads = 0;
+
+  {
+    EPTio ept;
+    ept.query(endpoint, -1e15, -1e15, 1e15, 1e15, 0, false, {});
+    Header header;
+    ept.populate_header(&header);
+    Point p(&header.schema);
+    while ((max_points < 0 || npoints < max_points) && ept.read_point(&p)) npoints++;
+    threads = EPTioTestAccess::fetch_threads(ept);
+  }
+
+  return Rcpp::List::create(Rcpp::_["npoints"] = npoints, Rcpp::_["threads"] = threads);
+}
+
+// What becomes of a tile fetch that threw, read from the local `endpoint`. The reader that needs
+// the tile hears about it once (`caught`) and reads on (`npoints`, every point of the endpoint).
+// A reader destroyed with fetches it no longer needs, one that threw and one that staged a file,
+// neither throws nor leaves the file behind (`unlinked`).
+Rcpp::List cpp_ept_failed_fetch(std::string endpoint)
+{
+  std::string caught;
+  double npoints = 0;
+  bool unlinked = false;
+
+#ifdef USING_GDAL
+  const std::string staged = "/vsimem/lasR_ept/test_abandoned.laz";
+
+  {
+    EPTio ept;
+    ept.query(endpoint, -1e15, -1e15, 1e15, 1e15, 0, false, {});
+    Header header;
+    ept.populate_header(&header);
+    Point p(&header.schema);
+
+    EPTioTestAccess::stage_exception(ept, "fetch failed on purpose");
+    try { ept.read_point(&p); }
+    catch (const std::exception& e) { caught = e.what(); }
+
+    while (ept.read_point(&p)) npoints++;
+
+    GByte* bytes = static_cast<GByte*>(VSIMalloc(16));
+    if (bytes == nullptr) Rcpp::stop("out of memory");
+    memset(bytes, 0, 16);
+    VSILFILE* mem = VSIFileFromMemBuffer(staged.c_str(), bytes, 16, TRUE);
+    if (mem == nullptr) { VSIFree(bytes); Rcpp::stop("cannot stage a file in /vsimem/"); }
+    VSIFCloseL(mem);
+
+    EPTioTestAccess::stage_exception(ept, "abandoned");
+    EPTioTestAccess::stage_file(ept, staged);
+  }
+
+  VSIStatBufL stat;
+  unlinked = VSIStatL(staged.c_str(), &stat) != 0;
+#endif
+
+  return Rcpp::List::create(Rcpp::_["caught"] = caught, Rcpp::_["npoints"] = npoints, Rcpp::_["unlinked"] = unlinked);
+}
+
 /*
  * Exists only to test the message queue of print.cpp from threads that are not OpenMP threads,
  * like the workers of the EPT reader: `nthreads` std::thread queue `n` messages each, numbered in
@@ -863,6 +967,9 @@ RCPP_MODULE(tests)
   function("cpp_ept_gdal_options_while_open", &cpp_ept_gdal_options_while_open, "GDAL configuration options while an EPT endpoint is open");
   function("cpp_gdal_path_specific_options", &cpp_gdal_path_specific_options, "GDAL supports path-specific options");
   function("cpp_ept_exec_partitioned", &cpp_ept_exec_partitioned, "Run a pipeline on a partitioned EPT endpoint");
+  function("cpp_ept_staged_tiles", &cpp_ept_staged_tiles, "EPT tiles staged in /vsimem/");
+  function("cpp_ept_read", &cpp_ept_read, "Read an EPT endpoint with a reader of its own");
+  function("cpp_ept_failed_fetch", &cpp_ept_failed_fetch, "Outcome of an EPT tile fetch that threw");
   function("cpp_test_print", &cpp_test_print, "Test of the message queue");
   function("cpp_test_print_threads", &cpp_test_print_threads, "Test of the message queue from std::thread");
 }

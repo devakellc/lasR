@@ -1,7 +1,7 @@
 # lasR 0.21.2
 
 - New: under `concurrent_files()`, a single EPT endpoint is split into octree cells (32 by default, `LASR_EPT_PARTITIONS` to change it) read in parallel, inside an area of interest too. A point on the seam between two cells is read once.
-- New: a remote EPT endpoint is read with GDAL's HTTP multiplexing and a 64 MiB VSI cache, without listing directories or probing each tile, and with its tiles prefetched in the background (`LASR_EPT_PREFETCH`, default 4). A GDAL option the user set is kept.
+- New: a remote EPT endpoint is read with GDAL's HTTP multiplexing and a 64 MiB VSI cache, without listing directories or probing each tile, and with its tiles prefetched in the background (`LASR_EPT_PREFETCH`, default 4) by threads that keep their connections from one tile to the next. A GDAL option the user set is kept. A tile that cannot be fetched is reported without the query string of a signed URL.
 - New: `reader()` accepts several EPT endpoints
 - New: a pipeline can read LAS files and EPT endpoints together
 - New: `multichm()` accepts `ws` as a function for a variable-size window, like `local_maximum()`
