@@ -26,6 +26,38 @@ LASRsummary::LASRsummary()
   get_number_of_returns = AttributeAccessor("NumberOfReturns");
 }
 
+// Area of the part of the disc of centre (cx, cy) and radius r that lies within the rectangle
+// [xmin, xmax] x [ymin, ymax]. In the frame of the centre, a column u of the disc spans
+// [-s(u), s(u)] with s(u) = sqrt(r^2 - u^2) and the rectangle keeps [y1, y2] of it, a length of
+// c(y2) - c(y1) with c(y) = min(max(y, -s), s) = sign(y) * min(|y|, s). The area is the integral of
+// that length over the columns [a, b] shared by the disc and the rectangle.
+static double disc_rectangle_area(double cx, double cy, double r, double xmin, double ymin, double xmax, double ymax)
+{
+  const double pi = 3.14159265358979323846;
+  const double a = std::max(xmin - cx, -r);
+  const double b = std::min(xmax - cx, r);
+  const double y1 = ymin - cy;
+  const double y2 = ymax - cy;
+  if (r <= 0 || a >= b || y1 >= y2) return 0;
+
+  // Primitive of s(u) and its integral over [lo, hi] within [a, b]
+  auto S = [r](double u) { return 0.5 * (u * std::sqrt(std::max(0.0, r * r - u * u)) + r * r * std::asin(std::max(-1.0, std::min(1.0, u / r)))); };
+  auto I = [&](double lo, double hi) { lo = std::max(lo, a); hi = std::min(hi, b); return (hi > lo) ? S(hi) - S(lo) : 0.0; };
+
+  // Integral of min(t, s(u)) over [a, b] for t >= 0: s(u) >= t where |u| <= k
+  auto M = [&](double t)
+  {
+    if (t >= r) return I(-r, r);
+    double k = std::sqrt(r * r - t * t);
+    return t * std::max(0.0, std::min(b, k) - std::max(a, -k)) + I(-r, -k) + I(k, r);
+  };
+
+  auto G = [&](double y) { return (y >= 0) ? M(y) : -M(-y); };
+
+  double area = G(y2) - G(y1);
+  return std::max(0.0, std::min(area, pi * r * r));
+}
+
 bool LASRsummary::set_chunk(Chunk& chunk)
 {
   Stage::set_chunk(chunk);
@@ -37,41 +69,26 @@ bool LASRsummary::set_chunk(Chunk& chunk)
   // the area of the coverage. Used to derive point and pulse density
   // (npoints / area). For files and rectangular queries this is the sum of the
   // bounding boxes, like lidR's density(LAScatalog). For a circular query only
-  // the points selected by inside_buffer() in process() are counted: the points
-  // of the extent that lie within the disc of radius r = w/2 (half the width of
-  // the extent) centred on the extent. The area is therefore the area of that
-  // disc intersected with the extent, not the area of the extent. For a query
-  // within the coverage the extent is the bounding square of the circle and
-  // this is the disc area pi * r^2. For a query crossing the coverage edge the
-  // extent is clipped to the coverage: if h >= w the whole disc of radius w/2
-  // lies in the extent (pi * r^2), otherwise (clipped in y) the region is the
-  // strip of that disc of half-height h/2, symmetric about its centre. An
-  // extent can also be inverted when a query lies outside the coverage but
-  // within the buffer: it selects no point and adds no area.
-  const double pi = 3.14159265358979323846;
-  double w = std::max(0.0, xmax - xmin);
-  double h = std::max(0.0, ymax - ymin);
-
+  // the points of the disc of the query are counted (see process()): the
+  // readers read that disc (Chunk::query_bounds()), not the disc inscribed in
+  // the extent, which is the bounding square of the query clamped to the
+  // coverage and is moved and shrunk when the query crosses the coverage edge.
+  // The area is therefore the area of the disc of the query that lies within
+  // the extent: pi * r^2 for a query within the coverage. An extent can also be
+  // inverted when a query lies outside the coverage but within the buffer: it
+  // selects no point and adds no area.
   if (chunk.shape == ShapeType::CIRCLE)
   {
-    double r = w / 2;
-    if (w > 0 && h > 0)
-    {
-      if (h >= w)
-      {
-        area += pi * r * r;
-      }
-      else
-      {
-        // Area of the disc between y = -a and y = +a, with a < r
-        double a = h / 2;
-        area += 2 * (a * std::sqrt(r * r - a * a) + r * r * std::asin(a / r));
-      }
-    }
+    double qxmin, qymin, qxmax, qymax;
+    chunk.query_bounds(qxmin, qymin, qxmax, qymax);
+    disc_x = (qxmin + qxmax) / 2;
+    disc_y = (qymin + qymax) / 2;
+    disc_r = (qxmax - qxmin) / 2;
+    area += disc_rectangle_area(disc_x, disc_y, disc_r, xmin, ymin, xmax, ymax);
   }
   else
   {
-    area += w * h;
+    area += std::max(0.0, xmax - xmin) * std::max(0.0, ymax - ymin);
   }
 
   return true;
@@ -106,7 +123,14 @@ bool LASRsummary::process(Point*& p)
 {
   if (p->get_deleted()) return true;
   if (pointfilter.filter(p)) return true;
-  if (p->inside_buffer(xmin, ymin, xmax, ymax, circular)) return true; // avoid counting buffer points
+  if (p->inside_buffer(xmin, ymin, xmax, ymax)) return true; // avoid counting buffer points
+  if (circular)
+  {
+    // The disc of the query, see set_chunk()
+    double dx = p->get_x() - disc_x;
+    double dy = p->get_y() - disc_y;
+    if (dx * dx + dy * dy > disc_r * disc_r) return true;
+  }
   if (!aoi_contains(p->get_x(), p->get_y())) return true;
 
   npoints++;

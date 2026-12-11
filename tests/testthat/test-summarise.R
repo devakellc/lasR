@@ -222,19 +222,25 @@ test_that("summary area of a circle crossing the coverage edge is the area of th
   r = 11.28
 
   # A circular query crossing the edge of the coverage is clipped to the
-  # coverage. The points selected are those of the clipped extent that lie
-  # within the disc of radius half its width centred on it. Compute that region,
-  # its area (numerical integration) and its point count independently.
+  # coverage. The readers read the disc of the query itself, not the disc
+  # inscribed in the clipped extent (which is moved and shrunk), so the points
+  # selected are those of the disc of the query within the coverage. Compute
+  # that region, its area (numerical integration of the width of the disc
+  # column by column, split where the coverage edge cuts the circle) and its
+  # point count independently.
   selected_region = function(xc, yc)
   {
     bx = c(max(xc - r, ext[1]), min(xc + r, ext[3]))
     by = c(max(yc - r, ext[2]), min(yc + r, ext[4]))
-    rr = diff(bx) / 2
-    cx = mean(bx)
-    cy = mean(by)
-    a = min(diff(by) / 2, rr)
-    area = stats::integrate(function(y) 2 * sqrt(pmax(rr^2 - y^2, 0)), -a, a, rel.tol = 1e-12)$value
-    keep = las$X >= bx[1] & las$X <= bx[2] & las$Y >= by[1] & las$Y <= by[2] & (las$X - cx)^2 + (las$Y - cy)^2 <= rr^2
+    s = function(x) sqrt(pmax(r^2 - (x - xc)^2, 0))
+    len = function(x) pmax(0, pmin(by[2], yc + s(x)) - pmax(by[1], yc - s(x)))
+    cuts = xc + c(-1, 1) * sqrt(max(r^2 - (by[2] - yc)^2, 0))
+    cuts = c(cuts, xc + c(-1, 1) * sqrt(max(r^2 - (yc - by[1])^2, 0)))
+    brk = sort(unique(c(bx, cuts[cuts > bx[1] & cuts < bx[2]])))
+    area = 0
+    for (j in seq_len(length(brk) - 1))
+      area = area + stats::integrate(len, brk[j], brk[j + 1], rel.tol = 1e-11)$value
+    keep = las$X >= bx[1] & las$X <= bx[2] & las$Y >= by[1] & las$Y <= by[2] & (las$X - xc)^2 + (las$Y - yc)^2 <= r^2
     list(area = area, n = sum(keep), full = pi * r^2)
   }
 

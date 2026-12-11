@@ -51,6 +51,9 @@ private:
   uint64_t nwithheld;
   uint64_t nsynthetic;
   double area;
+  double disc_x = 0; // the disc of a circular query, see set_chunk()
+  double disc_y = 0;
+  double disc_r = 0;
   double zwbin;
   double iwbin;
   std::map<int, uint64_t> npoints_per_return;
