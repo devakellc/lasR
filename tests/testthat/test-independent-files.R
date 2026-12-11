@@ -272,3 +272,47 @@ test_that("independent files are reprojected from their own CRS",
     }
   })
 })
+
+test_that("inputs with the same name cannot share a wildcard output",
+{
+  with_independent_file_fixture(function(files, root)
+  {
+    # Two acquisitions of the same tile, as surveys name their tiles alike
+    same <- file.path(root, c("2023", "2024"), "tile.las")
+    for (i in seq_along(same))
+    {
+      dir.create(dirname(same[i]))
+      file.copy(files[i], same[i])
+    }
+    output <- file.path(root, "output")
+    dir.create(output)
+
+    # Both jobs would write output/tile.laz: the second one used to overwrite the first
+    error <- tryCatch(exec(write_las(file.path(output, "*.laz")), same, independent_files = TRUE),
+                      error = function(e) conditionMessage(e))
+    expect_match(error, "independent_files: ", fixed = TRUE)
+    expect_match(error, "2023/tile.las' and '", fixed = TRUE)
+    expect_match(error, "2024/tile.las' would both write '", fixed = TRUE)
+    expect_match(error, "output/tile.laz'", fixed = TRUE)
+
+    # Nothing is created, not even the output of a stage that comes before the wildcard
+    merged <- file.path(output, "merged.tif")
+    pipeline <- rasterize(1, "max", ofile = merged) + write_pcd(file.path(output, "*.pcd"))
+    expect_error(exec(pipeline, same, independent_files = TRUE), "would both write")
+    expect_error(exec(rasterize(1, "max", ofile = file.path(output, "*.tif")), same, independent_files = TRUE),
+                 "would both write")
+    expect_length(list.files(output), 0)
+
+    # Without a wildcard the jobs do not compete for a name
+    expect_equal(exec(summarise(), same, independent_files = TRUE, ncores = sequential())$npoints, 18)
+    merged <- file.path(root, "merged.las")
+    exec(write_las(merged), same, independent_files = TRUE, ncores = sequential())
+    expect_equal(exec(summarise(), merged, ncores = sequential())$npoints, 18)
+
+    # Neither does a file that is not processed
+    ans <- exec(write_las(file.path(output, "*.laz")), same, noprocess = c(FALSE, TRUE),
+                independent_files = TRUE, ncores = sequential())
+    expect_equal(basename(ans), "tile.laz")
+    expect_equal(exec(summarise(metrics = "z_mean"), ans, ncores = sequential())$metrics$z_mean, 3)
+  })
+})

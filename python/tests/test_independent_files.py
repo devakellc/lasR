@@ -109,6 +109,39 @@ class TestIndependentFiles(unittest.TestCase):
         ):
             pipeline.execute(self.files)
 
+    def test_reject_same_named_inputs(self):
+        # Two acquisitions of the same tile, as surveys name their tiles alike
+        same = []
+        for year, source in zip(["2023", "2024"], self.files):
+            (self.root / year).mkdir()
+            shutil.copyfile(source, self.root / year / "tile.las")
+            same.append(str(self.root / year / "tile.las"))
+        output = self.root / "output"
+        output.mkdir()
+
+        # Both jobs would write output/tile.laz: the second one used to overwrite the first
+        writers = [
+            pylasr.write_las(str(output / "*.laz")),
+            pylasr.rasterize(res=5, window=5, ofile=str(output / "merged.tif"))
+            + pylasr.write_las(str(output / "*.laz")),
+        ]
+        for pipeline in writers:
+            pipeline.set_independent_files(True)
+            with self.assertRaisesRegex(
+                ValueError,
+                r"independent_files: '.*2023/tile\.las' and '.*2024/tile\.las' would both write '.*tile\.laz'",
+            ):
+                pipeline.execute(same)
+            self.assertEqual(list(output.iterdir()), [])
+
+        # Without a wildcard the jobs do not compete for a name
+        pipeline = pylasr.summarise() + pylasr.write_las(str(self.root / "merged.las"))
+        pipeline.set_independent_files(True)
+        result = pipeline.execute(same)
+        self.assertEqual(self.stage_result(result, "summary")["npoints"], 60)
+        result = pylasr.summarise().execute(str(self.root / "merged.las"))
+        self.assertEqual(self.stage_result(result, "summary")["npoints"], 60)
+
 
 if __name__ == "__main__":
     unittest.main()
