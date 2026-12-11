@@ -60,6 +60,25 @@ struct WaveInfo {
   std::set<I32> indices;
 };
 
+// lasR: laserror() throws (see byebye()) where LAStools exits. A file whose header cannot be read
+// must not stay open: the caller may never delete this reader (LASreadOpener::open() does not when
+// open() throws), the descriptor would leak, and Windows could not delete the file.
+static BOOL open_or_release(LASreaderLAS* reader, ByteStreamIn* in, BOOL peek_only, U32 decompress_selective)
+{
+  BOOL opened = FALSE;
+  try
+  {
+    opened = reader->open(in, peek_only, decompress_selective);
+  }
+  catch (...)
+  {
+    try { reader->close(TRUE); } catch (...) {}
+    throw;
+  }
+  if (!opened) reader->close(TRUE);
+  return opened;
+}
+
 BOOL LASreaderLAS::open(const char* file_name, I32 io_buffer_size, BOOL peek_only, U32 decompress_selective)
 {
   if (file_name == 0)
@@ -123,7 +142,7 @@ BOOL LASreaderLAS::open(const char* file_name, I32 io_buffer_size, BOOL peek_onl
     else
       in = new ByteStreamInGDALBE(vsi_file);
 
-    return open(in, peek_only, decompress_selective);
+    return open_or_release(this, in, peek_only, decompress_selective); // lasR
 #else
     laserror("remote file access requires GDAL. File: '%s'", file_name);
     return FALSE;
@@ -159,7 +178,7 @@ BOOL LASreaderLAS::open(const char* file_name, I32 io_buffer_size, BOOL peek_onl
   else
     in = new ByteStreamInFileBE(file);
 
-  return open(in, peek_only, decompress_selective);
+  return open_or_release(this, in, peek_only, decompress_selective); // lasR
 }
 
 BOOL LASreaderLAS::open(FILE* file, BOOL peek_only, U32 decompress_selective)

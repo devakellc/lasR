@@ -826,11 +826,20 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
           lasreaderlas = new LASreaderLASrescalereoffset(this, scale_factor[0], scale_factor[1], scale_factor[2], offset[0], offset[1], offset[2]);
 
         lasreaderlas->set_keep_copc(keep_copc);
-        if (lasreaderlas->open(file_name, io_ibuffer_size, FALSE, decompress_selective)) {
+        // lasR: laserror() throws (see byebye()) where LAStools exits: the reader is deleted before
+        // an error leaves, whether open() threw it or returned FALSE
+        BOOL opened = FALSE;
+        try {
+          opened = lasreaderlas->open(file_name, io_ibuffer_size, FALSE, decompress_selective);
+        } catch (...) {
+          delete lasreaderlas;
+          throw;
+        }
+        if (opened) {
           LASMessage(LAS_VERY_VERBOSE, "open file '%s'", file_name);
         } else {
-          laserror("cannot open lasreaderlas with file name '%s'", file_name);
           delete lasreaderlas;
+          laserror("cannot open lasreaderlas with file name '%s'", file_name);
           return 0;
         }
         LASindex* index = new LASindex();

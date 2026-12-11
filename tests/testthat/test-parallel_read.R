@@ -124,6 +124,29 @@ test_that("a truncated file is an R error, not a crash, with every strategy",
   expect_error(suppressWarnings(exec(pipe, on = c(f, laz), ncores = concurrent_files(2))))
 })
 
+test_that("a file whose header cannot be read is not left open",
+{
+  # LASlib throws its errors in lasR where LAStools exits: the file must still be closed, or its
+  # descriptor leaks and Windows cannot delete it. The open descriptors are those of /proc
+  skip_if_not(dir.exists("/proc/self/fd"))
+  d = tempfile("unreadable")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE))
+  d = normalizePath(d)
+  garbage = file.path(d, "garbage.las")
+  writeLines("this is not a LAS file", garbage)
+  cut = file.path(d, "cut.las")
+  writeBin(readBin(system.file("extdata", "Example.las", package = "lasR"), "raw", 150), cut) # in the middle of the header
+  opened = function() sum(startsWith(Sys.readlink(list.files("/proc/self/fd", full.names = TRUE)), d), na.rm = TRUE)
+
+  for (f in c(garbage, cut))
+  {
+    expect_error(suppressWarnings(exec(summarise(), on = f)))
+    try(suppressWarnings(pipeline_plan(summarise(), on = f)), silent = TRUE)
+  }
+  expect_equal(opened(), 0)
+})
+
 test_that("the reader uses threads with concurrent-points only",
 {
   pipe = reader() + nothing(read = TRUE)
