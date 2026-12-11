@@ -44,6 +44,16 @@ bool LASRsummary::set_parameters(const nlohmann::json& stage)
   std::vector<std::string> metrics;
   if (stage.contains("metrics")) metrics = get_vector<std::string>(stage.at("metrics"));
 
+  // The name of a metric is the key of its column. A name given twice would add two values per
+  // chunk to the same column, which would then have more rows than there are chunk ids.
+  std::vector<std::string> unique_metrics;
+  for (const auto& name : metrics)
+  {
+    if (std::find(unique_metrics.begin(), unique_metrics.end(), name) == unique_metrics.end())
+      unique_metrics.push_back(name);
+  }
+  metrics.swap(unique_metrics);
+
   if (!metrics_engine.parse(metrics, false)) return false;
 
   for (const auto& name : metrics) this->metrics[name] = {};
