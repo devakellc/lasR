@@ -17,6 +17,12 @@
 - Fix: summary metrics remain ordered and safe when a later stage removes
   all points from a chunk, including height normalization without ground points.
 - Fix: `summarise()` no longer crashes when a metric is named twice: the metric makes one column
+- Fix: skip unsupported extra-byte fields while preserving subsequent scalar
+  attribute values, preventing reader crashes and invalid raw-byte values.
+- Fix: the scale and the offset of an extra-byte attribute are applied only
+  when the options of its descriptor declare them. An undeclared scale of 0,
+  as several writers leave it, made the attribute read as 0 and written back
+  as NaN.
 - New: opt-in checkpoint and resume for supported local pipelines with separate
   chunk outputs. R accepts `checkpoint` and `resume` execution options; Python
   and C++ expose `Pipeline.set_checkpoint()`. Resume verifies inputs, settings,
