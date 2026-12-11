@@ -10,6 +10,8 @@
 - New: `independent_files` processing option isolates overlapping acquisitions
   while retaining parallel file processing. Available through R execution
   options, the C++/Python pipeline setter, and JSON processing options (#234).
+  Query readers, `reader_polygons()` and `keep_latest()` are refused in this
+  mode, and so are inputs that would write the same `*` output.
 
 # lasR 0.21.1
 

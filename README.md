@@ -143,11 +143,17 @@ In Python or C++, call `pipeline.set_independent_files(True)` or
 `"independent_files": true` in `processing`.
 
 This option creates one job per input file, with no neighbours or automatic
-buffering. It requires zero buffer and chunk size and a coverage reader; circle
-and rectangle queries are incompatible. Filters and depth limits still apply.
-Algorithms can have edge effects at file boundaries. Use `*` in output paths
-and distinct input basenames for separate outputs. Summary totals and writers
-without `*` still aggregate the jobs.
+buffering. It requires zero buffer and chunk size and a coverage reader; circle,
+rectangle and polygon queries (`reader_polygons()`, `reader(aoi = )`) are
+refused, and so is `keep_latest()`, which compares the acquisitions that share
+a chunk. Filters and depth limits still apply. Algorithms can have edge effects
+at file boundaries. An EPT endpoint is one job, and a job always reads its whole
+file or endpoint: the chunks are not sized on the available memory. The files
+may have different CRS. Use `*` in output paths for separate outputs: inputs
+that would then write the same file (the same file name in two folders, or
+several EPT endpoints, all named `ept`) are refused. Summary totals and writers
+without `*` still aggregate the jobs, except a raster written without `*`,
+where the job written last replaces the others where files overlap.
 
 ## Main Differences with `lidR`
 

@@ -36,11 +36,18 @@ other files are read, even when their extents overlap. The default is \code{FALS
 as spatial tiles and may read overlapping files or neighbours. Independent jobs can still use
 \code{concurrent_files()} or \code{nested()} processing. Automatic buffering is disabled, so algorithms
 may show edge effects at file boundaries. Requires file input, \code{buffer = 0}, \code{chunk = 0}, and a
-coverage reader (the default); circle and rectangle readers are incompatible. For a \code{LAScatalog},
-set its chunk size and buffer to zero. Directories and virtual point clouds are expanded into
-separate file jobs. Reader filters and depth limits still apply. Use a writer path containing
-\code{*}, such as \code{"output/*.laz"}, for one output per input file; input basenames must be distinct.
-Summary totals and writers without \code{*} retain their usual aggregation across jobs.}
+coverage reader (the default); circle, rectangle and polygon readers, \code{reader(aoi = )} included,
+are refused, and so is \code{keep_latest()}, which compares the acquisitions that share a chunk. For a
+\code{LAScatalog}, set its chunk size and buffer to zero. Directories and virtual point clouds are
+expanded into separate file jobs, and an EPT endpoint is one job. A file or an endpoint is never
+split: the chunks are not sized on the available memory in this mode, so a job reads its whole
+input. The files may have different CRS: \code{transform_crs()} reprojects each one from its own.
+Reader filters and depth limits still apply. Use a writer path containing \code{*}, such as
+\code{"output/*.laz"}, for one output per input file. Inputs that would then write the same file are
+refused: files with the same name in different folders, or several EPT endpoints, which are all
+named \code{ept}. Summary totals and writers without \code{*} retain their usual aggregation across jobs.
+A raster written without \code{*} is the exception: each job writes its own extent in it, so where
+files overlap the job written last replaces the others.}
 
 \item{...}{Other internal options not exposed to users.}
 }
