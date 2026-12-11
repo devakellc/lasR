@@ -217,7 +217,7 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
   auto discard = [&discarded, this](const std::string& f)
   {
     warning("File %s cannot be read and was discarded: %s\n", f.c_str(), last_error.c_str());
-    discarded_files.push_back({f, last_error});
+    discarded_files.push_back({f, last_error, true});
     discarded++;
   };
 
@@ -820,7 +820,7 @@ bool FileCollection::add_las_file(std::string file, bool noprocess)
   if (header.number_of_point_records == 0)
   {
     warning("File %s containing 0 point was discarded.\n", file.c_str());
-    discarded_files.push_back({file, "the file contains 0 point"});
+    discarded_files.push_back({file, "the file contains 0 point", false});
     return true;
   }
 

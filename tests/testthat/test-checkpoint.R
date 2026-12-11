@@ -288,6 +288,29 @@ test_that("an input that cannot be read fails the job instead of being left out 
   expect_length(list.files(dirname(f$output)), 0L)
 })
 
+test_that("an input without a point is left out of a checkpointed job as without a checkpoint", {
+  f <- checkpoint_fixture(2L)
+  on.exit(unlink(f$root, recursive = TRUE))
+  # The header of a tile, with no point: the collection leaves it out with a warning, which is not
+  # a file it cannot read
+  bytes <- readBin(f$files[1], "raw", file.info(f$files[1])$size)
+  offset <- readBin(bytes[97:100], "integer", size = 4L, endian = "little")
+  header <- bytes[seq_len(offset)]
+  header[108:131] <- as.raw(0L)
+  if (as.integer(header[26]) >= 4L) header[236:375] <- as.raw(0L)
+  empty <- file.path(dirname(f$files[1]), "empty.las")
+  writeBin(header, empty)
+  f$files <- c(f$files, empty)
+  for (resume in c(FALSE, TRUE))
+  {
+    printed <- capture.output(files <- checkpoint_exec(write_las(f$output), f, resume), type = "message")
+    expect_equal(basename(files), c("tile1.las", "tile2.las"))
+    expect_equal(sum(grepl("empty.las containing 0 point was discarded", printed)), 1L)
+  }
+  expect_setequal(list.files(dirname(f$output)), c("tile1.las", "tile2.las"))
+  expect_length(list.files(file.path(f$state, "completed")), 2L)
+})
+
 test_that("an area of interest is clipped the same with a checkpoint and across a resume", {
   f <- checkpoint_fixture(1L)
   on.exit(unlink(f$root, recursive = TRUE))

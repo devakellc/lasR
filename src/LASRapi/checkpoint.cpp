@@ -257,9 +257,13 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
     fail("only local point-cloud catalogs are supported");
   // The catalog reads on without a local file it cannot open, with a warning.
   // Its checksum would still be part of the job, which would then be recorded
-  // complete without it and refused on resume once the file reads again.
-  if (!catalog->get_discarded_files().empty())
-    fail("input cannot be read: " + catalog->get_discarded_files().front().first +
+  // complete without it and refused on resume once the file reads again. A
+  // file that holds no point is left out as without a checkpoint.
+  const auto& discarded = catalog->get_discarded_files();
+  const auto unreadable = std::find_if(discarded.begin(), discarded.end(),
+                                       [](const DiscardedFile& file) { return file.unreadable; });
+  if (unreadable != discarded.end())
+    fail("input cannot be read: " + unreadable->path +
          "; repair it or leave it out of the inputs");
 
   auto ncores = get_vector<int>(options.value("ncores", json::array({1, 0})));

@@ -1023,7 +1023,7 @@ json make_plan(const json& config, Report& report)
 
   // A file the collection left out is not an input of the run: say so instead of losing it silently
   if (catalog) for (const auto& discarded : catalog->get_discarded_files())
-    report.add("warning", "input_discarded", "Input is not part of the collection and will not be processed: " + discarded.second, 0, "", discarded.first);
+    report.add("warning", "input_discarded", "Input is not part of the collection and will not be processed: " + discarded.reason, 0, "", discarded.path);
 
   // The PCD reader reads one file per chunk, whole: when execution opens a chunk, PCDio::query()
   // refuses several files, neighbours read for a buffer, and reader filters. It is asked here.

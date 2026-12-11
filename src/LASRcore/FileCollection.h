@@ -14,7 +14,6 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 #include <filesystem>
 #include <memory>
@@ -25,6 +24,15 @@ bool is_ept_endpoint(const std::string& path);
 
 class Header;
 class EptGdalTuning;
+
+// A file read() left out of the collection, with a warning. `unreadable` tells a file that could not
+// be read from one that was read and holds no point
+struct DiscardedFile
+{
+  std::string path;
+  std::string reason;
+  bool unreadable;
+};
 
 class FileCollectionIndex
 {
@@ -79,8 +87,8 @@ public:
   const std::vector<std::filesystem::path>& get_files() const;
   const std::vector<Header>& get_headers() const { return headers; };
   // The files read() left out of the collection (unreadable, empty) with a warning, each with the
-  // reason. The plan of a pipeline names them and a checkpointed run refuses them
-  const std::vector<std::pair<std::string, std::string>>& get_discarded_files() const { return discarded_files; };
+  // reason. The plan of a pipeline names them all and a checkpointed run refuses the unreadable ones
+  const std::vector<DiscardedFile>& get_discarded_files() const { return discarded_files; };
   bool has_complete_bounds() const;
   // The name of the chunk of a file read whole, which replaces the '*' of an output path
   static std::string chunk_name(const std::string& file);
@@ -155,7 +163,7 @@ private:
   std::vector<Header> headers;
   std::vector<std::filesystem::path> files; // path to files
   std::vector<bool> noprocess;              // the file is not processed and is used only for buffering
-  std::vector<std::pair<std::string, std::string>> discarded_files; // files left out by read(), with the reason
+  std::vector<DiscardedFile> discarded_files; // files left out by read(), with the reason
 
   // queries, partial read
   FileCollectionIndex file_index;
