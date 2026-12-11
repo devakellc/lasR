@@ -235,6 +235,13 @@ bool LASRtransformcrs::set_chunk(Chunk& chunk)
     // Built here rather than lazily in process() so an unbuildable pair fails at this chunk
     if (!build_transform()) return false;
 
+    // The points move but the region of the chunk does not reproject into the box below: a circle
+    // or a polygon in metres is neither in degrees, and a point rounded to the new scale can land a
+    // hair outside the box. The next stages tell the buffer points by the flag the reader set when
+    // it read them (see Stage::is_buffer_point()).
+    chunk.buffer_from_flag = true;
+    if (chunk.shape == ShapeType::CIRCLE) chunk.shape = ShapeType::RECTANGLE;
+
     const double sxmin = chunk.xmin, symin = chunk.ymin, sxmax = chunk.xmax, symax = chunk.ymax;
     double x0 = sxmin, y0 = symin, x1 = sxmax, y1 = symax;
 

@@ -164,6 +164,18 @@ protected:
   // the other parts' points: they belong to their own chunk, and keeping them here inflates every
   // stage sized on the cloud extent (the CSF cloth, the rasters), which is what made a zone of many
   // scattered plots run out of memory
+  // Whether a point is in the buffer of the chunk, or outside the area of interest. The reader
+  // flags these points when it reads them, against the chunk and the area of interest in the
+  // coordinates they were made in. A stage that moves the points (transform_crs) sets
+  // buffer_from_flag: the reprojected bounds are not the reprojected region (a circle or a polygon
+  // in metres is neither in degrees, and coordinates rounded to the new scale can land a hair
+  // outside the box), so only the flag still tells.
+  bool is_buffer_point(Point* p) const
+  {
+    if (buffer_from_flag) return p->get_buffered();
+    return p->inside_buffer(xmin, ymin, xmax, ymax, circular) || !aoi_contains(p->get_x(), p->get_y());
+  }
+
   bool in_chunk(double x, double y) const
   {
     // A chunk that is a whole file has nothing to clip: its reader already returns exactly that file
@@ -196,6 +208,7 @@ protected:
   double buffer;
   bool circular;
   bool clip_to_chunk;
+  bool buffer_from_flag; // see Chunk::buffer_from_flag and is_buffer_point()
   // The region the chunk was asked for: xmin..ymax are clamped to the extent of the files
   double qxmin;
   double qymin;

@@ -375,3 +375,47 @@ test_that("transform_crs refuses a ballpark vertical transformation",
 
   expect_match(conditionMessage(attr(res, "condition")), "no vertical transformation")
 })
+
+test_that("transform_crs keeps the buffer points of a chunk out of the counts and the outputs",
+{
+  # The stages after transform_crs see the reprojected box of the chunk. A circle or a polygon in
+  # metres is neither in degrees, and a point rounded to the new scale can land a hair outside the
+  # box: the buffer points are told by the flag the reader set, not by the reprojected geometry.
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+
+  td <- tempfile("transform_crs_buffer_")
+  dir.create(td)
+  on.exit(unlink(td, recursive = TRUE), add = TRUE)
+  exec(reader_las() + write_las(file.path(td, "tile_*.las")), on = f, chunk = 60, noread = TRUE)
+  tiles <- list.files(td, pattern = "^tile_.*\\.las$", full.names = TRUE)
+  exec(write_lax(), on = tiles)
+
+  counts <- function(reader, on, epsg = NULL, buffer = 0)
+  {
+    p <- reader
+    if (!is.null(epsg)) p <- p + transform_crs(epsg)
+    o1 <- tempfile(fileext = ".las")
+    o2 <- tempfile(fileext = ".las")
+    on.exit(unlink(c(o1, o2)), add = TRUE)
+    s <- exec(p + summarise() + write_las(o1), on = on, buffer = buffer)
+    edit <- callback(function(d) { d$Intensity <- 7L; d }, expose = "i", drop_buffer = TRUE)
+    exec(p + edit + write_las(o2, keep_buffer = TRUE), on = on, buffer = buffer)
+    edited <- exec(callback(function(d) sum(d$Intensity == 7L), expose = "i", no_las_update = TRUE), on = o2)
+    c(summarise = s$summary$npoints, write_las = exec(summarise(), on = o1)$npoints, edited = edited)
+  }
+
+  aoi <- "POLYGON ((684760 5017880, 684840 5017860, 684880 5017940, 684800 5017990, 684760 5017880))"
+
+  cases <- list(
+    list(reader_las(), tiles, 0),
+    list(reader_las(), tiles, 5),
+    list(reader_circles(684800, 5017900, 40), f, 0),
+    list(reader_polygons(aoi), f, 0))
+
+  for (case in cases)
+  {
+    ref <- counts(case[[1]], case[[2]], buffer = case[[3]])
+    for (epsg in c(32617, 4326))
+      expect_equal(counts(case[[1]], case[[2]], epsg, buffer = case[[3]]), ref)
+  }
+})
