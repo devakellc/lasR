@@ -104,3 +104,60 @@ test_that("writelas allow controlling format",
   expect_equal(v$npoints_per_class, c("1" = 25, "2" = 1))
 })
 
+
+test_that("LAS 1.4 return numbers above 7 are read and written as they are",
+{
+  previous_strategy = get_parallel_strategy()
+  on.exit({
+    unset_parallel_strategy()
+    set_parallel_strategy(previous_strategy)
+  }, add = TRUE)
+
+  # The point formats 6 to 10 store the return number and the number of returns on 4 bits (1 to 15).
+  # More than one chunk of LASzip (50000 points), so that the LAZ file is decoded by several threads
+  n = 60000L
+  i = seq_len(n) - 1L
+  points = data.frame(X = i %% 300, Y = i %/% 300, Z = 1, gpstime = as.numeric(i),
+                      ReturnNumber = rep(1:15, length.out = n), NumberOfReturns = rep(c(15L, 9L), length.out = n))
+  las = tempfile(fileext = ".las")
+  laz = tempfile(fileext = ".laz")
+  exec(write_las(las, version = 4, pdrf = 6), on = points)
+  exec(write_las(laz, version = 4, pdrf = 6), on = points)
+
+  # The bytes written: byte 14 of a record of format 6 holds the return number (bits 0 to 3) and the
+  # number of returns (bits 4 to 7)
+  con = file(las, "rb")
+  raw = readBin(con, "raw", n = file.size(las))
+  close(con)
+  expect_equal(as.integer(raw[105]), 6L)
+  offset = readBin(raw[97:100], "integer", size = 4, endian = "little")
+  size = readBin(raw[106:107], "integer", size = 2, signed = FALSE, endian = "little")
+  byte14 = as.integer(raw[offset + (seq_len(n) - 1) * size + 15])
+  expect_equal(bitwAnd(byte14, 15L), points$ReturnNumber)
+  expect_equal(bitwShiftR(byte14, 4L), points$NumberOfReturns)
+
+  unset_parallel_strategy()
+  read = reader() + callback(function(d) list(d), expose = "*", no_las_update = TRUE)
+  for (f in c(las, laz))
+  {
+    for (ncores in list(sequential(), concurrent_points(2)))
+    {
+      d = exec(read, on = f, ncores = ncores)[[1]]
+      d = d[order(d$gpstime), ]
+      expect_equal(d$ReturnNumber, points$ReturnNumber)
+      expect_equal(d$NumberOfReturns, points$NumberOfReturns)
+    }
+  }
+
+  # The LAZ file was decoded by the threads, which convert the points themselves
+  x = capture.output(exec(reader() + nothing(read = TRUE), on = laz, ncores = concurrent_points(2), verbose = TRUE))
+  expect_true(any(grepl("Decoding with 2 threads", x)))
+
+  # Written again from what was read
+  o = tempfile(fileext = ".las")
+  exec(reader() + write_las(o), on = laz, ncores = concurrent_points(2))
+  d = exec(read, on = o, ncores = sequential())[[1]]
+  d = d[order(d$gpstime), ]
+  expect_equal(d$ReturnNumber, points$ReturnNumber)
+  expect_equal(d$NumberOfReturns, points$NumberOfReturns)
+})

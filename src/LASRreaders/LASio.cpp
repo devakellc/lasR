@@ -560,8 +560,10 @@ void LASaccessors::to_point(const LASpoint& lp, const LASheader& h, Point* p)
   p->set_Y(lp.get_Y());
   p->set_Z(lp.get_Z());
   intensity(p, lp.get_intensity());
-  returnnumber(p, lp.get_return_number());
-  numberofreturns(p, lp.get_number_of_returns());
+  // The 4-bit fields of the point formats 6 to 10 (values up to 15): get_return_number() and
+  // get_number_of_returns() return the 3-bit legacy fields, which the decoders clamp to 7
+  returnnumber(p, lp.get_return_number_uni());
+  numberofreturns(p, lp.get_number_of_returns_uni());
   classification(p, lp.get_classification());
   userdata(p, lp.get_user_data());
   psid(p, lp.get_point_source_ID());
