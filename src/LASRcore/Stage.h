@@ -57,6 +57,8 @@
  *  22. reset_filter()
  *  23. clear()
  *  24. clean()
+ * Pipeline::finish(), after the last chunk, if every chunk succeeded
+ *  25. finish()
  * Pipeline::clear(true)
  *  23. clear(true)
  * Pipeline::merge()
@@ -82,6 +84,11 @@ public:
   virtual bool process_empty() { return true; };
   virtual bool break_pipeline() { return false; };
   virtual bool write() { return true; };
+  // Finishes the output the stage keeps open from one chunk to the next (one file for all the
+  // chunks) and tells if all of it reached the disk. Called once, by the run, after the last chunk
+  // and only if every chunk succeeded (Engine::finish()). clear() is cleanup: it closes what is
+  // left on any other path, never throws, and reports a file it could not close in a warning.
+  virtual bool finish() { return true; };
   virtual void clear(bool last = false) { return; };
   virtual void set_crs(const CRS& crs) { this->crs = crs; };
   virtual bool set_output_file(const std::string& file) { ofile = file; return true; };
@@ -290,6 +297,7 @@ public:
   bool set_output_file(const std::string& file) override;
   bool write() override;
   bool close_output() override { return merged ? true : raster.close(); }
+  bool finish() override { return !merged || raster.is_shared() ? true : raster.close(); }
   //void clear(bool last) override;
   const Raster& get_raster() { return raster; };
 
@@ -310,6 +318,7 @@ public:
   bool set_input_file_name(const std::string& file) override;
   bool set_output_file(const std::string& file) override;
   bool close_output() override { return merged ? true : vector.close(); }
+  bool finish() override { return !merged || vector.is_shared() ? true : vector.close(); }
   //void clear(bool last) override;
   Vector& get_vector() { return vector; };
 

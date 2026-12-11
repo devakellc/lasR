@@ -28,6 +28,20 @@ def checkpoint_pipeline(output, state, resume=False, changed=False, extension="l
     return pipeline
 
 
+def two_writers_pipeline(mode, output, state):
+    """Two writers: one LAZ file each for all the chunks, or one LAS file each per chunk with a checkpoint."""
+    if mode == "merged":
+        pipeline = (pylasr.write_las(str(Path(output) / "a.laz")) +
+                    pylasr.write_las(str(Path(output) / "b.laz")))
+    else:
+        pipeline = (pylasr.write_las(str(Path(output) / "*_a.las")) +
+                    pylasr.write_las(str(Path(output) / "*_b.las")))
+        pipeline.set_checkpoint(str(state))
+    pipeline.set_sequential_strategy()
+    pipeline.set_progress(False)
+    return pipeline
+
+
 def gdal_pipeline(kind, output, state, resume=False):
     """One raster or vector file per chunk, which GDAL finishes writing when it closes it."""
     if kind == "raster":
@@ -229,6 +243,68 @@ print("UNEXPECTED_WRITE_SUCCESS", flush=True)
                                if "summary" in stage)
                 self.assertEqual(summary["npoints"], expected_count)
                 self.assertEqual(summary["metrics"]["count"], [expected_count])
+
+    @unittest.skipUnless(os.name == "posix", "Requires POSIX file-size limits")
+    def test_two_failing_writers_raise_the_first_error(self):
+        # Both writers fail. The second one used to throw from the cleanup while the error of the
+        # first one unwound the stack, and std::terminate() killed the process.
+        try:
+            import resource
+            import signal
+        except ImportError:
+            self.skipTest("resource and signal support is unavailable")
+        if not hasattr(resource, "RLIMIT_FSIZE") or not hasattr(signal, "SIGXFSZ"):
+            self.skipTest("File-size limits and SIGXFSZ are unavailable")
+
+        files = self.make_inputs(1, "MixedConifer.las")
+        module = Path(pylasr.__file__).resolve()
+        child_code = """
+import json, pathlib, resource, signal, sys
+sys.path.insert(0, sys.argv[1])
+import pylasr
+assert pathlib.Path(pylasr.__file__).resolve() == pathlib.Path(sys.argv[2])
+sys.path.insert(0, sys.argv[3])
+from test_checkpoint import two_writers_pipeline
+pipeline = two_writers_pipeline(sys.argv[4], sys.argv[5], sys.argv[6])
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (65536, 65536))
+try:
+    pipeline.execute(json.loads(sys.argv[7]))
+except Exception as error:
+    print("EXPECTED_WRITE_FAILURE: " + str(error), flush=True)
+    sys.exit(23)
+print("UNEXPECTED_WRITE_SUCCESS", flush=True)
+"""
+        # Merged LAZ files fail when they are finished, after the last chunk: the first one is the
+        # error of the run. LAS files of a checkpointed chunk fail when a point is written: that is
+        # the error, not the cleanup of the chunk, and the chunk is not receipted.
+        expected = {
+            "merged": "in 'write_las' while finishing the output: Failed to finalize LAS output: "
+                      + str(self.outputs / "merged" / "a.laz"),
+            "checkpoint": "in 'write_las' while processing a point: Failed to write a LAS point",
+        }
+        for mode, message in expected.items():
+            with self.subTest(mode=mode):
+                directory = self.outputs / mode
+                directory.mkdir()
+                state = self.root / f"state-{mode}"
+                child = subprocess.run(
+                    [sys.executable, "-c", child_code, str(module.parent), str(module),
+                     str(Path(__file__).resolve().parent), mode, str(directory), str(state),
+                     json.dumps(files)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                diagnostic = child.stdout + child.stderr
+                self.assertEqual(child.returncode, 23, diagnostic)
+                lines = [line for line in child.stdout.splitlines()
+                         if line.startswith("EXPECTED_WRITE_FAILURE: ")]
+                self.assertEqual(len(lines), 1, diagnostic)
+                self.assertIn(message, lines[0])
+                self.assertNotIn("b.laz", lines[0])
+                if mode == "checkpoint":
+                    self.assertEqual(list((state / "completed").glob("*.json")), [])
+                    self.assertEqual([path.name for path in directory.iterdir()
+                                      if not path.name.startswith(".")], [])
 
     @unittest.skipUnless(os.name == "posix", "Requires POSIX file-size limits")
     def test_unfinished_gdal_outputs_publish_no_receipt_and_can_resume(self):

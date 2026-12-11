@@ -18,6 +18,9 @@ public:
   bool create_file();
   bool read_file();
   bool close();
+  // A file shared by all the chunks is held by every clone of its stage, and only the last one to
+  // let go of it may finish it: the stage of the main pipeline, once the clones are gone
+  bool is_shared() const { return dataset.use_count() > 1; }
   void set_file(std::string file) { this->file = file; }
   bool set_raster(double xmin, double ymax, int ncols, int nrows, double res);
   bool set_vector(OGRwkbGeometryType geometry_type);

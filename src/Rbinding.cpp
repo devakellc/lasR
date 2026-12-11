@@ -790,6 +790,7 @@ int cpp_ept_exec_partitioned(std::string config_file, int target_partitions, boo
     if (!pipeline.set_chunk(chunk)) Rcpp::stop(last_error);
     if (!pipeline.run()) Rcpp::stop(last_error);
   }
+  if (!pipeline.finish()) Rcpp::stop(last_error);
   pipeline.clear(true);
   return n;
 }

@@ -18,6 +18,7 @@ public:
   bool process(Point*& p) override;
   bool process(PointCloud*& las) override;
   bool write() override;
+  bool finish() override;
   bool is_streamable() const override { return true; };
   void clear(bool last) override;
   bool set_parameters(const nlohmann::json&) override;

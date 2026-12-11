@@ -5,7 +5,7 @@
 #include <algorithm>  // std::equal
 #include <cctype>
 #include <cmath>      // std::isfinite
-#include <exception>  // std::exception_ptr, std::current_exception
+#include <exception>  // std::exception
 
 namespace
 {
@@ -93,11 +93,10 @@ bool LASRlaswriter::process(FileCollection*& ctg)
 
 LASRlaswriter::~LASRlaswriter() noexcept
 {
-  // Destructors must not throw. lasio->close() can now throw a runtime_error
-  // when the COPC writer's finalize fails; if we let that escape during
-  // stack unwinding from another exception, std::terminate gets called.
-  // Swallow with a warning — the close path also unlinks the partial output
-  // file on its end so the user doesn't end up with a corrupt file on disk.
+  // Destructors must not throw: during stack unwinding from another exception
+  // std::terminate would be called. lasio->close() swallows what finish()
+  // throws when the COPC writer's finalize fails; the guard stays in case it
+  // ever lets one through. The COPC writer unlinks a partial output itself.
   if (lasio)
   {
     // # nocov start
@@ -276,7 +275,7 @@ bool LASRlaswriter::process(Point*& p)
       }
       catch (const std::exception& e)
       {
-        last_error = std::string("error writing point: ") + e.what();
+        last_error = e.what();
         return false;
       }
     }
@@ -457,41 +456,59 @@ bool LASRlaswriter::write()
   return false;
 }
 
+// A merged output is written by every chunk and finished once, after the last one, by the run
+// (Engine::finish()): a failure is the error of the run. lasio->finish() returns false when a LAS
+// or LAZ file could not be completed and throws when the COPC writer could not finalise its file,
+// which it then removes. A separate output was finished by write().
+bool LASRlaswriter::finish()
+{
+  if (lasio == nullptr) return true;
+
+  bool success = false;
+  try
+  {
+    success = lasio->finish();
+    if (!success) last_error = "Failed to finalize LAS output: " + ofile;
+  }
+  catch (const std::exception& e)
+  {
+    last_error = e.what();
+  }
+
+  delete lasio;
+  lasio = nullptr;
+  return success;
+}
+
 void LASRlaswriter::clear(bool last)
 {
   // In clear we are testing:
   // - is it the last call to clear? If yes we can clear everything
   // - are we writing in merge mode? If yes we need to keep the LASwriter. Otherwise we can clean
   //   a new writer will be created at next iteration
+  //
+  // This is cleanup. An output still open here belongs to a chunk or a run that failed or was
+  // interrupted, whose error is already known: write() or finish() would have finished it
+  // otherwise. It is closed as it is, which never throws and does not replace that error: a file
+  // that could not be closed is reported in a warning.
   if (!merged || last)
   {
     if (lasio)
     {
-      // lasio->finish throws on COPC finalize failure and returns false when
-      // a LAS file could not be completed (close() would swallow both: it is
-      // the cleanup of destructors). A separate output was already finished
-      // by write(); this finishes a merged one. We must:
-      //   (a) record the error,
-      //   (b) clean up the lasio pointer regardless,
-      //   (c) rethrow so the engine sees the failure.
-      // Without (c) the failure is swallowed: Engine::run discards
-      // clear()'s outcome and the parallel executor doesn't check
-      // the cleanup either, so a corrupt-then-deleted .copc.laz would
-      // be reported to the user as a successful write. We also keep
-      // (a) and (b) to avoid leaking the writer if finish throws.
-      std::exception_ptr ex_ptr;
       try
       {
-        if (!lasio->finish()) throw std::runtime_error("Failed to finalize LAS output: " + ofile);
+        if (!lasio->finish())
+          warning("write_las: the output '%s' could not be finished\n", ofile.c_str());
       }
       catch (const std::exception& e)
       {
-        last_error = std::string("error closing writer: ") + e.what();
-        ex_ptr = std::current_exception();
+        warning("write_las: the output '%s' could not be finished: %s\n", ofile.c_str(), e.what());
+      }
+      catch (...)
+      {
       }
       delete lasio;
       lasio = nullptr;
-      if (ex_ptr) std::rethrow_exception(ex_ptr);
     }
   }
 }

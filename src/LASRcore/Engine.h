@@ -30,10 +30,11 @@ class Engine
 public:
   Engine();
   Engine(const Engine& other);
-  ~Engine();
+  ~Engine() noexcept;
   bool parse(const nlohmann::json&, bool progress = false); // implemented in parser.cpp
   bool pre_run();
   bool run();
+  bool finish();
   void merge(const Engine& other);
   void clear(bool last = false);
   bool is_parallelizable() const;
