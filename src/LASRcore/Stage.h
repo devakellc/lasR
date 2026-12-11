@@ -229,6 +229,36 @@ protected:
     return true;
   };
 
+  // A point of the chunk outside the region the chunk was asked for is a buffer point. As in
+  // in_chunk() that region is the query's own rectangle and not xmin..ymax, which are clamped to the
+  // extent of the files: a circle rebuilt from a clamped box is a smaller one centred elsewhere, and
+  // the points of the requested circle it leaves out would be taken for buffer points. This is the
+  // test of the coordinates the points were read in: the readers flag the buffer points with it,
+  // and is_buffer_point() applies it until a stage moves the points
+  bool in_buffer(Point* p) const
+  {
+    if (!clip_to_chunk) return p->inside_buffer(xmin, ymin, xmax, ymax, circular);
+    return p->inside_buffer(qxmin, qymin, qxmax, qymax, circular);
+  };
+
+  // Whether a point is a buffer point of the chunk, or outside its area of interest: the points a
+  // stage does not count, write or expose as the chunk's. The one test of every stage that tells
+  // them (summarise(), write_las(), callback()). Every reader flags these points when it hands them
+  // over, with in_buffer() and the area of interest, in the coordinates they were read in; a cell
+  // of a partitioned EPT endpoint also flags the points of its seams that another cell owns.
+  // - Until a stage moves the points, the flag or the geometric test: they agree on every point a
+  //   reader hands over, but for the seams, which only the flag knows.
+  // - Once a stage moved them (transform_with() with a matrix, transform_crs()), the flag alone: the
+  //   moved region is not the region the points were read for (a circle reprojected is not a
+  //   circle, a coordinate rounded to its new storage unit can land a hair on the other side of any
+  //   moved edge, and the area of interest is not moved at all). The flag was set before any move
+  //   and every stage keeps it with its point, so it is exact after any number of moves.
+  bool is_buffer_point(Point* p) const
+  {
+    if (buffer_from_flag) return p->get_buffered();
+    return p->get_buffered() || in_buffer(p) || !aoi_contains(p->get_x(), p->get_y());
+  }
+
 protected:
   int ncpu;
   int ncpu_concurrent_files;
@@ -239,6 +269,7 @@ protected:
   double buffer;
   bool circular;
   bool clip_to_chunk;
+  bool buffer_from_flag; // a stage moved the points: see is_buffer_point()
   // The region the chunk was asked for: xmin..ymax are clamped to the extent of the files
   double qxmin;
   double qymin;
@@ -347,6 +378,8 @@ public:
   StageMatrix(const StageMatrix& other);
   void merge(const Stage* other) override;
   void transform(double& x, double& y, double& z);
+  bool moves_xy() const;      // the matrix changes X or Y
+  bool keeps_circles() const; // x and y are moved by a similarity: a circle stays a circle
 
   #ifdef USING_R
     SEXP to_R() override;

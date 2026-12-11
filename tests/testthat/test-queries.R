@@ -112,16 +112,22 @@ test_that("reader_circle works with a buffer (#141)",
   file <- c(system.file("extdata", "MixedConifer.las", package="lasR"))
 
   read <- lasR::reader_circles(xc = 481305, yc = 3812966, r = 50)
-  pipeline = read + summarise() + lasR::write_las(ofile = paste0(tempfile(), ".las"))
 
-  res1 <- exec(pipeline, on = file, buffer = 0)
-  res2 <- exec(pipeline, on = file, buffer = 30)
+  # One output file per run: a single one is overwritten by the second run and compared with itself
+  pipeline = function() read + summarise() + lasR::write_las(ofile = paste0(tempfile(), ".las"))
+
+  res1 <- exec(pipeline(), on = file, buffer = 0)
+  res2 <- exec(pipeline(), on = file, buffer = 30)
+
+  expect_equal(res1$summary$npoints, res2$summary$npoints)
 
   res1 = read_las(res1$write_las)
   res2 = read_las(res2$write_las)
 
   expect_equal(res1, res2)
-  expect_equal(dim(res1), c(29488, 18))
+  points = read_las(file)
+  expected = sum((points$X - 481305)^2 + (points$Y - 3812966)^2 <= 50^2)
+  expect_equal(dim(res1), c(expected, 18))
 })
 
 test_that("circle buffer is removed #142",

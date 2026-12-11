@@ -104,7 +104,7 @@ bool LASRlaswriter::process(Point*& p)
   }
 
   //  If the point in not in the buffer we can write it
-  if (keep_all || (!p->get_buffered() && !p->inside_buffer(xmin, ymin, xmax, ymax, circular) && aoi_contains(p->get_x(), p->get_y())))
+  if (keep_all || !is_buffer_point(p))
   {
     if (!pointfilter.filter(p))
     {
@@ -203,7 +203,9 @@ bool LASRlaswriter::set_header(Header*& header)
 
 bool LASRlaswriter::set_chunk(Chunk& chunk)
 {
-  Stage::set_chunk(chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax);
+  // The whole chunk and not only its bounds: is_buffer_point() needs the region the chunk was asked
+  // for, and whether a stage moved the points
+  Stage::set_chunk(chunk);
 
   // Without a buffer every point the reader returns is written. Strict-clip
   // chunks (EPT partitions) are the exception: the reader flags a point lying

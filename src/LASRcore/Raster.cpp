@@ -52,7 +52,11 @@ Raster::Raster(const Raster& raster) : Grid(raster), GDALdataset()
   GDALdataset::set_raster(this->xmin, this->ymax, this->ncols, this->nrows, this->xres);
   buffer = raster.buffer;
   circular = raster.circular;
+  circle_center_col = raster.circle_center_col;
+  circle_center_row = raster.circle_center_row;
+  circle_hwidth = raster.circle_hwidth;
   aoi = raster.aoi;
+  footprint = raster.footprint;
   set_nbands(raster.nBands);
   band_names = raster.band_names;
   nodata = raster.nodata;
@@ -281,6 +285,18 @@ void Raster::set_chunk(const Chunk& chunk)
   circular = chunk.shape == ShapeType::CIRCLE;
   aoi = chunk.aoi;
 
+  // A circular chunk that a move made something else than a circle (a reprojection, a matrix that
+  // is not a similarity) is no longer circular: it comes as a rectangle with the outline of its
+  // circle, which write() masks the raster with (Chunk::start_move())
+  footprint = nullptr;
+  if (!chunk.footprint.coordinates.empty())
+  {
+    PolygonShape* outline = new PolygonShape();
+    outline->add_ring(chunk.footprint);
+    outline->build();
+    footprint.reset(outline);
+  }
+
   //print("Chunk %.1lf %.1lf %.1lf %.1lf (+%.1lf m)\n", chunk.xmin, chunk.xmax, chunk.ymin, chunk.ymax, chunk.buffer);
 
   // Adjust the grid to the chunk
@@ -288,6 +304,25 @@ void Raster::set_chunk(const Chunk& chunk)
   ymin = ROUNDANY(chunk.ymin - 0.5 * xres, xres) ;
   xmax = ROUNDANY(chunk.xmax - 0.5 * xres, xres) + xres;
   ymax = ROUNDANY(chunk.ymax - 0.5 * yres, yres) + yres;
+
+  // Keep the existing pixel-aligned circular mask, located in the original
+  // query rather than centred on a grid cropped to the available data: the
+  // chunk bounds the grid is built from are clamped to the extent of the
+  // files, the requested circle is the one query_bounds() returns. The mask
+  // is the grid the requested circle would have, counted in whole pixels from
+  // the corner of the actual grid so that the test in write() is exact.
+  if (circular)
+  {
+    double qxmin, qymin, qxmax, qymax;
+    chunk.query_bounds(qxmin, qymin, qxmax, qymax);
+    double query_xmin = ROUNDANY(qxmin - 0.5 * xres, xres);
+    double query_ymin = ROUNDANY(qymin - 0.5 * yres, yres);
+    double query_xmax = ROUNDANY(qxmax - 0.5 * xres, xres) + xres;
+    double query_ymax = ROUNDANY(qymax - 0.5 * yres, yres) + yres;
+    circle_hwidth = std::round((query_xmax - query_xmin) / xres) / 2;
+    circle_center_col = std::round((query_xmin - xmin) / xres) + circle_hwidth;
+    circle_center_row = std::round((ymax - query_ymax) / yres) + std::round((query_ymax - query_ymin) / yres) / 2;
+  }
 
   //print("Raster %.1lf %.1lf %.1lf %.1lf (+%d pix)\n", xmin, xmax, ymin, ymax, buffer);
 
@@ -477,6 +512,23 @@ bool Raster::write()
     }
   }
 
+  // Likewise for the outline of a circular chunk that a move made something else than a circle: a
+  // cell is kept if its centre lies inside. The centre of the cell is not rounded like x_from_col()
+  // rounds it: a ten-thousandth of a degree is several metres
+  std::vector<bool> footprint_mask;
+  if (buffer != 0 && footprint != nullptr)
+  {
+    footprint_mask.resize((size_t)ncols_no_buffer*nrows_no_buffer);
+    for (int row = buffer ; row < nrows - buffer ; ++row)
+    {
+      for (int col = buffer ; col < ncols - buffer ; ++col)
+      {
+        size_t idx = (size_t)(row-buffer)*ncols_no_buffer + (col-buffer);
+        footprint_mask[idx] = footprint->contains(xmin + (col+0.5)*xres, ymax - (row+0.5)*yres);
+      }
+    }
+  }
+
   for (auto i = 1 ; i <= nBands ; ++i)
   {
     if (buffer == 0)
@@ -486,18 +538,6 @@ bool Raster::write()
     else
     {
       //printf("There is a buffer of size %d that need to be removed in the raster\n", buffer);
-      float centerx = (float)ncols_no_buffer/2;
-      float centery = (float)nrows_no_buffer/2;
-      float chunk_width = (xmax-xmin)/xres - 2*buffer;
-      float chunk_hwidth = chunk_width/2;
-
-      /*print("pix buffer %d\n", buffer);
-      print("dim w buf %d x %d\n", ncols, nrows);
-      print("dim no buf %d x %d\n", ncols_no_buffer, nrows_no_buffer);
-      print("center (%.1f %.1f)\n", centerx, centery);
-      print("width %.1f\n",chunk_width);
-      print("shape %s\n", (circular) ? "circular" : "rectangle");*/
-
       std::vector<float> data_no_buffer(ncols_no_buffer*nrows_no_buffer);
       std::fill(data_no_buffer.begin(), data_no_buffer.end(), nodata);
       for (int row = buffer ; row < nrows - buffer ; ++row)
@@ -515,17 +555,18 @@ bool Raster::write()
           // Remove the buffer but the query is circular
           if (circular)
           {
-            float centerx = (float)ncols_no_buffer/2;
-            float centery = (float)nrows_no_buffer/2;
-            float dx = new_col - centerx;
-            float dy = new_row - centery;
-            float distance = std::sqrt(dx*dx+dy*dy);
-            if (distance > chunk_hwidth) val = NA_F32_RASTER;
+            double dx = new_col - circle_center_col;
+            double dy = new_row - circle_center_row;
+            if (dx*dx + dy*dy > circle_hwidth*circle_hwidth) val = NA_F32_RASTER;
           }
 
           // Stripping the buffer only cuts a rectangular frame. The pixels the buffer points fed
           // outside the area of interest are still there and must be discarded as well
           if (aoi != nullptr && !aoi_mask[(size_t)new_row*ncols_no_buffer + new_col]) val = NA_F32_RASTER;
+
+          // The same goes for the pixels outside a circle that a move made something else: the test
+          // above on the shape is for a circle that still is one
+          if (footprint != nullptr && !footprint_mask[(size_t)new_row*ncols_no_buffer + new_col]) val = NA_F32_RASTER;
 
           data_no_buffer[modifiedIndex] = val;
         }

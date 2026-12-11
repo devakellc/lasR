@@ -423,3 +423,152 @@ test_that("transform_crs gives the same coordinates under concurrent_files as se
     expect_identical(cf$points, ref$points)
   }
 })
+
+test_that("transform_crs keeps the buffer points of a chunk out of the counts and the outputs",
+{
+  # The stages after transform_crs see the reprojected box of the chunk. A circle or a polygon in
+  # metres is neither in degrees, and a point rounded to the new scale can land a hair outside the
+  # box: the buffer points are told by the flag the reader set, not by the reprojected geometry.
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+
+  td <- tempfile("transform_crs_buffer_")
+  dir.create(td)
+  on.exit(unlink(td, recursive = TRUE), add = TRUE)
+  exec(reader_las() + write_las(file.path(td, "tile_*.las")), on = f, chunk = 60, noread = TRUE)
+  tiles <- list.files(td, pattern = "^tile_.*\\.las$", full.names = TRUE)
+  exec(write_lax(), on = tiles)
+
+  counts <- function(reader, on, epsg = NULL, buffer = 0)
+  {
+    p <- reader
+    if (!is.null(epsg)) p <- p + transform_crs(epsg)
+    o1 <- tempfile(fileext = ".las")
+    o2 <- tempfile(fileext = ".las")
+    on.exit(unlink(c(o1, o2)), add = TRUE)
+    s <- exec(p + summarise() + write_las(o1), on = on, buffer = buffer)
+    edit <- callback(function(d) { d$Intensity <- 7L; d }, expose = "i", drop_buffer = TRUE)
+    exec(p + edit + write_las(o2, keep_buffer = TRUE), on = on, buffer = buffer)
+    edited <- exec(callback(function(d) sum(d$Intensity == 7L), expose = "i", no_las_update = TRUE), on = o2)
+    c(summarise = s$summary$npoints, write_las = exec(summarise(), on = o1)$npoints, edited = edited)
+  }
+
+  aoi <- "POLYGON ((684760 5017880, 684840 5017860, 684880 5017940, 684800 5017990, 684760 5017880))"
+
+  cases <- list(
+    list(reader_las(), tiles, 0),
+    list(reader_las(), tiles, 5),
+    list(reader_circles(684800, 5017900, 40), f, 0),
+    list(reader_polygons(aoi), f, 0))
+
+  for (case in cases)
+  {
+    ref <- counts(case[[1]], case[[2]], buffer = case[[3]])
+    for (epsg in c(32617, 4326))
+      expect_equal(counts(case[[1]], case[[2]], epsg, buffer = case[[3]]), ref)
+  }
+})
+
+test_that("transform_crs keeps the buffer points of a point cloud held in memory out of the counts and the outputs",
+{
+  # A data.frame and a point cloud loaded by read_cloud() have their own readers. They must flag
+  # the buffer points like the readers of files do: after transform_crs the flag is all that tells
+  # them, and a reader that does not set it has its buffer, or the whole cloud, counted and written.
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+
+  las <- exec(callback(function(d) d, expose = "xyzi", no_las_update = TRUE), on = f)
+  attr(las, "crs") <- read_crs(f)
+  attr(las, "accuracy") <- c(0.01, 0.01, 0.01)
+
+  edit <- callback(function(d) { d$Intensity <- 60000L; d }, expose = "i", drop_buffer = TRUE)
+  edited <- callback(function(d) sum(d$Intensity == 60000L), expose = "i", no_las_update = TRUE)
+
+  counts <- function(reader, on, epsg = NULL)
+  {
+    # The stages modify a point cloud loaded by read_cloud(): each run gets its own
+    input <- function() if (is.null(on)) read_cloud(f, progress = FALSE) else on
+
+    # exec() takes no buffer for these inputs. local_maximum() asks for its 5 m
+    p <- reader + local_maximum(5)
+    if (!is.null(epsg)) p <- p + transform_crs(epsg)
+    o <- tempfile(fileext = ".las")
+    on.exit(unlink(o), add = TRUE)
+    s <- exec(p + summarise() + write_las(o), on = input(), noread = TRUE)
+    e <- exec(p + edit + edited, on = input(), noread = TRUE)
+    c(summarise = s$summary$npoints, write_las = exec(summarise(), on = o)$npoints, edited = e[[length(e)]])
+  }
+
+  readers <- list(
+    reader_rectangles(684800, 5017850, 684860, 5017900),
+    reader_circles(684830, 5017880, 20))
+
+  for (reader in readers)
+  {
+    # What the same query gives on the file: the points of the query, without those of the buffer
+    ref <- counts(reader, f)
+    expect_equal(unname(ref[c("write_las", "edited")]), unname(ref[c("summarise", "summarise")]))
+
+    for (on in list(las, NULL))
+    {
+      expect_equal(counts(reader, on), ref)
+      for (epsg in c(32617, 4326))
+        expect_equal(counts(reader, on, epsg), ref)
+    }
+  }
+})
+
+test_that("transform_crs masks the raster of a circular query with the reprojected circle",
+{
+  # A raster computed with a buffer is stripped of it when it is written and, for a circular query,
+  # the cells outside the circle are emptied too. A reprojected circle is not a circle: the mask is
+  # its reprojected outline, neither the circle inscribed in the reprojected box nor the whole box.
+  skip_if_not_installed("terra")
+
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+  xc <- 684830
+  yc <- 5017880
+  r <- 20
+
+  circle <- reader_circles(xc, yc, r)
+  expose <- callback(function(d) d, expose = "xy", no_las_update = TRUE)
+  move <- matrix(c(1, 0, 0, 1000,
+                   0, 1, 0, -2000,
+                   0, 0, 1, 0,
+                   0, 0, 0, 1), 4, 4, byrow = TRUE)
+
+  cases <- list(
+    list(transform_crs(32618), 2),
+    list(transform_crs(4326), 2e-5),
+    list(transform_crs(32618) + transform_with(move), 2))
+
+  for (case in cases)
+  {
+    tif <- tempfile(fileext = ".tif")
+    src <- exec(circle + expose, on = f, buffer = 10)
+    ans <- exec(circle + case[[1]] + rasterize(case[[2]], "count", ofile = tif) + expose, on = f, buffer = 10, noread = TRUE)
+    tgt <- ans$callback
+    count <- terra::rast(tif)
+
+    # The same points before and after. At the scale of a plot the reprojection is affine: fitted
+    # on them, it brings the centre of each cell back to the CRS of the file, where the circle is
+    ox <- mean(tgt$X)
+    oy <- mean(tgt$Y)
+    back <- lm(cbind(src$X, src$Y) ~ I(tgt$X - ox) + I(tgt$Y - oy))
+    expect_lt(max(abs(residuals(back))), 0.05)
+
+    xy <- terra::xyFromCell(count, seq_len(terra::ncell(count)))
+    xy <- cbind(1, xy[, 1] - ox, xy[, 2] - oy) %*% coef(back)
+    d <- sqrt((xy[, 1] - xc)^2 + (xy[, 2] - yc)^2)
+    inside <- d < r - 0.25
+    outside <- d > r + 0.25
+
+    # What the cells would hold without a mask: the points of the run, those of the buffer included
+    cells <- terra::cellFromXY(count, cbind(tgt$X, tgt$Y))
+    n <- as.numeric(tabulate(cells[!is.na(cells)], terra::ncell(count)))
+    n[n == 0] <- NA
+    v <- terra::values(count)[, 1]
+
+    expect_gt(sum(!is.na(n[outside])), 0)
+    expect_true(all(is.na(v[outside])))
+    expect_equal(v[inside], n[inside])
+  }
+})

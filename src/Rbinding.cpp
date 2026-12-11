@@ -694,28 +694,52 @@ int cpp_strict_clip_decide(double px, double py,
   return -1;
 }
 
-// Replays summary.cpp's filter decision against a synthetic Point.
-// Returns true if the point would be DROPPED from the summary
-// (i.e., classified as buffer).
+// The test summary.cpp, writelas.cpp and callback.cpp tell the buffer points by,
+// Stage::is_buffer_point(), on a synthetic Point flagged 'buffered' by its reader, in a chunk
+// read for the box xmin..ymax (or the circle inscribed in it) that no stage moved.
+class BufferRule : public Stage
+{
+public:
+  BufferRule(double xmin, double ymin, double xmax, double ymax, bool circular)
+  {
+    Chunk chunk;
+    chunk.xmin = xmin;
+    chunk.ymin = ymin;
+    chunk.xmax = xmax;
+    chunk.ymax = ymax;
+    chunk.shape = circular ? ShapeType::CIRCLE : ShapeType::RECTANGLE;
+    Stage::set_chunk(chunk);
+  }
+
+  bool is_buffer(bool buffered, double px, double py) const
+  {
+    AttributeSchema schema;
+    schema.add_attribute("flags", AttributeType::UINT8, 1, 0, "Internal 8-bit mask reserved for lasR core engine");
+    schema.add_attribute("X", AttributeType::INT32, 1.0, 0.0, "X coordinate");
+    schema.add_attribute("Y", AttributeType::INT32, 1.0, 0.0, "Y coordinate");
+    Point p(&schema);
+    p.set_x(px);
+    p.set_y(py);
+    p.set_buffered(buffered);
+    return is_buffer_point(&p);
+  }
+
+  std::string get_name() const override { return "buffer_rule"; }
+  Stage* clone() const override { return new BufferRule(*this); }
+};
+
+// summarise()'s decision. Returns true if the point would be DROPPED from the
+// summary (i.e., classified as buffer).
 bool cpp_summary_buffer_decide(bool buffered,
                                double px, double py,
                                double xmin, double ymin,
                                double xmax, double ymax,
                                bool circular)
 {
-  AttributeSchema schema;
-  schema.add_attribute("flags", AttributeType::UINT8, 1, 0, "Internal 8-bit mask reserved for lasR core engine");
-  schema.add_attribute("X", AttributeType::INT32, 1.0, 0.0, "X coordinate");
-  schema.add_attribute("Y", AttributeType::INT32, 1.0, 0.0, "Y coordinate");
-  Point p(&schema);
-  p.set_x(px);
-  p.set_y(py);
-  p.set_buffered(buffered);
-  // Production check from summary.cpp:36 after the contract fix:
-  return p.get_buffered() || p.inside_buffer(xmin, ymin, xmax, ymax, circular);
+  return BufferRule(xmin, ymin, xmax, ymax, circular).is_buffer(buffered, px, py);
 }
 
-// Replays writelas.cpp's keep/drop decision (with keep_buffer=false).
+// write_las()'s keep/drop decision (with keep_buffer=false).
 // Returns true if the point would be WRITTEN (kept), false if dropped.
 bool cpp_writelas_buffer_decide(bool buffered,
                                 double px, double py,
@@ -723,16 +747,7 @@ bool cpp_writelas_buffer_decide(bool buffered,
                                 double xmax, double ymax,
                                 bool circular)
 {
-  AttributeSchema schema;
-  schema.add_attribute("flags", AttributeType::UINT8, 1, 0, "Internal 8-bit mask reserved for lasR core engine");
-  schema.add_attribute("X", AttributeType::INT32, 1.0, 0.0, "X coordinate");
-  schema.add_attribute("Y", AttributeType::INT32, 1.0, 0.0, "Y coordinate");
-  Point p(&schema);
-  p.set_x(px);
-  p.set_y(py);
-  p.set_buffered(buffered);
-  // Production check from writelas.cpp:97 after the contract fix:
-  return !p.get_buffered() && !p.inside_buffer(xmin, ymin, xmax, ymax, circular);
+  return !BufferRule(xmin, ymin, xmax, ymax, circular).is_buffer(buffered, px, py);
 }
 
 // Directly exercises FileCollection::ept_pick_depth_for_aois so the
@@ -755,8 +770,7 @@ int cpp_ept_pick_depth(double cube_xmin, double cube_ymin, double cube_size,
       max_tile_depth, target_partitions, aois);
 }
 
-// Replays the buffer classification inside callback.cpp's drop_buffer
-// decision (around line 350). Returns true if the point is classified
+// callback()'s drop_buffer decision. Returns true if the point is classified
 // as buffer (i.e., would be skipped when drop_buffer=true).
 bool cpp_callback_buffer_decide(bool buffered,
                                 double px, double py,
@@ -764,16 +778,7 @@ bool cpp_callback_buffer_decide(bool buffered,
                                 double xmax, double ymax,
                                 bool circular)
 {
-  AttributeSchema schema;
-  schema.add_attribute("flags", AttributeType::UINT8, 1, 0, "Internal 8-bit mask reserved for lasR core engine");
-  schema.add_attribute("X", AttributeType::INT32, 1.0, 0.0, "X coordinate");
-  schema.add_attribute("Y", AttributeType::INT32, 1.0, 0.0, "Y coordinate");
-  Point p(&schema);
-  p.set_x(px);
-  p.set_y(py);
-  p.set_buffered(buffered);
-  // Mirrors callback.cpp after the ownership contract fix.
-  return p.get_buffered() || p.inside_buffer(xmin, ymin, xmax, ymax, circular);
+  return BufferRule(xmin, ymin, xmax, ymax, circular).is_buffer(buffered, px, py);
 }
 
 // Value of each GDAL configuration option in `keys` as GDAL resolves it when

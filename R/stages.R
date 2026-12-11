@@ -1191,6 +1191,19 @@ rasterize = function(res, operators = "max", filter = "", ofile = temptif(), ...
 #' For remote files, COPC and EPT are strongly recommended as they support
 #' efficient spatial streaming (only relevant data is downloaded).
 #'
+#' A query reads the region it asks for, the whole circle of `reader_circles()` even where it
+#' reaches past the files, and with a buffer the points around it, which the reader flags as buffer
+#' points. The stages that tell the points of a chunk from those of its buffer (`summarise()`,
+#' `write_las()`, `callback()` with `drop_buffer = TRUE`) go by that region and, once a stage has
+#' moved the points (`transform_with()` with a matrix, `transform_crs()`), by the flag the reader
+#' set before the move: with or without the move they count, write and expose the same points. The
+#' `Buffer` attribute returned by a `callback()` can flag more points as buffer; it cannot take the
+#' flag off a buffer point. A raster computed with a buffer is masked to the region when the buffer is stripped. After a move,
+#' a circle the move keeps a circle (a translation, a rotation, a uniform scaling, a reflection) is
+#' masked as any circle is, and any other by the moved outline of the circle, a cell being kept if
+#' its centre lies inside. The raster of a rectangle covers the bounding box of the moved chunk,
+#' which overlaps its neighbours along the edges.
+#'
 #' @template param-filter
 #' @param xc,yc,r numeric. Circle centres and radius or radii.
 #' @param xmin,ymin,xmax,ymax numeric. Coordinates of the rectangles
@@ -1409,6 +1422,17 @@ set_crs = function(x)
 #' so that the coverage, the chunking and the neighbour search stay meaningful. A query that
 #' spans files of different CRS is refused: such files are merged in a single read and their
 #' points cannot be reprojected together.
+#'
+#' The region of a chunk, be it a tile, the circle of \link{reader_circles} or an area of
+#' interest, does not keep its shape when it is reprojected. The stages placed after
+#' `transform_crs()` therefore tell the points of the chunk from those of its buffer by the way
+#' they were read, before the reprojection: \link{summarise}, \link{write_las} and
+#' \link{callback} count, write and expose the same points with and without `transform_crs()`,
+#' as they do after `transform_with()` with a matrix. The raster of a circular query is masked by
+#' the reprojected outline of its circle (see \link{reader}). Apart from that, the
+#' rasters and the vectors are sized and clipped on the bounding box of the reprojected chunk,
+#' which overlaps its neighbours along the edges, and an area of interest is not reprojected:
+#' the rasters and the vectors it clips must be produced before `transform_crs()`.
 #'
 #' @param crs integer or string. EPSG code or WKT string of the **target** CRS, understood by GDAL.
 #' @export

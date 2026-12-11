@@ -332,6 +332,30 @@ double LASRtransformcrs::translate_buffer_to_input(double downstream_buffer) con
   return downstream_buffer * target_to_source_buffer_scale;
 }
 
+// Moves the vertices of an outline to the target CRS. False if one of them cannot be
+static bool reproject_outline(OGRCoordinateTransformation* ct, PolygonXY& outline)
+{
+  const size_t n = outline.coordinates.size();
+  std::vector<double> xs(n), ys(n);
+  std::vector<int> ok(n, 0);
+
+  for (size_t i = 0; i < n; ++i)
+  {
+    xs[i] = outline.coordinates[i].x;
+    ys[i] = outline.coordinates[i].y;
+  }
+
+  ct->Transform((int)n, xs.data(), ys.data(), nullptr, ok.data());
+
+  for (size_t i = 0; i < n; ++i)
+  {
+    if (!ok[i]) return false;
+    outline.coordinates[i] = PointXY(xs[i], ys[i]);
+  }
+
+  return true;
+}
+
 bool LASRtransformcrs::set_chunk(Chunk& chunk)
 {
   Stage::set_chunk(chunk);
@@ -356,6 +380,16 @@ bool LASRtransformcrs::set_chunk(Chunk& chunk)
   {
     // Built here rather than lazily in process() so an unbuildable pair fails at this chunk
     if (!build_transform()) return false;
+
+    // The points move but the region of the chunk does not reproject into the box below: a circle
+    // or a polygon in metres is neither in degrees, and a point rounded to the new scale can land a
+    // hair outside the box. The next stages tell the buffer points by the flag the reader set when
+    // it read them, and the rasters mask a circular chunk with the reprojected outline of its
+    // circle (Chunk::start_move()). A second transform_crs reprojects that outline again.
+    chunk.start_move(false);
+
+    if (!chunk.footprint.coordinates.empty() && !reproject_outline(transform, chunk.footprint))
+      chunk.footprint.coordinates.clear(); // outside the transformation domain: process() drops the points there
 
     const double sxmin = chunk.xmin, symin = chunk.ymin, sxmax = chunk.xmax, symax = chunk.ymax;
     double x0 = sxmin, y0 = symin, x1 = sxmax, y1 = symax;
