@@ -260,3 +260,104 @@ test_that("summary area of a circle crossing the coverage edge is the area of th
     expect_equal(u$density, expected$n / expected$area)
   }
 })
+
+test_that("summary counts and measures a circular query moved by transform_with() or transform_crs()",
+{
+  # After a move the disc was taken from the region of the query, which the moves leave where the
+  # points were read: summarise() counted no point and no area. The points are told by the flag the
+  # reader set, and the area is that of the moved disc (or of the moved outline of the disc when the
+  # move does not keep it a circle), in the units of the moved coordinates.
+  f = system.file("extdata", "Megaplot.las", package="lasR")
+  las = read_las(f)
+  xc = 684800
+  yc = 5017900
+  r = 10
+  n = sum((las$X - xc)^2 + (las$Y - yc)^2 <= r^2)
+  expect_equal(n, 507)
+  read = reader_circles(xc, yc, r)
+
+  u = exec(read + summarise(), on = f)
+  expect_equal(u$npoints, n)
+  expect_equal(u$area, pi * r^2)
+
+  # Moves that keep a circle a circle, then two that do not: a stretch along x that doubles the
+  # areas and a shear that keeps them
+  translation = diag(4)
+  translation[1, 4] = 1000
+  angle = pi / 7
+  rotation = diag(4)
+  rotation[1:2, 1:2] = matrix(c(cos(angle), sin(angle), -sin(angle), cos(angle)), nrow = 2)
+  rotation[1:2, 4] = c(1000, -2000)
+  stretch = diag(c(2, 1, 1, 1))
+  shear = diag(4)
+  shear[1, 2] = 0.5
+
+  for (move in list(list(translation, 1), list(rotation, 1), list(stretch, 2), list(shear, 1)))
+  {
+    mat = load_matrix(move[[1]], check = FALSE)
+    u = exec(read + mat + transform_with(mat) + summarise(), on = f)
+    expect_equal(u$npoints, n)
+    expect_equal(u$area, move[[2]] * pi * r^2, tolerance = 1e-4)
+    expect_equal(u$density, n / u$area)
+  }
+
+  # A reprojection: the area is that of the reprojected disc, measured here on a polygon of 3600
+  # vertices reprojected with sf. A rotation after it keeps that area.
+  skip_if_not_installed("sf")
+  theta = seq(0, 2 * pi, length.out = 3601)
+  disc = sf::st_sfc(sf::st_polygon(list(cbind(xc + r * cos(theta), yc + r * sin(theta)))), crs = sf::st_crs(exec(summarise(), on = f, noread = TRUE)$crs))
+  xy = sf::st_coordinates(sf::st_transform(disc, 3857))[, 1:2]
+  expected = abs(sum(xy[-nrow(xy), 1] * xy[-1, 2] - xy[-1, 1] * xy[-nrow(xy), 2])) / 2
+  expect_gt(expected, 1.5 * pi * r^2) # Web Mercator enlarges the areas at this latitude
+
+  mat = load_matrix(rotation, check = FALSE)
+  for (pipeline in list(read + transform_crs(3857) + summarise(), read + transform_crs(3857) + mat + transform_with(mat) + summarise()))
+  {
+    u = exec(pipeline, on = f)
+    expect_equal(u$npoints, n)
+    expect_equal(u$area, expected, tolerance = 1e-4)
+  }
+})
+
+test_that("summary area of a circle crossing the coverage edge after a move",
+{
+  f = system.file("extdata", "Topography.las", package="lasR")
+  las = read_las(f)
+  ext = c(min(las$X), min(las$Y), max(las$X), max(las$Y))
+  r = 11.28
+
+  translation = load_matrix(rbind(c(1, 0, 0, 1000), c(0, 1, 0, -500), c(0, 0, 1, 0), c(0, 0, 0, 1)), check = FALSE)
+  stretch = load_matrix(diag(c(2, 1, 1, 1)), check = FALSE)
+  angle = pi / 7
+  rotation = diag(4)
+  rotation[1:2, 1:2] = matrix(c(cos(angle), sin(angle), -sin(angle), cos(angle)), nrow = 2)
+  rotation = load_matrix(rotation, check = FALSE)
+
+  # North and east edges
+  for (center in list(c(273500, ext[4] - 3), c(ext[3] - 3, 5274500)))
+  {
+    read = reader_circles(center[1], center[2], r)
+    ref = exec(read + summarise(), on = f)
+    expect_lt(ref$area, pi * r^2)
+
+    for (buffer in c(0, 20))
+    {
+      # The edges of the coverage stay parallel to the axes: the area is exact, with or without the
+      # part of the disc that the buffer reaches beyond the edge
+      u = exec(read + translation + transform_with(translation) + summarise(), on = f, buffer = buffer)
+      expect_equal(u$npoints, ref$npoints)
+      expect_equal(u$area, ref$area)
+
+      u = exec(read + stretch + transform_with(stretch) + summarise(), on = f, buffer = buffer)
+      expect_equal(u$npoints, ref$npoints)
+      expect_equal(u$area, 2 * ref$area, tolerance = 1e-4)
+
+      # A rotation turns the edge: the area is measured within the bounding box of the rotated
+      # coverage, which can hold a part of the disc outside the data
+      u = exec(read + rotation + transform_with(rotation) + summarise(), on = f, buffer = buffer)
+      expect_equal(u$npoints, ref$npoints)
+      expect_gte(u$area, ref$area * (1 - 1e-9))
+      expect_lte(u$area, pi * r^2 * (1 + 1e-9))
+    }
+  }
+})

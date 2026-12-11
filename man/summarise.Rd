@@ -35,8 +35,11 @@ The returned list includes \code{npoints}, \code{npoints_per_return}, \code{npoi
 the Z and Intensity histograms, the \code{crs}/\code{epsg}, and the coverage \code{area} (the
 sum of the processed bounding boxes, buffer excluded; circular queries such as
 \code{reader_circles()} use the area of the disc that lies within the processed extent,
-i.e. \code{pi * r^2} for a disc within the coverage, instead of the bounding square)
-together with \code{density} (point density = \code{npoints / area}) and \code{pulse_density}
+i.e. \code{pi * r^2} for a disc within the coverage, instead of the bounding square;
+after \code{transform_crs()} or a matrix in \code{transform_with()} the area is that of the moved
+disc, or of the moved outline of the disc when the move does not keep a circle a circle,
+in the units of the moved coordinates) together with \code{density} (point density =
+\code{npoints / area}) and \code{pulse_density}
 (pulse density = first returns / \code{area}). Following the convention used by \code{lidR},
 the number of pulses is the number of first returns (\code{ReturnNumber == 1}); it is not
 derived from \code{gpstime}-based pulse identification.

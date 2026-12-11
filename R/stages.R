@@ -1618,8 +1618,11 @@ spikefree = function(res = 0.5, freeze_distance = 1, height_buffer = 0.5, filter
 #' the Z and Intensity histograms, the `crs`/`epsg`, and the coverage `area` (the
 #' sum of the processed bounding boxes, buffer excluded; circular queries such as
 #' `reader_circles()` use the area of the disc that lies within the processed extent,
-#' i.e. `pi * r^2` for a disc within the coverage, instead of the bounding square)
-#' together with `density` (point density = `npoints / area`) and `pulse_density`
+#' i.e. `pi * r^2` for a disc within the coverage, instead of the bounding square;
+#' after `transform_crs()` or a matrix in `transform_with()` the area is that of the moved
+#' disc, or of the moved outline of the disc when the move does not keep a circle a circle,
+#' in the units of the moved coordinates) together with `density` (point density =
+#' `npoints / area`) and `pulse_density`
 #' (pulse density = first returns / `area`). Following the convention used by `lidR`,
 #' the number of pulses is the number of first returns (`ReturnNumber == 1`); it is not
 #' derived from `gpstime`-based pulse identification.

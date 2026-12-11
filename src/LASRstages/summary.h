@@ -54,9 +54,6 @@ private:
   uint64_t nwithheld;
   uint64_t nsynthetic;
   double area;
-  double disc_x = 0; // the disc of a circular query, see set_chunk()
-  double disc_y = 0;
-  double disc_r = 0;
   std::map<int, double> parts_area; // area of each chunk that was read as several parts, see Chunk::part_of
   double total_area() const;
   double zwbin;
