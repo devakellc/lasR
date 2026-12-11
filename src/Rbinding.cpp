@@ -749,9 +749,12 @@ Rcpp::CharacterMatrix cpp_ept_gdal_options_while_open(std::string endpoint,
 // with the real Engine, after partition_ept(target_partitions) has split its
 // EPT catalog into strict-clip chunks. execute.cpp partitions only when its
 // gate allows it, and the gate keeps write_las away from partitioned chunks;
-// this lets tests exercise a stage on such chunks anyway. Returns the number
-// of chunks.
-int cpp_ept_exec_partitioned(std::string config_file, int target_partitions)
+// this lets tests exercise a stage on such chunks anyway. The chunks are run
+// from the first to the last, or from the last to the first with `reverse`:
+// under concurrent files they complete in any order, and where two of them
+// write the same pixel the one written last stays. Returns the number of
+// chunks.
+int cpp_ept_exec_partitioned(std::string config_file, int target_partitions, bool reverse = false)
 {
   std::ifstream fjson(config_file);
   if (!fjson.is_open()) Rcpp::stop("Could not open " + config_file);
@@ -773,8 +776,9 @@ int cpp_ept_exec_partitioned(std::string config_file, int target_partitions)
   if (!pipeline.pre_run()) Rcpp::stop(last_error);
 
   int n = catalog->get_number_chunks();
-  for (int i = 0; i < n; ++i)
+  for (int k = 0; k < n; ++k)
   {
+    int i = reverse ? n - 1 - k : k;
     Chunk chunk;
     if (!catalog->get_chunk(i, chunk)) Rcpp::stop(last_error);
     if (chunk.is_empty() || !chunk.process) continue;
@@ -1003,7 +1007,11 @@ RCPP_MODULE(tests)
   function("cpp_gdal_options", &cpp_gdal_options, "Current GDAL configuration options");
   function("cpp_ept_gdal_options_while_open", &cpp_ept_gdal_options_while_open, "GDAL configuration options while an EPT endpoint is open");
   function("cpp_gdal_path_specific_options", &cpp_gdal_path_specific_options, "GDAL supports path-specific options");
-  function("cpp_ept_exec_partitioned", &cpp_ept_exec_partitioned, "Run a pipeline on a partitioned EPT endpoint");
+  function("cpp_ept_exec_partitioned", &cpp_ept_exec_partitioned,
+           Rcpp::List::create(Rcpp::_["config_file"],
+                              Rcpp::_["target_partitions"],
+                              Rcpp::_["reverse"] = false),
+           "Run a pipeline on a partitioned EPT endpoint");
   function("cpp_pipeline_chunk_agnostic", &cpp_pipeline_chunk_agnostic, "The engine may cut the chunks of a pipeline");
   function("cpp_ept_staged_tiles", &cpp_ept_staged_tiles, "EPT tiles staged in /vsimem/");
   function("cpp_ept_read", &cpp_ept_read, "Read an EPT endpoint with a reader of its own");

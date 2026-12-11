@@ -18,7 +18,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from test_utils import write_las
+from test_utils import read_raster_cells, write_las
 
 try:
     import pylasr
@@ -199,6 +199,36 @@ class TestTheCellsOfAnEPTAreNotChunks(unittest.TestCase):
         concurrent = self.summary(4)
         for field in ("npoints", "npoints_per_return", "npoints_per_class", "z_histogram", "area", "density"):
             self.assertEqual(concurrent[field], sequential[field], field)
+
+    def chm_without_noise(self, concurrent_files, directory, buffer):
+        """The cells of a 1 m canopy height model made once the isolated points are deleted"""
+        path = os.path.join(directory, f"chm_{concurrent_files}.tif")
+        pipeline = pylasr.Pipeline()
+        pipeline += pylasr.classify_with_ipf(1.0, 0)
+        pipeline += pylasr.delete_points(["Classification == 18"])
+        pipeline += pylasr.rasterize(1.0, 1.0, ["max"], ofile=path)
+        if buffer > 0:
+            pipeline.set_buffer(buffer)
+        if concurrent_files > 1:
+            pipeline.set_concurrent_files_strategy(concurrent_files)
+        else:
+            pipeline.set_sequential_strategy()
+        self.assertTrue(pipeline.execute([EPT_FOUR_TILES])["success"], "Pipeline execution failed")
+        return read_raster_cells(path)
+
+    def test_a_noise_filter_before_a_raster_does_not_depend_on_the_cells(self):
+        """The buffers of chained stages add up. A cell writes the pixels up to 1 m beyond its edge,
+        from points that need their neighbours 1 m further. With the largest buffer of the two the
+        points on the outer edge of a cell were deleted for want of neighbours, and the pixels along
+        the seams depended on the cell written last. The endpoint is cut only with the 2 m of the chain."""
+        directory = tempfile.mkdtemp()
+        try:
+            for buffer in (0.0, 2.0):
+                sequential = self.chm_without_noise(1, directory, buffer)
+                for _ in range(3):
+                    self.assertEqual(self.chm_without_noise(4, directory, buffer), sequential, f"buffer {buffer}")
+        finally:
+            shutil.rmtree(directory)
 
 
 if __name__ == "__main__":

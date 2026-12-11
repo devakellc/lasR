@@ -21,9 +21,9 @@ class LASRfiltergrid : public Stage
 public:
   bool process(PointCloud*& las) override;
   double need_buffer() const override { return res; };
-  // The cells are those of a grid aligned on the resolution, whatever the chunk, and the buffer
-  // completes a cell astride a chunk edge
-  bool is_chunk_agnostic() const override { return true; };
+  // Not chunk agnostic. The cells are those of a grid aligned on the resolution, but built on the
+  // extent of the points of the chunk: a point on its lowest line has no cell below and joins the
+  // one above (Grid::cell_from_xy), so the cell of such a point depends on where the chunk ends
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "grid filter"; };
 

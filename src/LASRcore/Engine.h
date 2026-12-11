@@ -65,7 +65,7 @@ private:
   bool run_streamed();
   bool run_loaded();
   void clean();
-  double required_buffer(bool streamable_stages) const;
+  double chained_buffer() const;
 
 private:
   int ncpu;

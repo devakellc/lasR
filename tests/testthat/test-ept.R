@@ -980,6 +980,20 @@ both_ways <- function(make, ...)
 # The values of a raster file, without the name of the file
 raster_values <- function(file) as.vector(terra::values(terra::rast(file)))
 
+# Runs a pipeline on the cells of the endpoint whatever the gate says, one cell after the other,
+# from the first to the last or from the last to the first. Under concurrent_files() the cells
+# complete in any order, and where two of them write the same pixel the one written last stays:
+# a raster that is the same both ways does not depend on that order
+on_cells <- function(pipeline, reverse = FALSE, ...)
+{
+  json <- lasR:::.APIOPERATIONS$generate_json(pipeline, ept, lasR:::parse_options(ept, NULL, ...))
+  on.exit(unlink(json))
+  lasR:::.APITEST$cpp_ept_exec_partitioned(json, 4L, reverse)
+}
+
+# What summarise() returns, without what depends on nothing but the run (the CRS object)
+summary_fields <- c("npoints", "nsingle", "nwithheld", "nsynthetic", "npoints_per_return", "npoints_per_class", "z_histogram", "i_histogram", "epsg", "area", "density", "pulse_density")
+
 test_that("summarise(metrics) returns one row per chunk the user asked for under concurrent_files", {
   skip_if_not(has_omp_support())
 
@@ -1180,7 +1194,7 @@ test_that("a partitioned endpoint returns what the endpoint read in one chunk re
   {
     # The area is the one of the chunks the user asked for, not of the cells that were read: the
     # cell of the polygon's bounding box that misses the polygon is never read
-    for (field in c("npoints", "nsingle", "nwithheld", "nsynthetic", "npoints_per_return", "npoints_per_class", "z_histogram", "i_histogram", "epsg", "area", "density", "pulse_density"))
+    for (field in summary_fields)
       expect_equal(par[[field]], ser[[field]], label = field)
   }
 
@@ -1202,28 +1216,215 @@ test_that("a partitioned endpoint returns what the endpoint read in one chunk re
   {
     reader() + delete_points(keep_z_above(795)) + edit_attribute(keep_z_above(815), "UserData", 3L) +
       add_extrabytes("int", "extra", "an attribute") + remove_attribute("PointSourceID") + set_crs(2949) +
-      classify_with_ipf(1, 2L) + filter_with_grid(1, "max") + keep_latest(5) + sort_points() + summarise()
+      classify_with_ipf(1, 2L) + summarise()
   }
   expect_true(chunk_agnostic(make()))
   expect_equal(ept_chunks(make(), concurrent_files(4)), 4L)
-  capture.output(ans <- both_ways(make), type = "message") # keep_latest warns about week time
+  ans <- both_ways(make)
   same_summary(ans$par, ans$ser)
 
-  # Rasters, pixel by pixel
+  # Rasters, pixel by pixel. A focal reads the raster of another stage: the run needs the buffer of
+  # both, which it has not on its own
   rasters <- list(
-    function(f) reader() + rasterize(2, c("z_p95", "count", "i_mean"), ofile = f),
-    function(f) { chm <- rasterize(1, "max"); reader() + chm + focal(chm, 3, fun = "mean", ofile = f) },
-    function(f) ept_reads$rectangles() + rasterize(2, "z_p95", ofile = f),
-    function(f) ept_reads$polygon() + rasterize(2, "z_p95", ofile = f))
+    list(make = function(f) reader() + rasterize(2, c("z_p95", "count", "i_mean"), ofile = f), buffer = 0),
+    list(make = function(f) { chm <- rasterize(1, "max"); reader() + chm + focal(chm, 3, fun = "mean", ofile = f) }, buffer = 4),
+    list(make = function(f) ept_reads$rectangles() + rasterize(2, "z_p95", ofile = f), buffer = 0),
+    list(make = function(f) ept_reads$polygon() + rasterize(2, "z_p95", ofile = f), buffer = 0))
 
-  for (make in rasters)
+  for (raster in rasters)
   {
+    make <- raster$make
     f <- c(tempfile(fileext = ".tif"), tempfile(fileext = ".tif"))
-    expect_true(chunk_agnostic(make(f[1])))
-    expect_gt(ept_chunks(make(f[1]), concurrent_files(4)), ept_chunks(make(f[2]), sequential()))
-    expect_equal(raster_values(f[1]), raster_values(f[2]))
+    expect_true(chunk_agnostic(make(f[1]), buffer = raster$buffer))
+    expect_gt(ept_chunks(make(f[1]), concurrent_files(4), buffer = raster$buffer), ept_chunks(make(f[2]), sequential(), buffer = raster$buffer))
+    expect_identical(raster_values(f[1]), raster_values(f[2]))
     unlink(f)
   }
+})
+
+test_that("the buffers of chained stages add up before an endpoint is cut", {
+  skip_if_not(has_omp_support())
+
+  f <- replicate(6, tempfile(fileext = ".tif"))
+  on.exit(unlink(f))
+
+  # A cell writes the pixels it touches, up to one pixel beyond its edge. With a noise filter of
+  # 1 m before, the points of these pixels need their neighbours 1 m further: 2 m in all, where
+  # the run has the largest buffer of the two, 1 m. The points on the outer edge of what a cell
+  # read were deleted for want of neighbours, and the pixels along the seams depended on the cell
+  # written last: 6 to 21 of them differed from one run to the next
+  noise <- function(f) reader() + classify_with_ipf(1, 0L) + delete_noise() + rasterize(1, "max", ofile = f)
+
+  expect_false(chunk_agnostic(noise(f[1])))
+  expect_false(chunk_agnostic(noise(f[1]), buffer = 1))
+  expect_false(chunk_agnostic(noise(f[1]), buffer = 1.5))
+  expect_equal(ept_chunks(noise(f[1]), concurrent_files(4)), 1L)
+  with_strategy(concurrent_files(1), exec(noise(f[2]), on = ept))
+  expect_identical(raster_values(f[1]), raster_values(f[2]))
+
+  # This is what the cells would write with that buffer, the last one first
+  on_cells(noise(f[3]), reverse = TRUE)
+  expect_false(identical(raster_values(f[3]), raster_values(f[2])))
+
+  # With the buffer of the chain the endpoint is cut, and the order of the cells does not matter
+  expect_true(chunk_agnostic(noise(f[1]), buffer = 2))
+  expect_equal(ept_chunks(noise(f[1]), concurrent_files(4), buffer = 2), 4L)
+  with_strategy(concurrent_files(1), exec(noise(f[2]), on = ept, buffer = 2))
+  on_cells(noise(f[3]), reverse = FALSE, buffer = 2)
+  on_cells(noise(f[4]), reverse = TRUE, buffer = 2)
+  for (i in c(1, 3, 4)) expect_identical(raster_values(f[i]), raster_values(f[2]))
+
+  # Two noise filters and a raster: 1 + 2 + 2
+  twice <- function(f) reader() + classify_with_ipf(1, 2L) + classify_with_ipf(2, 5L) + delete_noise() + rasterize(2, "z_mean", ofile = f)
+  expect_false(chunk_agnostic(twice(f[1]), buffer = 4.5))
+  expect_true(chunk_agnostic(twice(f[1]), buffer = 5))
+
+  # A focal reads the raster of another stage as far as its window: 3 + 3 + 1 for two of them
+  smooth <- function(f) { chm <- rasterize(1, "max"); sm <- focal(chm, 3, fun = "mean"); reader() + chm + sm + focal(sm, 3, fun = "max", ofile = f) }
+  expect_false(chunk_agnostic(smooth(f[1])))
+  expect_false(chunk_agnostic(smooth(f[1]), buffer = 6.5))
+  expect_true(chunk_agnostic(smooth(f[1]), buffer = 7))
+  expect_equal(ept_chunks(smooth(f[5]), concurrent_files(4), buffer = 7), 4L)
+  with_strategy(concurrent_files(1), exec(smooth(f[6]), on = ept, buffer = 7))
+  expect_identical(raster_values(f[5]), raster_values(f[6]))
+
+  # Stages that only read the points do not add up: the largest buffer serves them all. Here the
+  # run has the 4 m of the first raster, the second one is streamed and asks for none
+  expect_true(chunk_agnostic(reader() + rasterize(4, "z_p95") + rasterize(2, "count", ofile = f[1])))
+  expect_false(chunk_agnostic(reader() + rasterize(4, "z_p95") + rasterize(8, "max", ofile = f[1])))
+  expect_true(chunk_agnostic(reader() + rasterize(4, "z_p95") + rasterize(8, "max", ofile = f[1]), buffer = 8))
+})
+
+test_that("a stage whose grid depends on the extent of the chunk keeps the chunks of the user", {
+  skip_if_not(has_omp_support())
+
+  f <- replicate(2, tempfile(fileext = ".tif"))
+  on.exit(unlink(f))
+
+  # filter_with_grid(), keep_latest() and sort_points() build their grid on the points of the
+  # chunk: a point on its lowest line joins the cell above, so the cell of a point depends on
+  # where the chunk ends. No buffer makes up for that
+  stages <- list(
+    filter_with_grid = function() filter_with_grid(3, "max"),
+    keep_latest      = function() keep_latest(3),
+    sort_points      = function() sort_points())
+
+  for (name in names(stages))
+  {
+    make <- function(f) reader() + stages[[name]]() + rasterize(2, "count", ofile = f) + summarise()
+    expect_false(chunk_agnostic(make(f[1])), label = paste(name, "is chunk agnostic"))
+    expect_false(chunk_agnostic(make(f[1]), buffer = 20), label = paste(name, "is chunk agnostic with a buffer"))
+
+    # keep_latest() warns about week time
+    capture.output(type = "message",
+    {
+      expect_equal(ept_chunks(make(f[1]), concurrent_files(4)), 1L, label = paste("chunks of", name))
+      ser <- with_strategy(concurrent_files(1), exec(make(f[2]), on = ept))
+      par <- with_strategy(concurrent_files(4), exec(make(f[1]), on = ept))
+    })
+    expect_identical(raster_values(f[1]), raster_values(f[2]), label = paste("raster after", name))
+    for (field in summary_fields) expect_equal(par$summary[[field]], ser$summary[[field]], label = paste(field, "after", name))
+  }
+})
+
+test_that("a raster is cut only at a resolution whose pixels do not depend on the chunk", {
+  skip_if_not(has_omp_support())
+
+  f <- replicate(4, tempfile(fileext = ".tif"))
+  on.exit(unlink(f))
+
+  # Each chunk has a grid of its own, started on a multiple of the resolution. At 0.3 m these
+  # multiples are not exact numbers: the pixel of a point, and the place of a chunk in the raster
+  # it is written to, depend on the chunk
+  coarse <- function(f) reader() + rasterize(0.3, "count", ofile = f)
+  expect_false(chunk_agnostic(coarse(f[1])))
+  expect_false(chunk_agnostic(coarse(f[1]), buffer = 0.6))
+  expect_equal(ept_chunks(coarse(f[1]), concurrent_files(4), buffer = 0.6), 1L)
+  with_strategy(concurrent_files(1), exec(coarse(f[2]), on = ept, buffer = 0.6))
+  expect_identical(raster_values(f[1]), raster_values(f[2]))
+  expect_false(chunk_agnostic(reader() + rasterize(0.1, c("count", "z_mean"), ofile = f[1])))
+
+  # A multiple of 1/1024 is exact
+  fine <- function(f) reader() + rasterize(0.25, c("count", "z_mean"), ofile = f)
+  expect_true(chunk_agnostic(fine(f[1])))
+  expect_equal(ept_chunks(fine(f[1]), concurrent_files(4)), 4L)
+  with_strategy(concurrent_files(1), exec(fine(f[2]), on = ept))
+  on_cells(fine(f[3]), reverse = FALSE)
+  on_cells(fine(f[4]), reverse = TRUE)
+  for (i in c(1, 3, 4)) expect_identical(raster_values(f[i]), raster_values(f[2]))
+  expect_true(chunk_agnostic(reader() + rasterize(1.5, "z_p95", ofile = f[1])))
+  expect_true(chunk_agnostic(reader() + rasterize(20, "z_p95", ofile = f[1])))
+})
+
+test_that("chains of chunk agnostic stages return the same on the cells and on the endpoint", {
+  skip_if_not(has_omp_support())
+
+  # Stages declared chunk agnostic, with the buffer each asks for. An edit changes the points the
+  # stages after it read. A product only reads them: `held` is the buffer the run has for it on
+  # its own, none for a streamed raster
+  edits <- list(
+    noise  = list(stage = function() classify_with_ipf(1, 0L) + delete_noise(), buffer = 1),
+    sparse = list(stage = function() classify_with_ipf(1.5, 2L) + edit_attribute(keep_noise(), "UserData", 9L) + delete_noise(), buffer = 1.5),
+    points = list(stage = function() delete_points(keep_z_above(815)) + edit_attribute(keep_z_above(800), "UserData", 3L) + add_extrabytes("int", "extra", "an attribute") + remove_attribute("PointSourceID"), buffer = 0))
+
+  products <- list(
+    chm     = list(stage = function(f) rasterize(1, "max", ofile = f), buffer = 1, held = 0),
+    metrics = list(stage = function(f) rasterize(2, c("count", "z_mean", "i_mean", "z_p95"), ofile = f), buffer = 2, held = 2),
+    smooth  = list(stage = function(f) { chm <- rasterize(0.5, c("max", "count")); chm + focal(chm, 2, fun = "mean", ofile = f) }, buffer = 2.5, held = 2),
+    two     = list(stage = function(f) rasterize(4, "z_mean") + rasterize(1, c("min", "count"), ofile = f), buffer = 4, held = 4))
+
+  reads <- ept_reads[c("whole", "rectangle", "polygon")]
+  cells <- c(whole = 4L, rectangle = 4L, polygon = 3L)
+
+  # Every chain of none, one or two edits, in both orders, each with a product and a read in turn
+  orders <- c(list(character(0)), as.list(names(edits)))
+  for (a in names(edits)) for (b in setdiff(names(edits), a)) orders <- c(orders, list(c(a, b)))
+
+  cut <- 0L
+  for (i in seq_along(orders))
+  {
+    chain   <- orders[[i]]
+    product <- products[[(i - 1) %% length(products) + 1]]
+    read    <- names(reads)[(i - 1) %% length(reads) + 1]
+    label   <- paste(c(read, chain, names(products)[(i - 1) %% length(products) + 1]), collapse = " + ")
+
+    make <- function(f)
+    {
+      pipeline <- reads[[read]]()
+      for (name in chain) pipeline <- pipeline + edits[[name]]$stage()
+      pipeline + product$stage(f) + summarise()
+    }
+
+    # The buffers of the edits add to the one of the product that reads what they leave. The run
+    # has the largest buffer of its stages: it is cut on its own only when that covers the chain
+    reach <- vapply(chain, function(name) edits[[name]]$buffer, 0)
+    need  <- sum(reach) + product$buffer
+    held  <- max(c(0, reach, product$held))
+
+    f <- replicate(4, tempfile(fileext = ".tif"))
+    expect_equal(chunk_agnostic(make(f[1])), need <= held, label = paste(label, "is cut without a buffer"))
+    if (need > held) expect_false(chunk_agnostic(make(f[1]), buffer = need - 0.25), label = paste(label, "is cut with too short a buffer"))
+    expect_true(chunk_agnostic(make(f[1]), buffer = need), label = paste(label, "is cut with the buffer of the chain"))
+
+    log <- tempfile()
+    ser <- with_strategy(concurrent_files(1), exec(make(f[1]), on = ept, buffer = need))
+    par <- with_strategy(concurrent_files(4), exec(make(f[2]), on = ept, buffer = need, log_file = log))
+    on_cells(make(f[3]), reverse = FALSE, buffer = need)
+    on_cells(make(f[4]), reverse = TRUE, buffer = need)
+
+    # The endpoint was cut indeed
+    chunks <- as.integer(sub("^ *Chunks: ", "", grep("^ *Chunks: [0-9]+$", readLines(log), value = TRUE)))
+    expect_equal(chunks, cells[[read]], label = paste("chunks of", label))
+    cut <- cut + (chunks > 1L)
+
+    expect_identical(raster_values(f[2]), raster_values(f[1]), label = paste("raster of", label, "under concurrent_files(4)"))
+    expect_identical(raster_values(f[3]), raster_values(f[1]), label = paste("raster of", label, "on the cells"))
+    expect_identical(raster_values(f[4]), raster_values(f[1]), label = paste("raster of", label, "on the cells, the last one first"))
+    for (field in summary_fields) expect_equal(par$summary[[field]], ser$summary[[field]], label = paste(field, "of", label))
+    unlink(c(f, log))
+  }
+
+  expect_equal(cut, length(orders))
 })
 
 test_that("memory-sized chunks keep a query outside a partitioned endpoint", {

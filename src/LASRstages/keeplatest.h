@@ -8,9 +8,8 @@ class LASRkeeplatest : public Stage
 public:
   bool process(PointCloud*& las) override;
   double need_buffer() const override { return res; };
-  // The cells are those of a grid aligned on the resolution, whatever the chunk, and the buffer
-  // completes a cell astride a chunk edge
-  bool is_chunk_agnostic() const override { return true; };
+  // Not chunk agnostic, for the reason LASRfiltergrid is not: the cell of a point on the lowest
+  // line of the grid depends on where the chunk ends
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "keep_latest"; };
 
