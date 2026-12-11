@@ -1,17 +1,23 @@
 #include "edit.h"
 
+#include <algorithm>
+
 LASRedit::LASRedit()
 {
   first = true;
   value = 0;
 }
 
-// The attribute to edit must be in the chunk
+// The attribute to edit must be in the chunk. A chunk read from several sources only has the
+// attributes that all of them store the same way: say so when that is why the target is missing
 bool LASRedit::has_target(const AttributeSchema* schema)
 {
   if (schema->has_attribute(attribute)) return true;
 
   last_error = "No attribute '" + attribute + "' found";
+  if (std::find(schema->unshared.begin(), schema->unshared.end(), attribute) != schema->unshared.end())
+    last_error += ": every source of the chunk must have it with the same type, scale and offset";
+
   return false;
 }
 

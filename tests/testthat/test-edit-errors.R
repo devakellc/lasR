@@ -91,3 +91,38 @@ test_that("a failed edit leaves an in-memory cloud readable from its first point
   expect_equal(nrow(actual), n)
   expect_true(all(actual$UserData == 18))
 })
+
+test_that("an edit target must be shared by every source of a chunk",
+{
+  ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+
+  # The points of the EPT endpoint in a LAS file with one more attribute. Read together in one
+  # chunk, the chunk has every attribute but 'target', whichever source comes first
+  las <- tempfile(fileext = ".las")
+  on.exit(unlink(las))
+  exec(reader() + add_extrabytes("uchar", "target", "Edit target") + write_las(las),
+       on = ept, progress = FALSE)
+
+  query <- reader_rectangles(273360, 5274360, 273490, 5274490)
+  edit <- function(attribute, on, loaded)
+  {
+    pipeline <- edit_attribute("Z > 0", attribute, 18) + summarise()
+    if (loaded) pipeline <- sort_points() + pipeline
+    exec(query + pipeline, on = on, progress = FALSE)
+  }
+
+  unshared <- paste("No attribute 'target' found: every source of the chunk must have it",
+                    "with the same type, scale and offset")
+  for (loaded in c(FALSE, TRUE))
+  {
+    expect_no_error(edit("target", las, loaded))
+    expect_error(edit("target", c(las, ept), loaded), unshared, fixed = TRUE)
+    expect_error(edit("target", c(ept, las), loaded), unshared, fixed = TRUE)
+
+    # an attribute that no source has is reported as it is for a single file
+    expect_error(edit("nonexistent", c(las, ept), loaded), "No attribute 'nonexistent' found$")
+
+    # and one that every source has is edited
+    expect_no_error(edit("UserData", c(las, ept), loaded))
+  }
+})

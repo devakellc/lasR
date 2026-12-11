@@ -13,7 +13,9 @@ The most common strings are \verb{Classification == 2"}, \code{"Z > 2"}, \code{"
 \link{filters}.}
 
 \item{attribute}{string. The name of an attribute to edit. It must exist in
-each non-empty input chunk; otherwise processing stops with an error.}
+each non-empty input chunk; otherwise processing stops with an error. A chunk read from several
+sources, such as a LAS file and an EPT endpoint, only has the attributes that all its sources
+store with the same type, scale and offset.}
 
 \item{value}{numeric. The value to assign. Be careful, if the user try to assign a value out of
 range of representable value for a given data type it will be clamped.}
