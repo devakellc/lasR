@@ -1200,6 +1200,55 @@ test_that("transform_crs is planned with the refusals of its stage",
   expect_setequal(list.files(directory), c("described.las", "dtm.tif", "written"))
 })
 
+test_that("transform_crs on an in-memory point cloud is planned from the CRS of the cloud, as it runs",
+{
+  # read_cloud() keeps the CRS of its file in the header of the cloud, and execution reprojects from it.
+  # The plan sees it too: the cloud plans as its file does, and the run gives the points of the file's
+  # run. transform_crs() moves the points of the cloud it runs on: each run gets a new one
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  f <- plan_fixture("Topography.las")
+  pipeline <- function(name) reader() + transform_crs(32617) + write_las(file.path(directory, name)) + summarise()
+
+  cloud <- read_cloud(f, progress = FALSE)
+  report <- pipeline_plan(pipeline("cloud.las"), on = cloud)
+  expect_identical(report$status, "valid")
+  expect_length(plan_diagnostics(report, "unknown_source_crs"), 0L)
+  expect_equal(report$inputs[[1]]$crs$epsg, 2949)
+  expect_equal(report$stages[[1]]$crs$epsg, 2949)
+  expect_equal(report$stages[[2]]$crs$epsg, 32617)
+  expect_identical(validate_pipeline(pipeline("cloud.las"), on = cloud, stop_on_error = TRUE)$status, "valid")
+  expect_identical(pipeline_plan(pipeline("file.las"), on = f)$status, "valid")
+  expect_length(list.files(directory), 0L)
+
+  on_cloud <- exec(pipeline("cloud.las"), on = cloud, ncores = sequential())
+  on_file <- exec(pipeline("file.las"), on = f, ncores = sequential())
+  expect_equal(on_cloud$summary$npoints, 73403)
+  expect_equal(on_cloud$summary$npoints, on_file$summary$npoints)
+  sorted <- function(name)
+  {
+    d <- read_las(file.path(directory, name), "xyz")[, c("X", "Y", "Z")]
+    d <- d[order(d$X, d$Y, d$Z), ]
+    rownames(d) <- NULL
+    d
+  }
+  expect_equal(sorted("cloud.las"), sorted("file.las"))
+
+  # A cloud without a CRS has nothing to reproject from, in memory as on its file
+  nocrs <- read_cloud(plan_fixture("nocrs.las"), progress = FALSE)
+  expect_plan_error(pipeline_plan(pipeline("nocrs.las"), on = nocrs), "unknown_source_crs")
+  expect_error(validate_pipeline(pipeline("nocrs.las"), on = nocrs, stop_on_error = TRUE), "the source CRS is unknown")
+  expect_error(exec(pipeline("nocrs.las"), on = nocrs, ncores = sequential()), "the source CRS is unknown")
+
+  # A VPC lists files, which a cloud has not: the plan refuses it with the run, whatever the CRS
+  for (input in list(read_cloud(f, progress = FALSE), nocrs))
+  {
+    vpc <- file.path(directory, "cloud.vpc")
+    expect_plan_error(pipeline_plan(write_vpc(vpc), on = input), "unsupported_input")
+    expect_error(exec(write_vpc(vpc), on = input), "with an in-memory point cloud")
+  }
+})
+
 test_that("planning builds no coordinate transformation that could download grids",
 {
   skip_on_cran()

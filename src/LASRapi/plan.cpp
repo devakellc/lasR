@@ -632,6 +632,8 @@ void inspect_crs(const json& stages, const std::vector<CRS>& stage_crs, std::vec
       report.add("error", "missing_output_crs", "Writing a VPC requires a valid CRS; assign one before write_vpc", index, name);
     if (name == "write_vpc" && catalog && catalog->get_format() == DATAFRAME)
       report.add("error", "unsupported_input", "Cannot write a VPC from a data.frame", index, name);
+    if (name == "write_vpc" && catalog && catalog->get_format() == XPTR)
+      report.add("error", "unsupported_input", "Cannot write a VPC from an in-memory point cloud: it has no file to list", index, name);
     if (name == "load_raster")
     {
       GDALdataset::initialize_gdal();
