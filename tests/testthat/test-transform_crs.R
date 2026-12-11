@@ -516,6 +516,40 @@ test_that("transform_crs keeps the buffer points of a point cloud held in memory
   }
 })
 
+test_that("transform_crs on a point cloud held in memory sizes the rasters after it in the target CRS, as on its file",
+{
+  # The stages were not given the CRS of a cloud loaded by read_cloud() while the pipeline was parsed:
+  # the raster after transform_crs() was sized on the extent of the cloud in its source CRS, and the run
+  # failed writing the reprojected points into it ("Access window out of range")
+  skip_if_not_installed("terra")
+  f <- system.file("extdata", "Topography.las", package = "lasR")
+  same_raster <- function(r, ref)
+  {
+    expect_equal(as.vector(terra::ext(r)), as.vector(terra::ext(ref)))
+    expect_equal(terra::values(r), terra::values(ref))
+    expect_equal(terra::crs(r), terra::crs(ref))
+  }
+
+  tri <- triangulate(filter = keep_ground())
+  pipelines <- list(reader() + transform_crs(32617) + rasterize(5, "max"),
+                    reader() + transform_crs(32617) + tri + rasterize(5, tri))
+  for (p in pipelines)
+  {
+    # transform_crs() moves the points of the cloud it runs on: each run gets its own
+    same_raster(exec(p, on = read_cloud(f, progress = FALSE)), exec(p, on = f))
+  }
+
+  # A cloud an earlier run moved: its header names the CRS of its points, the one a second
+  # transform_crs() starts from, as on the file that run wrote
+  moved <- tempfile(fileext = ".las")
+  on.exit(unlink(moved), add = TRUE)
+  exec(transform_crs(32617) + write_las(moved), on = f)
+  cloud <- read_cloud(f, progress = FALSE)
+  exec(transform_crs(32617), on = cloud)
+  p <- reader() + transform_crs(2949) + rasterize(5, "max")
+  same_raster(exec(p, on = cloud), exec(p, on = moved))
+})
+
 test_that("transform_crs masks the raster of a circular query with the reprojected circle",
 {
   # A raster computed with a buffer is stripped of it when it is written and, for a circular query,
