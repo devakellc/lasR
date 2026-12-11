@@ -908,6 +908,10 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
         current_crs = p->get_crs();
         p->set_filter(filters);
 
+        if (auto* eptr = dynamic_cast<LASReptreader*>(p)) {
+          eptr->set_ept_indexes(catalog->get_ept_indexes());
+        }
+
         // Create empty files that will be filled later during the processing
         if (!p->set_output_file(output)) return false;
 
