@@ -107,6 +107,33 @@ pipeline.set_concurrent_files_strategy(ncores=2)
 pipeline.set_nested_strategy(ncores1=2, ncores2=4)
 ```
 
+### Independent files
+
+Files normally form a spatial collection, so overlapping inputs and neighbours
+can contribute points to a job. For independent acquisitions of the same area:
+
+```python
+pipeline = pylasr.write_las("output/*.laz")
+pipeline.set_independent_files(True)
+pipeline.set_concurrent_files_strategy(2)
+result = pipeline.execute(["survey_2023.las", "survey_2024.las"])
+```
+
+Each file supplies one job without neighbours or automatic buffering. Leave
+buffer and chunk size at zero and use the default coverage reader; circle,
+rectangle and polygon readers (`reader_polygons()`) are refused, and so is
+`keep_latest()`, which compares the acquisitions that share a chunk. Algorithms
+may have edge effects at file boundaries. Reader filters and depth limits still
+apply. An EPT endpoint is one job, and a job always reads its whole file or
+endpoint: the chunks are not sized on the available memory. The files may have
+different CRS. Use `*` in writer paths for separate outputs: inputs that would
+then write the same file (the same file name in two folders, or several EPT
+endpoints, all named `ept`) are refused. Summary totals and writers without `*`
+still aggregate jobs, except a raster written without `*`, where the job written
+last replaces the others where files overlap. Directory and VPC inputs expand
+into file jobs. JSON configurations accept `"independent_files": true` in
+`processing`.
+
 ## Checkpoint and Resume
 
 `Pipeline.set_checkpoint(path, resume=False)` enables checkpoints for supported

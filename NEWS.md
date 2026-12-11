@@ -23,6 +23,13 @@
   when the options of its descriptor declare them. An undeclared scale of 0,
   as several writers leave it, made the attribute read as 0 and written back
   as NaN.
+- New: `independent_files` processing option isolates overlapping acquisitions
+  while retaining parallel file processing. Available through R execution
+  options, the C++/Python pipeline setter, and JSON processing options (#234).
+  Query readers, `reader_polygons()` and `keep_latest()` are refused in this
+  mode, and so are inputs that would write the same `*` output.
+- Fix: `edit_attribute()` consistently reports missing edit targets in loaded
+  pipelines and rechecks the target for each input chunk (#243).
 - New: opt-in checkpoint and resume for supported local pipelines with separate
   chunk outputs. R accepts `checkpoint` and `resume` execution options; Python
   and C++ expose `Pipeline.set_checkpoint()`. Resume verifies inputs, settings,

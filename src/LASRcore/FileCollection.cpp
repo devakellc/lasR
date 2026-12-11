@@ -820,6 +820,14 @@ bool FileCollection::set_chunk_size(double size)
 {
   chunk_size = 0;
 
+  // Tiles are queries, and a query reads every file it overlaps. The parser refuses a chunk size
+  // before it gets here: this keeps the collection safe from another caller
+  if (size > 0 && independent_files)
+  {
+    last_error = "independent_files requires buffer = 0 and chunk = 0"; // # nocov
+    return false; // # nocov
+  }
+
   if (size > 0)
   {
     // The queries of an area of interest are the bounding boxes of its polygons: they are ours to
@@ -946,6 +954,11 @@ double FileCollection::peak_density(const Shape* query, double side) const
 
 bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point, double bytes_per_area)
 {
+  // An independent file is one job whatever it weighs: tiles are queries, and a query reads
+  // every file it overlaps. execute() does not ask for it; this holds if the sizing ever tiles
+  // a collection that has no query
+  if (independent_files) return true; // # nocov
+
   if (chunk_size > 0 || budget_bytes <= 0 || queries.empty()) return true;
 
   std::vector<Shape*> tiles;
@@ -1134,6 +1147,13 @@ bool FileCollection::get_chunk_regular(int i, Chunk& chunk) const
 
   chunk.buffer = buffer;
   chunk.crs = h.crs;
+
+  // An independent file job must never load points from another acquisition. It still
+  // carries the CRS of its own file: that is what transform_crs reprojects it from.
+  if (independent_files)
+  {
+    return true;
+  }
 
   // Perform a query to find the files that encompass the buffered region
   const Rectangle& b = file_index.get(i);
@@ -1341,6 +1361,7 @@ void FileCollection::clear()
 
   buffer = 0;
   chunk_size = 0;
+  independent_files = false;
 
   headers.clear();
   noprocess.clear();

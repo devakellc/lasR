@@ -60,6 +60,7 @@ def run_all_tests():
         'test_functions',
         'test_integration',
         'test_aoi_chunks',
+        'test_independent_files',
         'test_checkpoint'
     ]
     
