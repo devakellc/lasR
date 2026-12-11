@@ -231,6 +231,10 @@ public:
   const std::vector<std::string>& get_written() const { return written; }
   void set_written(const std::vector<std::string>& files) { written = files; }
 
+  // Finishes the file of the current chunk and tells if all of it reached the disk. Only for a
+  // stage that writes one file per chunk: a file shared by all the chunks stays open
+  virtual bool close_output() { return true; }
+
   #ifdef USING_R
   SEXP to_R() override;
   #endif
@@ -254,6 +258,7 @@ public:
   bool set_input_file_name(const std::string& file) override;
   bool set_output_file(const std::string& file) override;
   bool write() override;
+  bool close_output() override { return merged ? true : raster.close(); }
   //void clear(bool last) override;
   const Raster& get_raster() { return raster; };
 
@@ -273,6 +278,7 @@ public:
   void set_crs(const CRS& crs) override;
   bool set_input_file_name(const std::string& file) override;
   bool set_output_file(const std::string& file) override;
+  bool close_output() override { return merged ? true : vector.close(); }
   //void clear(bool last) override;
   Vector& get_vector() { return vector; };
 

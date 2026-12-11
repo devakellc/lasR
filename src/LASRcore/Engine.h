@@ -55,6 +55,7 @@ public:
   // Checkpoint execution uses a fresh clone per chunk. File results are restored
   // in catalog order, including results from chunks completed in earlier runs.
   void checkpoint_redirect(const std::map<std::string, std::string>& outputs);
+  bool checkpoint_close();
   std::map<std::string, std::vector<std::string>> checkpoint_outputs() const;
   void checkpoint_restore(const std::map<std::string, std::vector<std::string>>& outputs);
 

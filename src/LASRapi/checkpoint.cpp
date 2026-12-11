@@ -439,6 +439,9 @@ ReturnType execute_checkpoint(nlohmann::json config)
           worker.checkpoint_redirect(redirects);
           if (!worker.set_chunk(chunks[i]) || !worker.run()) fail(last_error);
           if (Progress::interrupted()) fail("execution interrupted; unfinished chunks will be retried");
+          // GDAL finishes writing a raster or vector file when it closes it. Nothing
+          // is fingerprinted or published before every output is known complete.
+          if (!worker.checkpoint_close()) fail(last_error);
           written = worker.checkpoint_outputs();
           profiles[i] = worker.profiler.profiles;
         }

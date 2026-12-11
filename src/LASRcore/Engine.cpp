@@ -88,6 +88,22 @@ void Engine::checkpoint_redirect(const std::map<std::string, std::string>& outpu
   }
 }
 
+// A LAS or PCD writer finishes its file in write(). GDAL finishes a raster or a vector file when
+// it is closed, long after write() returned: close them here and fail the chunk like a writer does
+bool Engine::checkpoint_close()
+{
+  for (auto& stage : pipeline)
+  {
+    auto* writer = dynamic_cast<StageWriter*>(stage.get());
+    if (writer && !writer->close_output())
+    {
+      last_error = "in '" + stage->get_name() + "' while writing the output: " + last_error;
+      return false;
+    }
+  }
+  return true;
+}
+
 std::map<std::string, std::vector<std::string>> Engine::checkpoint_outputs() const
 {
   std::map<std::string, std::vector<std::string>> outputs;

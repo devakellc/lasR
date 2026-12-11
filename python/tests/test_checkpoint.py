@@ -1,10 +1,12 @@
 """Checkpoint reuse and recovery must survive a real process interruption."""
 
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -20,6 +22,20 @@ def checkpoint_pipeline(output, state, resume=False, changed=False, extension="l
     writer = pylasr.write_pcd(pattern) if extension == "pcd" else pylasr.write_las(pattern)
     pipeline = (pylasr.reader_coverage(filter=["Z > -99999"]) + writer
                 if changed else writer)
+    pipeline.set_sequential_strategy()
+    pipeline.set_progress(False)
+    pipeline.set_checkpoint(str(state), resume=resume)
+    return pipeline
+
+
+def gdal_pipeline(kind, output, state, resume=False):
+    """One raster or vector file per chunk, which GDAL finishes writing when it closes it."""
+    if kind == "raster":
+        pipeline = pylasr.rasterize(0.1, 0.1, ["max"], ofile=str(Path(output) / "*.tif"))
+    elif kind == "triangulation":
+        pipeline = pylasr.triangulate(0, ofile=str(Path(output) / "*.gpkg"))
+    else:
+        pipeline = pylasr.hull(str(Path(output) / "*.gpkg"))
     pipeline.set_sequential_strategy()
     pipeline.set_progress(False)
     pipeline.set_checkpoint(str(state), resume=resume)
@@ -213,6 +229,100 @@ print("UNEXPECTED_WRITE_SUCCESS", flush=True)
                                if "summary" in stage)
                 self.assertEqual(summary["npoints"], expected_count)
                 self.assertEqual(summary["metrics"]["count"], [expected_count])
+
+    @unittest.skipUnless(os.name == "posix", "Requires POSIX file-size limits")
+    def test_unfinished_gdal_outputs_publish_no_receipt_and_can_resume(self):
+        try:
+            import resource
+            import signal
+        except ImportError:
+            self.skipTest("resource and signal support is unavailable")
+        if not hasattr(resource, "RLIMIT_FSIZE") or not hasattr(signal, "SIGXFSZ"):
+            self.skipTest("File-size limits and SIGXFSZ are unavailable")
+
+        files = self.make_inputs(1, "MixedConifer.las")
+        module = Path(pylasr.__file__).resolve()
+        child_code = """
+import json, pathlib, resource, signal, sys
+sys.path.insert(0, sys.argv[1])
+import pylasr
+assert pathlib.Path(pylasr.__file__).resolve() == pathlib.Path(sys.argv[2])
+sys.path.insert(0, sys.argv[3])
+from test_checkpoint import gdal_pipeline
+pipeline = gdal_pipeline(sys.argv[6], sys.argv[4], sys.argv[5])
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+limit = int(sys.argv[8])
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+try:
+    pipeline.execute(json.loads(sys.argv[7]))
+except Exception as error:
+    print("EXPECTED_WRITE_FAILURE: " + str(error), flush=True)
+    sys.exit(23)
+print("UNEXPECTED_WRITE_SUCCESS", flush=True)
+"""
+
+        def content(path):
+            # A GeoPackage records when it was written: compare what it holds.
+            if path.suffix == ".tif":
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as database:
+                self.assertEqual(database.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                rows = database.execute("SELECT fid, geom FROM layer ORDER BY fid").fetchall()
+            return [(fid, len(geom), hashlib.sha256(geom).hexdigest()) for fid, geom in rows]
+
+        # triangulate() jitters the coordinates it is given with a seed of its own, so two
+        # runs do not write the same triangles, nor a file of the same size.
+        for kind, stage, extension, reproducible in (("raster", "rasterize", "tif", True),
+                                                     ("triangulation", "triangulate", "gpkg", False),
+                                                     ("hull", "hulls", "gpkg", True)):
+            # What the complete file is, to know how much room it needs.
+            reference = self.outputs / f"{kind}-reference"
+            reference.mkdir()
+            result = gdal_pipeline(kind, reference, self.root / f"state-{kind}-reference").execute(files)
+            self.assertTrue(result["success"])
+            complete = reference / f"tile_00.{extension}"
+            size = complete.stat().st_size
+            expected = content(complete)
+            self.assertGreater(len(expected), 0)
+
+            # One byte short of the room the file needs: the writes that fail are the last
+            # ones, which GDAL makes when it flushes and closes the file. A fraction of it:
+            # they fail while the stage writes.
+            for limit in (size - 1 if reproducible else size // 2, min(65536, size // 2)):
+                with self.subTest(kind=kind, limit=limit):
+                    directory = self.outputs / f"{kind}-{limit}"
+                    directory.mkdir()
+                    state = self.root / f"state-{kind}-{limit}"
+                    output = directory / f"tile_00.{extension}"
+                    child = subprocess.run(
+                        [sys.executable, "-c", child_code, str(module.parent), str(module),
+                         str(Path(__file__).resolve().parent), str(directory), str(state),
+                         kind, json.dumps(files), str(limit)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    diagnostic = child.stdout + child.stderr
+                    self.assertEqual(child.returncode, 23, diagnostic)
+                    self.assertIn("EXPECTED_WRITE_FAILURE:", diagnostic)
+                    if limit == size - 1:
+                        self.assertIn(f"in '{stage}' while writing the output", diagnostic)
+                    self.assertTrue((state / "manifest.json").is_file())
+                    self.assertFalse(output.exists(), diagnostic)
+                    self.assertEqual(list((state / "completed").glob("*.json")), [])
+
+                    result = gdal_pipeline(kind, directory, state, resume=True).execute(files)
+                    self.assertTrue(result["success"])
+                    paths = [entry[stage] for entry in result["data"] if stage in entry]
+                    self.assertEqual(paths, [[str(output)]])
+                    self.assertEqual(len(list((state / "completed").glob("*.json"))), 1)
+                    self.assertEqual([path.name for path in directory.iterdir()], [output.name])
+                    if reproducible:
+                        self.assertEqual(output.stat().st_size, size)
+                        self.assertEqual(content(output), expected)
+                    else:
+                        actual = content(output)
+                        self.assertEqual([row[0] for row in actual], [row[0] for row in expected])
+                        for row, complete_row in zip(actual, expected):
+                            self.assertAlmostEqual(row[1] / complete_row[1], 1, delta=0.01)
 
     def test_killed_run_releases_lock_and_resumes_completed_chunks(self):
         files = self.make_inputs(12, "MixedConifer.las")
