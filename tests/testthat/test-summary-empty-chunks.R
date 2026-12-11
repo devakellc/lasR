@@ -39,10 +39,10 @@ test_that("empty summary rows retain query order and missing-value semantics",
     expect_true(all(is.na(ans$summary.1$metrics[2:3, setdiff(metrics, c("count", "z_count"))])))
     expect_equal(ans$summary$npoints, 9)
     expect_equal(ans$summary.1$npoints, 6)
-    # A loaded chunk adds its bounding box (8 x 8 m) to the area, with or without points left
-    expect_equal(ans$summary$area, 4 * 64)
-    expect_equal(ans$summary.1$area, 4 * 64)
-    expect_equal(ans$summary.1$density, 6 / (4 * 64))
+    # A loaded chunk adds its disc (radius 4 m) to the area, with or without points left
+    expect_equal(ans$summary$area, 4 * pi * 16)
+    expect_equal(ans$summary.1$area, 4 * pi * 16)
+    expect_equal(ans$summary.1$density, 6 / (4 * pi * 16))
 
     selected = exec(read + summarise(metrics = metrics, filter = "Classification != 7"),
                     on = file, buffer = 0, progress = FALSE)
@@ -60,7 +60,7 @@ test_that("empty summary rows retain query order and missing-value semantics",
     expect_equal(empty$summary$metrics, empty$summary.1$metrics)
     expect_equal(empty$summary$metrics$count, rep(0, 4))
     expect_equal(empty$summary$npoints, 0)
-    expect_equal(empty$summary$area, 4 * 64)
+    expect_equal(empty$summary$area, 4 * pi * 16)
     expect_equal(empty$summary$density, 0)
     expect_true(all(is.na(empty$summary$metrics[setdiff(metrics, c("count", "z_count"))])))
 
@@ -72,8 +72,8 @@ test_that("empty summary rows retain query order and missing-value semantics",
     expect_equal(stopped$summary$metrics$z_mean, c(22, NA_real_, 12, 1))
     expect_equal(stopped$summary.1$metrics$z_mean, 1)
     # A chunk stopped before the stage adds no row and no area
-    expect_equal(stopped$summary$area, 4 * 64)
-    expect_equal(stopped$summary.1$area, 64)
+    expect_equal(stopped$summary$area, 4 * pi * 16)
+    expect_equal(stopped$summary.1$area, pi * 16)
 
     skipped = exec(summarise(metrics = metrics), on = file, noprocess = TRUE,
                     progress = FALSE)
