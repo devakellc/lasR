@@ -67,7 +67,9 @@ a deeper layer is kept in a closed stand. 0 disables the rule.}
 \item{cover_min}{numeric. Canopy cover (share of first returns above 2 m) at or above which a stand
 is closed. 0 closes every stand, a negative value closes none and keeps the distance filter. The
 cover and the first return density used by the column are measured on the chunk's own extent, so
-the gate needs return numbers and is sensitive to the chunk size.}
+the gate needs return numbers and is sensitive to the chunk size. A chunk that holds no first
+return has no cover to test: it is not an error, and it is an open stand unless \code{cover_min} is 0.
+Every chunk of a point cloud without return numbers is such a chunk.}
 
 \item{report}{character. "z" records the height of the candidate, "zrep" the top of the contiguous
 column of returns above it.}
