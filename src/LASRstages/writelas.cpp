@@ -96,7 +96,7 @@ bool LASRlaswriter::process(Point*& p)
   }
 
   //  If the point in not in the buffer we can write it
-  if (keep_all || (!p->get_buffered() && !in_buffer(p) && aoi_contains(p->get_x(), p->get_y())))
+  if (keep_all || !is_buffer_point(p))
   {
     if (!pointfilter.filter(p))
     {

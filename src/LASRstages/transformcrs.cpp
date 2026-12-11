@@ -265,6 +265,52 @@ double LASRtransformcrs::translate_buffer_to_input(double downstream_buffer) con
   return downstream_buffer * target_to_source_buffer_scale;
 }
 
+// The circle of a circular chunk as the readers flag it and as the rasters mask it: inscribed in
+// the width of the box of the chunk and, where the extent of the files clamped that box, cut by it
+// (Point::inside_buffer())
+static PolygonXY circle_outline(double xmin, double ymin, double xmax, double ymax)
+{
+  const int n = 720; // the chords stay within a hundred-thousandth of the radius from the circle
+  const double pi = std::acos(-1.0);
+  const double cx = (xmin + xmax) / 2;
+  const double cy = (ymin + ymax) / 2;
+  const double radius = (xmax - xmin) / 2;
+
+  PolygonXY outline;
+  for (int i = 0; i < n; ++i)
+  {
+    double x = cx + radius * std::cos(2 * pi * i / n);
+    double y = cy + radius * std::sin(2 * pi * i / n);
+    outline.push_back(PointXY(std::min(std::max(x, xmin), xmax), std::min(std::max(y, ymin), ymax)));
+  }
+
+  return outline;
+}
+
+// Moves the vertices of an outline to the target CRS. False if one of them cannot be
+static bool reproject_outline(OGRCoordinateTransformation* ct, PolygonXY& outline)
+{
+  const size_t n = outline.coordinates.size();
+  std::vector<double> xs(n), ys(n);
+  std::vector<int> ok(n, 0);
+
+  for (size_t i = 0; i < n; ++i)
+  {
+    xs[i] = outline.coordinates[i].x;
+    ys[i] = outline.coordinates[i].y;
+  }
+
+  ct->Transform((int)n, xs.data(), ys.data(), nullptr, ok.data());
+
+  for (size_t i = 0; i < n; ++i)
+  {
+    if (!ok[i]) return false;
+    outline.coordinates[i] = PointXY(xs[i], ys[i]);
+  }
+
+  return true;
+}
+
 bool LASRtransformcrs::set_chunk(Chunk& chunk)
 {
   Stage::set_chunk(chunk);
@@ -289,6 +335,24 @@ bool LASRtransformcrs::set_chunk(Chunk& chunk)
   {
     // Built here rather than lazily in process() so an unbuildable pair fails at this chunk
     if (!build_transform()) return false;
+
+    // The points move but the region of the chunk does not reproject into the box below: a circle
+    // or a polygon in metres is neither in degrees, and a point rounded to the new scale can land a
+    // hair outside the box. The next stages tell the buffer points by the flag the reader set when
+    // it read them (see Stage::is_buffer_point()).
+    chunk.buffer_from_flag = true;
+
+    // The rasters do not read the flag: they mask a circular chunk to its circle when they strip
+    // the buffer (Raster::write()). They get the reprojected outline of the circle instead, and
+    // the chunk stops being a circle. A second transform_crs reprojects that outline again.
+    if (chunk.shape == ShapeType::CIRCLE)
+    {
+      chunk.footprint = circle_outline(chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax);
+      chunk.shape = ShapeType::RECTANGLE;
+    }
+
+    if (!chunk.footprint.coordinates.empty() && !reproject_outline(transform, chunk.footprint))
+      chunk.footprint.coordinates.clear(); // outside the transformation domain: process() drops the points there
 
     const double sxmin = chunk.xmin, symin = chunk.ymin, sxmax = chunk.xmax, symax = chunk.ymax;
     double x0 = sxmin, y0 = symin, x1 = sxmax, y1 = symax;

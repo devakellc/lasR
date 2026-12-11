@@ -115,6 +115,13 @@ bool LASRtransformwith::set_chunk(Chunk& chunk)
     qymin = chunk.qymin;
     qxmax = chunk.qxmax;
     qymax = chunk.qymax;
+
+    // The outline of a circle that transform_crs reprojected moves with the points
+    for (PointXY& p : chunk.footprint.coordinates)
+    {
+      double z = 0;
+      mat->transform(p.x, p.y, z);
+    }
   }
 
   return true;

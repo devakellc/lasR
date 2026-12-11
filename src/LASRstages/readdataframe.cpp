@@ -332,7 +332,10 @@ bool LASRdataframereader::process(Point*& point)
     {
       AOIposition position = aoi_position(point->get_x(), point->get_y());
       if (position == AOI_OUTSIDE) continue;
-      if (position == AOI_BUFFER) point->set_buffered();
+      // Same test as the file readers. The clip of set_chunk() keeps the buffer of the chunk, so
+      // its points must be flagged too: once the points are moved (transform_crs) the next stages
+      // have nothing but the flag to tell them
+      if (position == AOI_BUFFER || in_buffer(point)) point->set_buffered();
       return true;
     }
   }

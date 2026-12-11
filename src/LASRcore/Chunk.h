@@ -32,6 +32,8 @@ struct Chunk
     buffer = 0;
     process = true;
     is_query = false;
+    buffer_from_flag = false;
+    footprint.coordinates.clear();
     qxmin = 0;
     qymin = 0;
     qxmax = 0;
@@ -153,6 +155,8 @@ struct Chunk
   CRS crs;
   std::shared_ptr<const PolygonShape> aoi; // area of interest clipping the chunk, null when there is none
   bool is_query;      // the chunk comes from a query; the region it was asked for is q* below
+  bool buffer_from_flag; // a stage moved the points (transform_crs): the bounds, shape and area of interest no longer tell the buffer points, the flag the reader set on them does
+  PolygonXY footprint;   // outline of a circular chunk once such a stage reprojected it, in the coordinates of the next stages: its circle is not one there. Empty otherwise
   double qxmin;       // the query's own rectangle, before the clamp to the extent of the files
   double qymin;
   double qxmax;

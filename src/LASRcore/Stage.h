@@ -192,6 +192,18 @@ protected:
     return aoi->near_boundary(x, y, buffer) ? AOI_BUFFER : AOI_OUTSIDE;
   };
 
+  // Whether a point is in the buffer of the chunk, or outside the area of interest. Every reader
+  // flags these points when it hands them over, with the test below, against the chunk and the
+  // area of interest in the coordinates they were made in. A stage that moves the points
+  // (transform_crs) sets buffer_from_flag: the reprojected bounds are not the reprojected region
+  // (a circle or a polygon in metres is neither in degrees, and coordinates rounded to the new
+  // scale can land a hair outside the box), so only the flag still tells.
+  bool is_buffer_point(Point* p) const
+  {
+    if (buffer_from_flag) return p->get_buffered();
+    return p->get_buffered() || in_buffer(p) || !aoi_contains(p->get_x(), p->get_y());
+  }
+
   // A chunk owns the region it was asked for, grown by the buffer its stages need and within EPSILON
   // of that: the readers query the same region grown the same way, so a point the query returns is
   // never dropped here. A tile or a file shared by several parts of an area of interest also holds
@@ -279,6 +291,7 @@ protected:
   double buffer;
   bool circular;
   bool clip_to_chunk;
+  bool buffer_from_flag; // see Chunk::buffer_from_flag and is_buffer_point()
   // The region the chunk was asked for: xmin..ymax are clamped to the extent of the files
   double qxmin;
   double qymin;
