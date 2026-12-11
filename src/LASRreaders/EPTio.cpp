@@ -511,7 +511,10 @@ void EPTio::query(const std::string& endpoint,
 
   traverse_hierarchy(qxmin, qymin, qxmax, qymax);
 
-  // Sort tiles spatially for efficient reading
+  // Sort tiles spatially for efficient reading. The order is total, down to the tiles stacked in
+  // z: two tiles, hence two points, are read in the same order by every query that returns both,
+  // the one of a whole endpoint and the one of a cell of it (FileCollection::partition_ept). A
+  // stage that adds floats point after point gives the same sum on both
   std::sort(tile_queue.begin(), tile_queue.end(), [this](const EPTkey& a, const EPTkey& b) {
     double ax = (double)a.x / (1 << a.d);
     double bx = (double)b.x / (1 << b.d);
@@ -521,7 +524,8 @@ void EPTio::query(const std::string& endpoint,
     double by = (double)b.y / (1 << b.d);
     if (ay < by) return true;
     if (ay > by) return false;
-    return a.d < b.d;
+    if (a.d != b.d) return a.d < b.d;
+    return a.z < b.z;
   });
 }
 
