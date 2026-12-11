@@ -75,6 +75,8 @@ public:
   // The files read() left out of the collection (unreadable, empty), each with the reason
   const std::vector<std::pair<std::string, std::string>>& get_discarded_files() const { return discarded_files; };
   bool has_complete_bounds() const;
+  // The name of the chunk of a file read whole, which replaces the '*' of an output path
+  static std::string chunk_name(const std::string& file);
   bool check_spatial_index();
   void set_all_indexed();
   void clear();

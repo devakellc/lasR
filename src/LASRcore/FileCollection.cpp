@@ -1231,6 +1231,12 @@ PathType FileCollection::get_format() const
     return UNKNOWNFILE;
 }
 
+std::string FileCollection::chunk_name(const std::string& file)
+{
+  if (is_remote_path(file)) return filename_from_url(file);
+  return std::filesystem::path(file).stem().string();
+}
+
 bool FileCollection::get_chunk_regular(int i, Chunk& chunk) const
 {
   chunk.clear();
@@ -1246,10 +1252,7 @@ bool FileCollection::get_chunk_regular(int i, Chunk& chunk) const
   {
     std::string filepath = files[i].string();
     chunk.main_files.push_back(filepath);
-    if (is_remote_path(filepath))
-      chunk.name = filename_from_url(filepath);
-    else
-      chunk.name = files[i].stem().string();
+    chunk.name = chunk_name(filepath);
   }
   else
   {

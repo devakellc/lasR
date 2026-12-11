@@ -434,6 +434,93 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertEqual(first.read_bytes(), b"an existing raster")
         self.assertEqual(source.read_bytes(), self.fixture.read_bytes())
 
+    def test_independent_files_are_planned_as_the_jobs_execution_runs(self):
+        files = []
+        for name in ("survey_2023", "survey_2024"):
+            path = self.root / f"{name}.las"
+            shutil.copyfile(self.fixture, path)
+            files.append(str(path))
+        output = self.root / "out"
+        output.mkdir()
+        template = str(output / "*.las")
+
+        # Unused, the mode changes nothing: it is written in every configuration
+        pipeline = pylasr.triangulate() + pylasr.write_las(template)
+        default = pipeline.plan(files)
+        self.assertEqual(default["status"], "valid", default["diagnostics"])
+        self.assertIs(default["processing"]["effective"]["independent_files"], False)
+        self.assertEqual(default["processing"]["effective"]["buffer"], 20)
+        self.assertEqual(len(default["chunks"][0]["neighbor_files"]), 1)
+
+        # Used, each file is a job read alone and without the buffer the stages ask for
+        pipeline.set_independent_files(True)
+        report = pipeline.plan(files)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertIs(report["processing"]["requested"]["independent_files"], True)
+        self.assertIs(report["processing"]["effective"]["independent_files"], True)
+        self.assertEqual(report["processing"]["effective"]["buffer"], 0)
+        self.assertEqual(report["capabilities"]["required_buffer"], 0)
+        self.assertEqual([chunk["neighbor_files"] for chunk in report["chunks"]], [[], []])
+        self.assertEqual([chunk["buffer"] for chunk in report["chunks"]], [0, 0])
+        self.assertEqual(len(self.diagnostics(report, "buffer_disabled", "warning")), 1)
+        self.assertFalse(self.diagnostics(report, "buffer_adjusted"))
+        self.assertFalse(self.diagnostics(report, "unmodeled_option"))
+        written = next(item for item in report["outputs"] if item["stage"] == "write_las")
+        self.assertEqual(sorted(Path(path).name for path in written["paths"]),
+                         ["survey_2023.las", "survey_2024.las"])
+
+        # A raster that is not written per file receives every job
+        merged = pylasr.rasterize(1, 1, ["max"], ofile=str(output / "chm.tif"))
+        merged.set_independent_files(True)
+        self.assertEqual(len(self.diagnostics(merged.plan(files), "independent_overlap", "warning")), 1)
+        per_file = pylasr.rasterize(1, 1, ["max"], ofile=str(output / "*.tif"))
+        per_file.set_independent_files(True)
+        self.assertFalse(self.diagnostics(per_file.plan(files), "independent_overlap"))
+
+        # What execution refuses of the mode is an error of the plan, in the words of execution
+        same = []
+        for year, source in zip(("2023", "2024"), files):
+            (self.root / year).mkdir()
+            shutil.copyfile(source, self.root / year / "tile.las")
+            same.append(str(self.root / year / "tile.las"))
+        ept = self.fixture.parent / "ept-test-multi"
+        shutil.copytree(ept, self.root / "other")
+        endpoints = [str(ept / "ept.json"), str(self.root / "other" / "ept.json")]
+        buffered = pylasr.summarise()
+        buffered.set_buffer(1)
+        refused = [
+            (pylasr.keep_latest() + pylasr.write_las(template), files, "keep_latest compares the acquisitions"),
+            (pylasr.reader_rectangles([0], [0], [1], [1]) + pylasr.summarise(), files,
+             "independent_files cannot be combined with spatial-query readers"),
+            (buffered, files, "independent_files requires buffer = 0 and chunk = 0"),
+            (pylasr.write_las(template), same, r"2023/tile\.las' and '.*2024/tile\.las' would both write"),
+            (pylasr.write_las(template), endpoints, "Every EPT endpoint is named 'ept'"),
+        ]
+        for pipeline, inputs, pattern in refused:
+            with self.subTest(pattern=pattern):
+                pipeline.set_independent_files(True)
+                report = pipeline.plan(inputs)
+                self.assert_error(report, "invalid_configuration")
+                self.assertRegex(self.diagnostics(report, "invalid_configuration")[0]["message"], pattern)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    pipeline.execute(inputs)
+
+        # Without a wildcard the jobs do not compete for a name, and inputs that are not opened
+        # stay deferred, without the buffer of the stages
+        merged = pylasr.write_las(str(output / "merged.las"))
+        merged.set_independent_files(True)
+        self.assertEqual(merged.plan(same)["status"], "valid")
+        deferred = pylasr.triangulate() + pylasr.write_las(str(output / "merged.las"))
+        deferred.set_independent_files(True)
+        report = deferred.plan(endpoints)
+        self.assertEqual(report["status"], "incomplete")
+        self.assertEqual(report["processing"]["effective"]["buffer"], 0)
+        self.assertEqual(len(self.diagnostics(report, "buffer_disabled", "warning")), 1)
+        without_inputs = pylasr.keep_latest()
+        without_inputs.set_independent_files(True)
+        self.assert_error(without_inputs.plan(), "invalid_configuration")
+        self.assertEqual(list(output.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

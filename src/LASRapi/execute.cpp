@@ -122,14 +122,17 @@ ReturnType execute(const std::string& config_file)
     json_pipeline.insert(json_pipeline.begin(), build_catalog);
   }
 
-  bool independent_files = processing_options.value("independent_files",
-      run_options::catalog<bool>(json_pipeline[0], "independent_files"));
-  if (independent_files && (run_options::processing<double>(processing_options, "buffer") != 0 || chunk_size != 0))
+  // The independent files mode is resolved on the catalog, where the parser reads it. The plan of
+  // a pipeline resolves it with the same function
+  try
+  {
+    run_options::resolve_independent_files(processing_options, json_pipeline[0]);
+  }
+  catch (...)
   {
     if (flog) fclose(flog);
-    throw std::invalid_argument("independent_files requires buffer = 0 and chunk = 0");
+    throw;
   }
-  json_pipeline[0]["independent_files"] = independent_files;
 
   // Check some multithreading stuff
   if (ncpu[0] > available_threads())
@@ -169,12 +172,7 @@ ReturnType execute(const std::string& config_file)
 
     // The memory a chunk may take sizes the chunks of the queries. The plan sizes them the same way
     ChunkMemory memory = chunk_memory(pipeline, *lascatalog, ncpu_outer_loop);
-    if (lascatalog->get_independent_files())
-    {
-      // One job per file: the memory does not size the chunks, a file is held whole
-      log(flog, verbose, "  Chunks not sized: independent files\n");
-    }
-    else if (memory.known)
+    if (memory.known)
     {
       log(flog, verbose, "  Memory per chunk: %.0lf MB\n", memory.budget/1e6);
       log(flog, verbose, "  Memory per point: %.0lf bytes\n", memory.bytes_per_point);
@@ -184,7 +182,7 @@ ReturnType execute(const std::string& config_file)
     }
     else
     {
-      log(flog, verbose, "  Chunks not sized: %s unknown\n", memory.ram == 0 ? "available RAM" : "point size");
+      log(flog, verbose, "  Chunks not sized: %s\n", memory.unsized);
     }
 
     int n = lascatalog->get_number_chunks();

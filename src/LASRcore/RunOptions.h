@@ -1,6 +1,7 @@
 #ifndef LASR_RUNOPTIONS_H
 #define LASR_RUNOPTIONS_H
 
+#include <stdexcept>
 #include <string>
 
 #include "nlohmann/json.hpp"
@@ -66,6 +67,31 @@ inline bool is_default(const nlohmann::json& defaults, const std::string& key, c
 {
   const auto option = defaults.find(key);
   return option != defaults.end() && *option == value;
+}
+
+// An independent file is read whole and alone: a buffer and a chunk size cannot apply. What a run
+// answers to them, given as processing options or on the catalog; empty when it accepts them
+inline std::string independent_files_refusal(double buffer, double chunk)
+{
+  return (buffer != 0 || chunk != 0) ? "independent_files requires buffer = 0 and chunk = 0" : "";
+}
+
+// The independent files mode as a run resolves it: the processing option, else the option of the
+// catalog. The processing option wins without a warning. The result is written on the catalog,
+// which is where Engine::parse() reads it. Throws what a run refuses of the processing options.
+// Shared by execute() and by the plan of a pipeline, which must resolve the mode the same way.
+inline bool resolve_independent_files(const nlohmann::json& processing_options, nlohmann::json& catalog_stage)
+{
+  bool independent_files = processing_options.value("independent_files", catalog<bool>(catalog_stage, "independent_files"));
+
+  if (independent_files)
+  {
+    std::string refusal = independent_files_refusal(processing<double>(processing_options, "buffer"), processing<double>(processing_options, "chunk"));
+    if (!refusal.empty()) throw std::invalid_argument(refusal);
+  }
+
+  catalog_stage["independent_files"] = independent_files;
+  return independent_files;
 }
 
 }

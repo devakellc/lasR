@@ -184,6 +184,21 @@ the memory available then. `capabilities$memory_per_point` and
 `capabilities$memory_per_area` are the bytes the pipeline declares per point
 and per square unit.
 
+With `independent_files = TRUE` (`set_independent_files(True)` in Python) each
+file is a job read alone, and the plan describes that run:
+`processing$effective$independent_files` is `TRUE`, there is one chunk per file
+without neighbor files, the effective buffer is zero whatever the stages ask
+for, and no chunk is sized on the memory. A `buffer_disabled` warning names the
+buffer the stages ask for and that is not read. A raster written without `*`
+receives every job: where files overlap the job written last replaces the
+others, and the plan adds an `independent_overlap` warning. What execution
+refuses in this mode is an error of the plan, reported as
+`invalid_configuration` in the words of execution: a buffer or a chunk size, an
+input that is not a file, a reader with queries or an area of interest,
+`keep_latest()`, and files that would write the same `*` output, such as two
+tiles of the same name or two EPT endpoints. These rules do not depend on what
+the inputs hold, so they are also checked for inputs the plan does not open.
+
 A local file that cannot be read, or that holds no point, is left out of the
 collection by execution. The plan does the same and names the file in an
 `input_discarded` warning.
@@ -257,7 +272,11 @@ account for. A stage without a model produces a deferred `unmodeled_stage`
 diagnostic and an unknown option, of a stage or of the processing settings, a
 deferred `unmodeled_option` diagnostic that names it in `option`. Such a plan
 is incomplete: a stage or an option added to lasR after the planner was written
-is reported as not assessed instead of being counted as checked.
+is reported as not assessed instead of being counted as checked. The R and
+Python interfaces write every processing option in the configuration they
+plan, used or not. A processing option the planner has no model for is
+therefore only reported when it is used: left at the value execution takes
+when the option is absent, it changes nothing of what the plan describes.
 
 Read the actual diagnostics for each pipeline. An unsupported or opaque step
 must not be interpreted as a successful check simply because no error was

@@ -25,6 +25,24 @@ expect_plan_error <- function(report, code)
   expect_gt(length(plan_diagnostics(report, code, "error")), 0L)
 }
 
+# The plan of the configuration execution receives, with options the R API of this version cannot
+# set or with other values than the ones it writes: `processing` and `catalog` are JSON members
+# put in the processing options and in the build_catalog stage
+plan_configuration <- function(pipeline, on, processing = "", catalog = "")
+{
+  path <- lasR:::.APIOPERATIONS$generate_json(pipeline, on, lasR:::parse_options(on, list()))
+  on.exit(unlink(path), add = TRUE)
+  json <- readLines(path, warn = FALSE)
+  # An option given here replaces the one this version wrote, which would otherwise come last
+  given <- paste(processing, catalog)
+  for (key in unlist(regmatches(given, gregexpr('"[a-z_]+"(?=\\s*:)', given, perl = TRUE))))
+    json <- json[!grepl(paste0("^\\s*", key, '\\s*:\\s*(true|false|null|[-0-9.e+]+|"[^"]*"),?\\s*$'), json)]
+  json <- paste(json, collapse = "\n")
+  json <- sub('("processing"\\s*:\\s*\\{)', paste0("\\1", processing), json)
+  json <- sub('(\\{)(\\s*"algoname"\\s*:\\s*"build_catalog")', paste0("\\1", catalog, "\\2"), json)
+  lasR:::.APITEST$plan_json(json)
+}
+
 test_that("plans expose checked stages, inputs, chunks and processing settings",
 {
   pipeline <- summarise(metrics = c("z_max", "i_mean", "count"))
@@ -630,23 +648,7 @@ test_that("stages and options the planner does not know keep a plan from being v
 
 test_that("processing and catalog options of a later version are planned as unassessed",
 {
-  # The configuration execution receives, with options the R API of this version cannot set or
-  # with other values than the ones it writes
-  configuration <- function(processing = "", catalog = "")
-  {
-    path <- lasR:::.APIOPERATIONS$generate_json(summarise(), plan_fixture(),
-                                               lasR:::parse_options(plan_fixture(), list()))
-    on.exit(unlink(path), add = TRUE)
-    json <- readLines(path, warn = FALSE)
-    # An option given here replaces the one this version wrote, which would otherwise come last
-    given <- paste(processing, catalog)
-    for (key in unlist(regmatches(given, gregexpr('"[a-z_]+"(?=\\s*:)', given, perl = TRUE))))
-      json <- json[!grepl(paste0("^\\s*", key, '\\s*:\\s*(true|false|null|[-0-9.e+]+|"[^"]*"),?\\s*$'), json)]
-    json <- paste(json, collapse = "\n")
-    json <- sub('("processing"\\s*:\\s*\\{)', paste0("\\1", processing), json)
-    sub('(\\{)(\\s*"algoname"\\s*:\\s*"build_catalog")', paste0("\\1", catalog, "\\2"), json)
-  }
-  plan <- function(...) lasR:::.APITEST$plan_json(configuration(...))
+  plan <- function(...) plan_configuration(summarise(), plan_fixture(), ...)
   codes <- function(report, severity) vapply(plan_diagnostics(report, severity = severity),
                                              function(x) x$code, character(1))
 
@@ -674,22 +676,184 @@ test_that("processing and catalog options of a later version are planned as unas
   expect_length(options, 1L)
   expect_identical(options[[1]]$option, "files")
 
-  # The independent files mode is such an option too, mirrored on the catalog
-  report <- plan(processing = '"independent_files": false,', catalog = '"independent_files": false,')
-  expect_identical(report$status, "valid")
-  expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
-  report <- plan(processing = '"independent_files": true,', catalog = '"independent_files": true,')
-  expect_identical(report$status, "incomplete")
-  options <- plan_diagnostics(report, "unmodeled_option", "deferred")
-  expect_length(options, 2L)
-  expect_true(all(vapply(options, function(x) identical(x$option, "independent_files"), logical(1))))
-  expect_setequal(unlist(lapply(options, function(x) x$stage)), "build_catalog")
+  # The independent files mode, mirrored on the catalog, has a model: see the test of the mode
+  for (value in c("false", "true"))
+  {
+    member <- sprintf('"independent_files": %s,', value)
+    report <- plan(processing = member, catalog = member)
+    expect_identical(report$status, "valid")
+    expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
+  }
 
   # What checkpoint and resume add. Unset, they change nothing; set, the plan defers to execution
   expect_identical(plan(processing = '"checkpoint": "", "resume": false,')$status, "valid")
   report <- plan(processing = '"checkpoint": "/data/job", "resume": true,')
   expect_identical(report$status, "incomplete")
   expect_identical(codes(report, "deferred"), "checkpoint_validation_deferred")
+})
+
+test_that("independent files are planned as the jobs execution runs",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+
+  # Two acquisitions of the same area, and the same two under one name in two folders
+  points <- expand.grid(X = c(0, 1, 2), Y = c(0, 1, 2))
+  points$Z <- 3
+  files <- file.path(directory, c("survey_2023.las", "survey_2024.las"))
+  for (file in files) exec(set_crs(32617) + write_las(file), points, ncores = sequential())
+  same <- file.path(directory, c("2023", "2024"), "tile.las")
+  for (i in seq_along(same))
+  {
+    dir.create(dirname(same[i]))
+    file.copy(files[i], same[i])
+  }
+  dir.create(file.path(directory, "out"))
+  output <- file.path(directory, "out", "*.las")
+  stages <- function(report) vapply(report$outputs, function(x) x$stage, character(1))
+  written <- function(report) basename(unlist(report$outputs[[match("write_las", stages(report))]]$paths))
+  refusals <- function(report) vapply(plan_diagnostics(report, "invalid_configuration", "error"),
+                                      function(x) x$message, character(1))
+
+  # Unused, the mode changes nothing. R and Python write it in every configuration
+  pipeline <- triangulate() + write_las(output)
+  default <- pipeline_plan(pipeline, on = files)
+  expect_identical(default$status, "valid")
+  expect_false(default$processing$effective$independent_files)
+  expect_gt(default$processing$effective$buffer, 0)
+  expect_length(default$chunks[[1]]$neighbor_files, 1L)
+  expect_true("automatic_spatial_index" %in% stages(default))
+  expect_equal(pipeline_plan(pipeline, on = files, independent_files = FALSE), default)
+
+  # Used, each file is a job read alone: no neighbour, no buffer whatever the stages ask for,
+  # and no spatial index to find neighbours with
+  report <- pipeline_plan(pipeline, on = files, independent_files = TRUE)
+  expect_identical(report$status, "valid")
+  expect_true(report$processing$requested$independent_files)
+  expect_true(report$processing$effective$independent_files)
+  expect_equal(report$processing$effective$buffer, 0)
+  expect_equal(report$capabilities$required_buffer, 0)
+  expect_length(report$chunks, 2L)
+  for (chunk in report$chunks)
+  {
+    expect_length(chunk$neighbor_files, 0L)
+    expect_length(chunk$main_files, 1L)
+    expect_equal(chunk$buffer, 0)
+    expect_false(chunk$query)
+  }
+  expect_length(plan_diagnostics(report, "buffer_adjusted"), 0L)
+  expect_length(plan_diagnostics(report, "buffer_disabled", "warning"), 1L)
+  expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
+  expect_false("automatic_spatial_index" %in% stages(report))
+  expect_setequal(written(report), basename(files))
+  expect_length(plan_diagnostics(pipeline_plan(summarise(), on = files, independent_files = TRUE),
+                                 "buffer_disabled"), 0L)
+  expect_output(print(report), "Independent files")
+
+  # The run agrees: two jobs, each with the points of its file
+  expect_equal(exec(summarise(), on = files, independent_files = TRUE, ncores = sequential())$npoints, 18)
+  expect_equal(exec(summarise(), on = files, ncores = sequential())$npoints, 36)
+
+  # The processing option wins over the one the catalog carries, as execution resolves the two
+  catalog_only <- plan_configuration(summarise(), files, catalog = '"independent_files": true,')
+  expect_true(catalog_only$processing$effective$independent_files)
+  expect_length(catalog_only$chunks[[1]]$neighbor_files, 0L)
+  overridden <- plan_configuration(summarise(), files, processing = '"independent_files": false,',
+                                   catalog = '"independent_files": true,')
+  expect_false(overridden$processing$effective$independent_files)
+  expect_length(overridden$chunks[[1]]$neighbor_files, 1L)
+
+  # A raster that is not written per file receives every job: where files overlap the last one wins
+  chm <- file.path(directory, "out", "chm.tif")
+  report <- pipeline_plan(rasterize(1, "max", ofile = chm), on = files, independent_files = TRUE)
+  expect_identical(report$status, "valid")
+  overlap <- plan_diagnostics(report, "independent_overlap", "warning")
+  expect_length(overlap, 1L)
+  expect_identical(overlap[[1]]$stage, "rasterize")
+  per_file <- rasterize(1, "max", ofile = file.path(directory, "out", "*.tif"))
+  expect_length(plan_diagnostics(pipeline_plan(per_file, on = files, independent_files = TRUE),
+                                 "independent_overlap"), 0L)
+  expect_length(plan_diagnostics(pipeline_plan(rasterize(1, "max", ofile = chm), on = files),
+                                 "independent_overlap"), 0L)
+
+  # What execution refuses of the mode is an error of the plan, in the words of execution
+  refused <- function(pipeline, on, pattern, ...)
+  {
+    report <- pipeline_plan(pipeline, on = on, independent_files = TRUE, ...)
+    expect_plan_error(report, "invalid_configuration")
+    expect_match(refusals(report), pattern, fixed = TRUE)
+    expect_error(exec(pipeline, on = on, independent_files = TRUE, ...), pattern, fixed = TRUE)
+  }
+  refused(keep_latest(res = 1) + write_las(output), files, "keep_latest compares the acquisitions that share a chunk")
+  aoi <- "POLYGON((-1 -1, 3 -1, 3 3, -1 3, -1 -1))"
+  for (query in list(reader_polygons(aoi), reader(aoi = aoi), reader_circles(1, 1, 1), reader_rectangles(0, 0, 2, 2)))
+    refused(query + write_las(output), files, "independent_files cannot be combined with spatial-query readers")
+  refused(summarise(), files, "independent_files requires buffer = 0 and chunk = 0", buffer = 10)
+  refused(summarise(), files, "independent_files requires buffer = 0 and chunk = 0", chunk = 10)
+  refused(summarise(), points, "independent_files requires file input")
+  refused(write_las(output), same, "would both write")
+  refused(rasterize(1, "max", ofile = chm) + write_pcd(file.path(directory, "out", "*.pcd")), same, "would both write")
+
+  # A buffer or a chunk size given in the configuration, to the run or on the catalog
+  for (member in c('"buffer": 5,', '"chunk": 5,'))
+  {
+    for (report in list(plan_configuration(summarise(), files, processing = paste('"independent_files": true,', member)),
+                        plan_configuration(summarise(), files, processing = '"independent_files": true,', catalog = member)))
+    {
+      expect_plan_error(report, "invalid_configuration")
+      expect_match(refusals(report), "independent_files requires buffer = 0 and chunk = 0", fixed = TRUE)
+    }
+  }
+
+  # Without a wildcard, or with one of the two files left out, the jobs do not compete for a name
+  expect_identical(pipeline_plan(write_las(file.path(directory, "out", "merged.las")), on = same,
+                                 independent_files = TRUE)$status, "valid")
+  report <- pipeline_plan(write_las(output), on = same, independent_files = TRUE, noprocess = c(FALSE, TRUE))
+  expect_identical(report$status, "valid")
+  expect_identical(written(report), "tile.las")
+
+  # Inputs the plan does not open are refused what the mode refuses whatever they hold. Two EPT
+  # endpoints are both named 'ept', and remote files are named after their URL
+  ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  other <- file.path(directory, "other", "ept.json")
+  dir.create(dirname(other))
+  file.copy(list.files(dirname(ept), full.names = TRUE), dirname(other), recursive = TRUE)
+  refused(write_las(output), c(ept, other), "Every EPT endpoint is named 'ept'")
+  refused(keep_latest(res = 1) + write_las(output), ept, "keep_latest compares the acquisitions that share a chunk")
+  remote <- c("https://example.invalid/2023/tile.copc.laz", "https://example.invalid/2024/tile.copc.laz")
+  report <- pipeline_plan(write_las(output), on = remote, independent_files = TRUE)
+  expect_plan_error(report, "invalid_configuration")
+  expect_match(refusals(report), "2024/tile.copc.laz' would both write", fixed = TRUE)
+  report <- pipeline_plan(write_las(output), on = remote, independent_files = TRUE, noprocess = c(FALSE, TRUE))
+  expect_identical(report$status, "incomplete")
+  expect_identical(pipeline_plan(write_las(output), on = remote)$status, "incomplete")
+
+  # What is left is deferred as for any input that is not opened, without the buffer of the stages
+  for (on in list(ept, c(ept, other), remote[1]))
+  {
+    report <- pipeline_plan(triangulate() + write_las(file.path(directory, "out", "merged.las")), on = on,
+                            independent_files = TRUE)
+    expect_identical(report$status, "incomplete")
+    expect_gt(length(plan_diagnostics(report, "remote_metadata", "deferred")), 0L)
+    expect_equal(report$processing$effective$buffer, 0)
+    expect_length(plan_diagnostics(report, "buffer_disabled", "warning"), 1L)
+  }
+
+  # The same holds for a pipeline planned without inputs
+  report <- pipeline_plan(triangulate() + write_pcd(file.path(directory, "out", "*.pcd")), independent_files = TRUE)
+  expect_identical(report$status, "incomplete")
+  expect_true(report$processing$effective$independent_files)
+  expect_equal(report$processing$effective$buffer, 0)
+  expect_length(plan_diagnostics(report, "pcd_buffer"), 0L)
+  expect_plan_error(pipeline_plan(triangulate() + write_pcd(file.path(directory, "out", "*.pcd"))), "pcd_buffer")
+  report <- pipeline_plan(keep_latest(), independent_files = TRUE)
+  expect_plan_error(report, "invalid_configuration")
+  expect_match(refusals(report), "keep_latest compares the acquisitions that share a chunk", fixed = TRUE)
+  expect_identical(pipeline_plan(keep_latest())$status, "incomplete")
+
+  # No plan wrote anything, and no refused run did
+  expect_length(list.files(file.path(directory, "out")), 0L)
+  expect_setequal(list.files(directory), c("2023", "2024", "other", "out", basename(files)))
 })
 
 test_that("keep_latest, multichm and random_walker are planned from the rules of their stages",

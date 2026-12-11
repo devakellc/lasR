@@ -131,7 +131,13 @@ address = function(x)
 #' stage that its model does not account for. A stage or an option without a
 #' model, including a processing option, is named in a deferred
 #' `unmodeled_stage` or `unmodeled_option` diagnostic and the report is
-#' incomplete: what the planner does not know never counts as valid.
+#' incomplete: what the planner does not know never counts as valid. A
+#' processing option left at its default value is not reported: unused, it
+#' changes nothing.
+#'
+#' With `independent_files = TRUE` (see [set_exec_options]) the report describes
+#' one job per file, read alone and without buffer, and what [exec] refuses in
+#' that mode is reported as an error.
 #'
 #' Positive chunk sizes are unsupported for in-memory inputs (`data.frame`,
 #' `LAS`, and `lasrcloud`). Use file inputs for chunked execution.
@@ -219,6 +225,8 @@ print.lasr_pipeline_plan = function(x, ...)
   if (!is.null(effective))
   {
     cat("Effective buffer: ", value(effective$buffer), "\n", sep = "")
+    if (isTRUE(effective$independent_files))
+      cat("Independent files: each file is a job read alone\n")
     cat("Concurrent files: ", value(effective$concurrent_files),
         "; concurrent points: ", value(effective$concurrent_points), "\n", sep = "")
   }

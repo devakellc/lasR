@@ -198,7 +198,7 @@ const std::map<std::string, std::set<std::string>>& stage_models()
     {"add_attribute",        {"data_type", "name", "description", "scale", "offset"}},
     {"add_rgb",              {}},
     {"aggregate",            {"res", "window", "nmetrics", "call", "env"}},
-    {"build_catalog",        {"type", "files", "buffer", "chunk", "noprocess", "dataframe", "crs", "externalptr"}},
+    {"build_catalog",        {"type", "files", "buffer", "chunk", "independent_files", "noprocess", "dataframe", "crs", "externalptr"}},
     {"callback",             {"fun", "args", "expose", "drop_buffer", "no_las_update"}},
     {"classify_with_csf",    {"slope_smooth", "class_threshold", "cloth_resolution", "iterations", "time_step", "class"}},
     {"classify_with_ipf",    {"radius", "n", "class"}},
@@ -252,7 +252,7 @@ const std::map<std::string, std::set<std::string>>& stage_models()
 // The processing options the planner reads or knows to have no effect on what a run does
 const std::set<std::string>& processing_models()
 {
-  static const std::set<std::string> options = {"ncores", "strategy", "buffer", "chunk", "progress", "verbose",
+  static const std::set<std::string> options = {"ncores", "strategy", "buffer", "chunk", "independent_files", "progress", "verbose",
     "log_file", "profile_file", "progress_file", "checkpoint", "resume"};
   return options;
 }
@@ -789,6 +789,26 @@ void inspect_outputs(const json& stages, const json& processing, FileCollection*
     if (!run_options::processing<std::string>(processing, key).empty()) add(0, key, processing.at(key), "merged", {processing.at(key)});
 }
 
+// The first two processed chunks whose extents overlap, {-1, -1} when none do. Extents that only
+// share an edge do not overlap, and chunks in different CRS are not compared.
+std::pair<int, int> overlapping_chunks(const std::vector<Chunk>& chunks)
+{
+  std::vector<int> order;
+  for (size_t i = 0; i < chunks.size(); ++i)
+    if (chunks[i].process && !chunks[i].main_files.empty()) order.push_back(static_cast<int>(i));
+  std::sort(order.begin(), order.end(), [&chunks](int a, int b) { return chunks[a].xmin < chunks[b].xmin; });
+  for (size_t a = 0; a < order.size(); ++a)
+  {
+    const Chunk& p = chunks[order[a]];
+    for (size_t b = a + 1; b < order.size() && chunks[order[b]].xmin < p.xmax; ++b)
+    {
+      const Chunk& q = chunks[order[b]];
+      if (q.ymin < p.ymax && p.ymin < q.ymax && p.crs == q.crs) return {std::min(order[a], order[b]), std::max(order[a], order[b])};
+    }
+  }
+  return {-1, -1};
+}
+
 json make_plan(const json& config, Report& report)
 {
   const json processing = config.value("processing", json::object());
@@ -852,15 +872,28 @@ json make_plan(const json& config, Report& report)
       report.add("deferred", "remote_raster", "Remote raster metadata is not opened by planning; dependent stage checks remain incomplete");
       return report.finish();
     }
+  // The parser is handed a catalog in every case: with its files when the plan opens them, and
+  // without otherwise, for what it says of the run whatever the files are
   json parse_stages = stages;
   if (deferred_catalog)
   {
     for (const auto& file : values<std::string>(stages[0].at("files")))
       report.data["inputs"].push_back({{"path", file}, {"attributes", nullptr}, {"bounds", nullptr}, {"crs", nullptr}, {"points", nullptr}});
-    parse_stages.erase(parse_stages.begin());
+    parse_stages[0].erase("files");
     report.add("deferred", "remote_metadata", "Remote and EPT input metadata are not opened by planning; schemas, CRS, chunks and expanded outputs remain unchecked");
   }
-  else if (!had_catalog) report.add("deferred", "missing_inputs", "No inputs supplied; input attributes, CRS, chunks and output expansion remain unchecked");
+  else if (!had_catalog)
+  {
+    parse_stages.insert(parse_stages.begin(), json::object({{"algoname", "build_catalog"}}));
+    report.add("deferred", "missing_inputs", "No inputs supplied; input attributes, CRS, chunks and output expansion remain unchecked");
+  }
+
+  // Independent files: each file is a job read alone. The mode is resolved as execute() resolves
+  // it, on the catalog, and the parser then refuses what execution refuses of it: a buffer or a
+  // chunk size, an input that is not a file, a reader with queries or an area of interest,
+  // keep_latest, and files that would write the same '*' output.
+  const bool independent = run_options::resolve_independent_files(processing, parse_stages[0]);
+  report.data["processing"]["requested"]["independent_files"] = independent;
 
   // transform_crs asks PROJ for its transformations while the pipeline is parsed, as execution
   // does. PROJ reads its own database and grids; told to fetch the grids it misses, it would
@@ -882,6 +915,27 @@ json make_plan(const json& config, Report& report)
   }
   FileCollection* catalog = engine.get_catalog();
   const bool bounds_known = catalog && catalog->has_complete_bounds();
+
+  // The parser tells the files that would write the same output from the chunks of the collection.
+  // Of inputs the plan does not open it knows the paths: a remote file and an EPT endpoint are one
+  // job each, named after their path, and execution fails if it cannot read one of them
+  if (independent && deferred_catalog)
+  {
+    const auto paths = values<std::string>(stages[0].at("files"));
+    const std::vector<bool> noprocess = stages[0].contains("noprocess") ? stages[0].at("noprocess").get<std::vector<bool>>() : std::vector<bool>();
+    std::vector<std::pair<std::string, std::string>> jobs;
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+      const bool processed = noprocess.size() != paths.size() || !noprocess[i];
+      if (processed && (remote(paths[i]) || is_ept_endpoint(paths[i]))) jobs.push_back({FileCollection::chunk_name(paths[i]), paths[i]});
+    }
+    const std::string refusal = Engine::same_output_refusal(stages, jobs);
+    if (!refusal.empty())
+    {
+      report.add("error", "invalid_configuration", refusal);
+      return report.finish();
+    }
+  }
   if (catalog && (catalog->get_format() == DATAFRAME || catalog->get_format() == XPTR) && catalog->get_number_chunks() > 1)
     report.add("error", "unsupported_chunking", "Multiple processing chunks for an in-memory input are not supported");
 
@@ -899,7 +953,8 @@ json make_plan(const json& config, Report& report)
   {
     // execute() splits the rectangles of a query that do not fit in the memory a chunk may take.
     // The same split is applied here, but it follows the memory available now: when it changes
-    // the chunks, the plan cannot promise the chunks of a later run.
+    // the chunks, the plan cannot promise the chunks of a later run. chunk_memory() does not size
+    // the chunks of independent files, for the plan as for execution.
     const int queried = catalog->get_number_chunks();
     const ChunkMemory memory = chunk_memory(engine, *catalog, files);
     if (memory.known && !catalog->set_auto_chunk(memory.budget, memory.bytes_per_point, memory.bytes_per_area))
@@ -1065,11 +1120,31 @@ json make_plan(const json& config, Report& report)
   if (bounds_known) adjust_parallelism(files, points, chunks.size(), engine.is_parallelized(), engine.is_parallelizable(), engine.use_rcapi());
   const double effective_buffer = std::max(requested_buffer, engine.need_buffer());
   report.data["processing"]["effective"] = {{"strategy", strategy}, {"ncores", ncores}, {"buffer", effective_buffer},
-    {"chunk", requested_chunk}, {"concurrent_files", bounds_known ? json(files) : json(nullptr)},
+    {"chunk", requested_chunk}, {"independent_files", independent}, {"concurrent_files", bounds_known ? json(files) : json(nullptr)},
     {"concurrent_points", bounds_known ? json(points) : json(nullptr)}};
   if (requested_cores > ncores[0]) report.add("warning", "cores_limited", "Requested cores exceed available threads and are clamped during execution");
   if (effective_buffer > requested_buffer)
     report.add("warning", "buffer_adjusted", "Requested buffer is raised to the stage minimum of " + std::to_string(effective_buffer));
+  if (independent)
+  {
+    // The engine reads no buffer (Engine::need_buffer()), whatever the stages ask for
+    if (engine.stages_buffer() > 0)
+      report.add("warning", "buffer_disabled", "Independent files are read without the buffer of " + std::to_string(engine.stages_buffer()) + " the stages ask for; results may show edge effects at file boundaries");
+
+    // Each job writes its own extent in a raster that is not written per file: where two files
+    // overlap, the job written last replaces the other
+    const std::pair<int, int> overlap = bounds_known ? overlapping_chunks(chunks) : std::pair<int, int>{-1, -1};
+    int stage_index = 0;
+    if (overlap.first >= 0) for (const auto& s : stages)
+    {
+      if (s.at("algoname") == "build_catalog") continue;
+      const auto& detail = report.data["stages"].at(stage_index++);
+      if (detail.value("output_type", "") != "raster" || s.value("output", "").find('*') != std::string::npos) continue;
+      report.add("warning", "independent_overlap", "Independent files overlap ('" + chunks[overlap.first].main_files[0] + "' and '" + chunks[overlap.second].main_files[0] +
+                 "'): each job writes its own extent in this raster and the job written last replaces the others there; use an output path with '*' for one raster per file",
+                 stage_index, s.at("algoname"), chunks[overlap.second].main_files[0]);
+    }
+  }
   inspect_crs(stages, stage_crs, inputs, catalog, report);
   inspect_outputs(stages, processing, catalog, chunks, bounds_known, inputs, report);
   report.data["limitations"] = {"Plans inspect metadata and stage declarations, not point values, filtered counts or algorithm success.",

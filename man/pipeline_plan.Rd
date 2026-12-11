@@ -63,7 +63,13 @@ of \code{stages} has \code{modeled}, and \code{unmodeled_options} lists the opti
 stage that its model does not account for. A stage or an option without a
 model, including a processing option, is named in a deferred
 \code{unmodeled_stage} or \code{unmodeled_option} diagnostic and the report is
-incomplete: what the planner does not know never counts as valid.
+incomplete: what the planner does not know never counts as valid. A
+processing option left at its default value is not reported: unused, it
+changes nothing.
+
+With \code{independent_files = TRUE} (see \link{set_exec_options}) the report describes
+one job per file, read alone and without buffer, and what \link{exec} refuses in
+that mode is reported as an error.
 
 Positive chunk sizes are unsupported for in-memory inputs (\code{data.frame},
 \code{LAS}, and \code{lasrcloud}). Use file inputs for chunked execution.

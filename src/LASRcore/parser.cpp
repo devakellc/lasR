@@ -85,33 +85,46 @@ static std::unique_ptr<Stage> create_instance()
 // With independent files every file is a job named after its file, and an output path replaces
 // its '*' by that name. Two jobs with the same name would write the same file: the second one
 // overwrites the first, or both write it at once when the files are processed concurrently.
-// Finds two files that are processed and share their name.
-static bool find_same_named_jobs(const FileCollection& catalog, std::string& first, std::string& second, std::string& name)
+// `jobs` holds the name and the file of each job that is processed. Static, and not tied to a
+// collection, because the plan of a pipeline asks it of inputs it does not open.
+std::string Engine::same_output_refusal(const nlohmann::json& stages, const std::vector<std::pair<std::string, std::string>>& jobs)
 {
-  std::unordered_map<std::string, std::string> seen;
-
-  for (int i = 0 ; i < catalog.get_number_chunks() ; i++)
+  for (const auto& stage : stages)
   {
-    Chunk chunk;
-    if (!catalog.get_chunk(i, chunk) || chunk.is_empty() || !chunk.process) continue;
+    std::string output = stage.value("output", "");
+    size_t pos = output.find('*');
+    if (pos == std::string::npos) continue;
 
-    std::string key = chunk.name;
-    #if defined(_WIN32) || defined(__APPLE__)
-    // The file systems these platforms use by default do not tell 'Tile' from 'tile'
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
-    #endif
+    std::unordered_map<std::string, std::string> seen;
 
-    auto res = seen.emplace(key, chunk.main_files[0]);
-    if (!res.second)
+    for (const auto& job : jobs)
     {
-      first = res.first->second;
-      second = chunk.main_files[0];
-      name = chunk.name;
-      return true;
+      std::string key = job.first;
+      #if defined(_WIN32) || defined(__APPLE__)
+      // The file systems these platforms use by default do not tell 'Tile' from 'tile'
+      std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
+      #endif
+
+      auto res = seen.emplace(key, job.second);
+      if (!res.second)
+      {
+        const std::string& first = res.first->second;
+        const std::string& second = job.second;
+
+        std::string refusal = "independent_files: '" + first + "' and '" + second + "' would both write '" + output.replace(pos, 1, job.first) + "'. ";
+        if (is_ept_endpoint(first) && is_ept_endpoint(second))
+          refusal += "Every EPT endpoint is named 'ept': use an output path without '*' or process the endpoints separately";
+        else
+          refusal += "Give the input files distinct names or use an output path without '*'";
+        return refusal;
+      }
     }
+
+    // The names are the same for every output: one output with '*' tells for all
+    break;
   }
 
-  return false;
+  return "";
 }
 
 // Every stage the parser accepts, by its 'algoname'. A stage with a function is built from it. A
@@ -233,7 +246,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
 
   bool reader = false;
   bool indexer = false;
-  bool independent_files = false;
+  independent_files = false;
 
   // Tracks the CRS as it flows through the stages while parsing. It is needed so that
   // stages whose get_extent() depends on the CRS (e.g. transform_crs, which reprojects
@@ -292,9 +305,10 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
         independent_files = run_options::catalog<bool>(stage, "independent_files");
         std::string type = run_options::catalog<std::string>(stage, "type");
 
-        if (independent_files && (buffer != 0 || chunk_size != 0))
+        const std::string refused = independent_files ? run_options::independent_files_refusal(buffer, chunk_size) : std::string();
+        if (!refused.empty())
         {
-          last_error = "independent_files requires buffer = 0 and chunk = 0";
+          last_error = refused;
           return false;
         }
         if (independent_files && type != "files")
@@ -303,9 +317,16 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
           return false;
         }
 
+        if (type == "files" && inspection && !stage.contains("files"))
+        {
+          // The plan of a pipeline does not open remote files or EPT endpoints, and can be asked
+          // without any input. It then hands the catalog over without its files: there is no
+          // collection, and what the catalog says of the run (independent files) holds for the
+          // stages that follow as it does at execution
+        }
         // We are processing some files. Otherwise with have a compatibility layer
         // with lidR to process LAS objects
-        if (type == "files")
+        else if (type == "files")
         {
           std::vector<std::string> files = get_vector<std::string>(stage["files"]);
 
@@ -817,24 +838,20 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
       // creates any output file
       if (catalog != nullptr && catalog->get_independent_files())
       {
-        for (auto& [key, stage] : json.items())
+        // The jobs are the chunks execute() processes, under the name the writers give their output
+        std::vector<std::pair<std::string, std::string>> jobs;
+        for (int i = 0 ; i < catalog->get_number_chunks() ; i++)
         {
-          std::string output = stage.value("output", "");
-          size_t pos = output.find('*');
-          if (pos == std::string::npos) continue;
+          Chunk chunk;
+          if (!catalog->get_chunk(i, chunk) || chunk.is_empty() || !chunk.process) continue;
+          jobs.push_back({chunk.name, chunk.main_files[0]});
+        }
 
-          std::string first, second, jobname;
-          if (find_same_named_jobs(*catalog, first, second, jobname))
-          {
-            last_error = "independent_files: '" + first + "' and '" + second + "' would both write '" + output.replace(pos, 1, jobname) + "'. ";
-            if (is_ept_endpoint(first) && is_ept_endpoint(second))
-              last_error += "Every EPT endpoint is named 'ept': use an output path without '*' or process the endpoints separately";
-            else
-              last_error += "Give the input files distinct names or use an output path without '*'";
-            return false;
-          }
-
-          break;
+        std::string refusal = same_output_refusal(json, jobs);
+        if (!refusal.empty())
+        {
+          last_error = refusal;
+          return false;
         }
       }
 

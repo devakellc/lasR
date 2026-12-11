@@ -19,6 +19,7 @@ Engine::Engine()
   read_payload = false;
   buffer = 0;
   chunk_size = 0;
+  independent_files = false;
 
   header = nullptr;
   point = nullptr;
@@ -41,6 +42,7 @@ Engine::Engine(const Engine& other)
   read_payload = other.read_payload;
   buffer = other.buffer;
   chunk_size = other.chunk_size;
+  independent_files = other.independent_files;
   profiler = other.profiler;
 
   header = nullptr;
@@ -508,8 +510,15 @@ bool Engine::need_points() const
 
 double Engine::need_buffer()
 {
-  if (catalog && catalog->get_independent_files()) return 0;
+  // An independent file is read alone, whatever the stages ask for. The mode is the one parse()
+  // read on the catalog, also when it was parsed without its files (the plan of remote inputs)
+  if (independent_files) return 0;
 
+  return MAX(buffer, stages_buffer());
+}
+
+double Engine::stages_buffer() const
+{
   double required = 0;
 
   for (auto it = pipeline.rbegin(); it != pipeline.rend(); ++it)
@@ -523,7 +532,7 @@ double Engine::need_buffer()
     required = stage->translate_buffer_to_input(required);
   }
 
-  return MAX(buffer, required);
+  return required;
 }
 
 double Engine::memory_per_point() const

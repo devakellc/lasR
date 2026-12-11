@@ -112,7 +112,10 @@ Planning does not invoke callbacks or download remote inputs. Unknown schemas,
 opaque stages, and unavailable bounds remain explicit in the report. Each stage
 of the report has `modeled`: a stage or an option the planner has no model for
 is named in a deferred `unmodeled_stage` or `unmodeled_option` diagnostic and
-the plan is incomplete, never valid. A valid
+the plan is incomplete, never valid. A processing option left at its default
+is not such an option. After `set_independent_files(True)` the plan describes
+one job per file, read alone and without buffer, and reports what execution
+refuses in that mode as errors. A valid
 plan confirms the checks performed; it does not guarantee successful execution
 or reserve output paths. Review diagnostics and execute with the same inputs
 and settings. See the
