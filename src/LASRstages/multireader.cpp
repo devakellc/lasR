@@ -2,6 +2,7 @@
 
 #include "Fileio.h"
 
+#include <algorithm>
 #include <cmath>
 
 // Same name with another type, scale or offset would be decoded against the wrong Attribute
@@ -120,7 +121,21 @@ bool LASRmultireader::process(Header*& header)
         }
 
         if (in_all) merged.add_attribute(attribute);
+        else merged.unshared.push_back(attribute.name);
       }
+
+      // What only the other sources have is not in the chunk either. Both are recorded so that a
+      // stage asked for one of them can tell it from an attribute that no source has
+      for (const auto& other : others)
+      {
+        for (const auto& attribute : other.schema.attributes)
+        {
+          bool known = merged.has_attribute(attribute.name) ||
+                       std::find(merged.unshared.begin(), merged.unshared.end(), attribute.name) != merged.unshared.end();
+          if (!known) merged.unshared.push_back(attribute.name);
+        }
+      }
+
       header->schema = merged;
     }
   }

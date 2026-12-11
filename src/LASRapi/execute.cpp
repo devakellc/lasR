@@ -77,7 +77,7 @@ ReturnType execute(const std::string& config_file)
   std::string strategy = processing_options.value("strategy", "concurrent-points");
   bool progrss = processing_options.value("progress", true);
   bool verbose = processing_options.value("verbose", false);
-  double chunk_size = processing_options.value("chunk", 0);
+  double chunk_size = processing_options.value("chunk", 0.0);
 
   // Optional log files
   std::string progress_file = processing_options.value("progress_file", "");
@@ -122,6 +122,15 @@ ReturnType execute(const std::string& config_file)
     };
     json_pipeline.insert(json_pipeline.begin(), build_catalog);
   }
+
+  bool independent_files = processing_options.value("independent_files",
+      json_pipeline[0].value("independent_files", false));
+  if (independent_files && (processing_options.value("buffer", 0.0) != 0 || chunk_size != 0))
+  {
+    if (flog) fclose(flog);
+    throw std::invalid_argument("independent_files requires buffer = 0 and chunk = 0");
+  }
+  json_pipeline[0]["independent_files"] = independent_files;
 
   // Check some multithreading stuff
   if (ncpu[0] > available_threads())
@@ -188,7 +197,12 @@ ReturnType execute(const std::string& config_file)
     // A container is capped by its cgroup: MemAvailable is the host's free memory and overstates it
     unsigned long long limit = api::getMemoryLimit()*1000000ull;
     if (limit > 0 && limit < ram) ram = limit;
-    if (point_size > 0 && ram > 0)
+    if (lascatalog->get_independent_files())
+    {
+      // One job per file: the memory does not size the chunks, a file is held whole
+      log(flog, verbose, "  Chunks not sized: independent files\n");
+    }
+    else if (point_size > 0 && ram > 0)
     {
       // A streamable pipeline never holds the point cloud
       double bytes_per_point = pipeline.memory_per_point();

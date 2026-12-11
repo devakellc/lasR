@@ -1090,6 +1090,18 @@ test_that("stop_if stages decide on the chunks the user asked for under concurre
   expect_equal(ept_chunks(make(), concurrent_files(4)), 1L)
 })
 
+test_that("an independent EPT endpoint stays one job under concurrent_files", {
+  skip_if_not(has_omp_support())
+
+  # independent_files never splits a file or an endpoint, whatever the pipeline
+  make <- function() reader() + summarise()
+  expect_equal(ept_chunks(make(), concurrent_files(4)), 4L)
+  expect_equal(ept_chunks(make(), concurrent_files(4), independent_files = TRUE), 1L)
+
+  ans <- both_ways(make, independent_files = TRUE)
+  expect_equal(ans$par$npoints, ans$ser$npoints)
+})
+
 test_that("an endpoint is not partitioned for a stage that a chunk edge would change", {
   skip_if_not(has_omp_support())
 
