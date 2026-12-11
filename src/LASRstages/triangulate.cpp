@@ -264,6 +264,9 @@ bool LASRtriangulate::write()
 {
   if (ofile.empty()) return true;
 
+  // Fewer than 3 points were selected: there is no triangulation and nothing to write
+  if (d == nullptr) return true;
+
   progress->set_total(d->triangles.size()/3);
   progress->set_prefix("Write triangulation");
   progress->show();
