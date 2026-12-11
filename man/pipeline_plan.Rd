@@ -70,9 +70,6 @@ changes nothing.
 With \code{independent_files = TRUE} (see \link{set_exec_options}) the report describes
 one job per file, read alone and without buffer, and what \link{exec} refuses in
 that mode is reported as an error.
-
-Positive chunk sizes are unsupported for in-memory inputs (\code{data.frame},
-\code{LAS}, and \code{lasrcloud}). Use file inputs for chunked execution.
 }
 \examples{
 pipeline <- triangulate() + rasterize(1)

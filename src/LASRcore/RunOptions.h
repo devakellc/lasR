@@ -81,6 +81,15 @@ inline std::string independent_files_refusal(double buffer, double chunk)
   return (buffer != 0 || chunk != 0) ? "independent_files requires buffer = 0 and chunk = 0" : "";
 }
 
+// An R in-memory input (a data.frame, or a point cloud held by an external pointer) is not tiled: a
+// chunk size, set for a collection of files with set_exec_options() for example, does not apply to
+// it and is ignored. The API gives the catalog of such an input no chunk size, and the plan says
+// that it is ignored, both from this
+inline bool ignores_chunk(const std::string& catalog_type)
+{
+  return catalog_type == "dataframe" || catalog_type == "externalptr";
+}
+
 // 'resume' continues the job of a checkpoint directory and means nothing without one. What a run
 // answers to it, empty when it accepts the options
 inline std::string resume_refusal(const nlohmann::json& processing_options)

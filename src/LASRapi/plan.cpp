@@ -982,6 +982,10 @@ json make_plan(const json& config, Report& report)
   }
   if (catalog && (catalog->get_format() == DATAFRAME || catalog->get_format() == XPTR) && catalog->get_number_chunks() > 1)
     report.add("error", "unsupported_chunking", "Multiple processing chunks for an in-memory input are not supported");
+  // The API gives the catalog of an in-memory input no chunk size, whatever was asked for
+  const bool chunk_ignored = requested_chunk > 0 && run_options::ignores_chunk(run_options::catalog<std::string>(parse_stages[0], "type"));
+  if (chunk_ignored)
+    report.add("warning", "chunk_ignored", "The chunk size does not apply to an in-memory input and is ignored", 0, "", "", "", "chunk");
 
   // The loops as execute() sets them before it looks at the chunks
   int files = 1, points = 1;
@@ -1181,7 +1185,7 @@ json make_plan(const json& config, Report& report)
   if (bounds_known) adjust_parallelism(files, points, chunks.size(), engine.is_parallelized(), engine.is_parallelizable(), engine.use_rcapi());
   const double effective_buffer = std::max(requested_buffer, engine.need_buffer());
   report.data["processing"]["effective"] = {{"strategy", strategy}, {"ncores", ncores}, {"buffer", effective_buffer},
-    {"chunk", requested_chunk}, {"independent_files", independent}, {"concurrent_files", bounds_known ? json(files) : json(nullptr)},
+    {"chunk", chunk_ignored ? 0.0 : requested_chunk}, {"independent_files", independent}, {"concurrent_files", bounds_known ? json(files) : json(nullptr)},
     {"concurrent_points", bounds_known ? json(points) : json(nullptr)}};
   if (requested_cores > ncores[0]) report.add("warning", "cores_limited", "Requested cores exceed available threads and are clamped during execution");
   if (effective_buffer > requested_buffer)

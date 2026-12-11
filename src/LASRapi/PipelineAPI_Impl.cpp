@@ -2,6 +2,7 @@
 #include <iostream>
 
 #include "api.h"
+#include "RunOptions.h"
 
 namespace api
 {
@@ -200,18 +201,14 @@ nlohmann::json Pipeline::generate_json() const
   }
 
   // R data.frame and cloud inputs use an injected catalog and an empty file
-  // list. Their options must follow the same preparation path as file inputs.
+  // list. Their options must follow the same preparation path as file inputs,
+  // but for the chunk size, which an in-memory input ignores.
   if (has_catalog())
   {
     auto it = p.stages.begin();
-    if (opt_chunk > 0 && it->has("type"))
-    {
-      const std::string type = std::get<std::string>(it->get("type"));
-      if (type == "dataframe" || type == "externalptr")
-        throw std::invalid_argument("Chunking an in-memory input is not supported");
-    }
+    const std::string type = it->has("type") ? std::get<std::string>(it->get("type")) : run_options::catalog_defaults().at("type").get<std::string>();
     it->set("buffer", opt_buffer);
-    it->set("chunk", opt_chunk);
+    it->set("chunk", run_options::ignores_chunk(type) ? 0.0 : opt_chunk);
   }
 
   // This also covers catalogs injected by the R compatibility layer.

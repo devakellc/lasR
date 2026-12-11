@@ -239,10 +239,9 @@ Inspection is most complete for local LAS, LAZ, and COPC inputs with available
 headers and supported built-in stages. It also accepts the input forms supported
 by the R interface, but incomplete metadata is reported explicitly.
 
-For R in-memory inputs (`data.frame`, `LAS`, or `lasrcloud`), positive chunk
-sizes are unsupported and produce an invalid plan; execution also rejects
-that configuration. Use file inputs when you need to divide the work into
-chunks. The regular data-frame reader uses the full input extent and reports
+For R in-memory inputs (`data.frame`, `LAS`, or `lasrcloud`), execution
+ignores a positive chunk size, and the plan says so in a `chunk_ignored`
+warning. The regular data-frame reader uses the full input extent and reports
 its actual chunk buffer of zero, even when a larger processing buffer was
 requested.
 

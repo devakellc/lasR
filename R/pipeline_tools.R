@@ -139,9 +139,6 @@ address = function(x)
 #' one job per file, read alone and without buffer, and what [exec] refuses in
 #' that mode is reported as an error.
 #'
-#' Positive chunk sizes are unsupported for in-memory inputs (`data.frame`,
-#' `LAS`, and `lasrcloud`). Use file inputs for chunked execution.
-#'
 #' @seealso [exec], [set_exec_options]
 #' @examples
 #' pipeline <- triangulate() + rasterize(1)

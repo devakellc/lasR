@@ -327,21 +327,25 @@ test_that("finite parameters that overflow buffers or query geometry are invalid
   expect_identical(pipeline_plan(rectangle, on = plan_fixture())$status, "invalid")
 })
 
-test_that("dataframe chunking is rejected and regular plans preserve the input",
+test_that("a data.frame ignores a chunk size and regular plans preserve the input",
 {
   points <- expand.grid(X = seq(0.5, 7.5, by = 1), Y = seq(0.5, 7.5, by = 1))
   points$Z <- rep(1, nrow(points))
   before <- points
   pipeline <- summarise(metrics = "count")
-  report <- pipeline_plan(pipeline, on = points, buffer = 25, chunk = 2,
-                          ncores = sequential())
-  expect_identical(report$status, "invalid")
-  expect_false(report$valid)
-  expect_error(exec(pipeline, on = points, buffer = 25, chunk = 2),
-               "Chunking an in-memory input is not supported")
+  chunked_report <- pipeline_plan(pipeline, on = points, buffer = 25, chunk = 2,
+                                  ncores = sequential())
+  expect_false(identical(chunked_report$status, "invalid"))
+  expect_length(plan_diagnostics(chunked_report, "chunk_ignored", "warning"), 1L)
+  expect_equal(chunked_report$processing$requested$chunk, 2)
+  expect_equal(chunked_report$processing$effective$chunk, 0)
+  expect_length(chunked_report$chunks, 1L)
+  chunked <- exec(pipeline, on = points, buffer = 25, chunk = 2, ncores = sequential())
   report <- pipeline_plan(pipeline, on = points, buffer = 25,
                           ncores = sequential())
   expect_false(identical(report$status, "invalid"))
+  expect_identical(chunked_report$status, report$status)
+  expect_length(plan_diagnostics(report, "chunk_ignored"), 0L)
   expect_equal(report$processing$requested$buffer, 25)
   expect_equal(report$processing$effective$buffer, 25)
   expect_equal(report$processing$effective$chunk, 0)
@@ -351,23 +355,69 @@ test_that("dataframe chunking is rejected and regular plans preserve the input",
   result <- exec(pipeline, on = points, buffer = 25,
                  ncores = sequential())
   expect_equal(sum(result$metrics$count), nrow(points))
+  expect_equal(chunked, result)
   expect_identical(points, before)
 })
 
-test_that("unsupported in-memory cloud chunking is rejected without changing the cloud",
+test_that("an in-memory cloud ignores a chunk size and is left unchanged",
 {
   cloud <- read_cloud(plan_fixture(), progress = FALSE)
   pipeline <- summarise(metrics = c("count", "z_max"))
   before <- exec(pipeline, on = cloud, ncores = sequential())
   report <- pipeline_plan(pipeline, on = cloud, chunk = 2)
-  expect_identical(report$status, "invalid")
-  expect_false(report$valid)
-  expect_error(exec(pipeline, on = cloud, chunk = 2),
-               "Chunking an in-memory input is not supported")
+  expect_identical(report$status, "valid")
+  expect_true(report$valid)
+  expect_length(plan_diagnostics(report, "chunk_ignored", "warning"), 1L)
+  expect_equal(report$processing$effective$chunk, 0)
+  expect_equal(exec(pipeline, on = cloud, chunk = 2, ncores = sequential()), before)
   buffered <- pipeline_plan(pipeline, on = cloud, buffer = 25)
   expect_true(buffered$valid)
   expect_equal(buffered$processing$effective$buffer, 25)
   expect_equal(exec(pipeline, on = cloud, ncores = sequential()), before)
+})
+
+test_that("a chunk size, given to exec() or set globally, leaves the run of an in-memory input as it is",
+{
+  # A chunk size set for collections of files with set_exec_options() applies to every run of the
+  # session: an in-memory input runs as without it, and its plan says it is ignored and is otherwise
+  # the plan without it. A cloud plans valid; the schema of a data.frame is not inspected, its plan
+  # is incomplete either way
+  inputs <- list(data.frame = function() readRDS(plan_fixture("Example.rds")),
+                 lasrcloud = function() read_cloud(plan_fixture(), progress = FALSE))
+  if (requireNamespace("lidR", quietly = TRUE))
+    inputs$LAS <- function() eval(parse(text = "lidR::readLAS(plan_fixture())")) # lidR is not a dependency
+  pipeline <- summarise(metrics = c("count", "z_mean")) + rasterize(5, "max")
+  run <- function(...)
+  {
+    ans <- exec(pipeline, ...)
+    list(ans$summary, terra::values(ans$rasterize))
+  }
+  without_warning <- function(report) Filter(function(x) !identical(x$code, "chunk_ignored"), report$diagnostics)
+  same_plan <- function(report, plain, kind)
+  {
+    expect_identical(report$status, plain$status, info = kind)
+    expect_length(plan_diagnostics(report, "chunk_ignored", "warning"), 1L)
+    expect_equal(without_warning(report), plain$diagnostics, info = kind)
+    expect_equal(report$processing$effective, plain$processing$effective, info = kind)
+    expect_equal(report$chunks, plain$chunks, info = kind)
+  }
+  on.exit(unset_exec_option(), add = TRUE)
+  for (kind in names(inputs))
+  {
+    # Made before the global option is set: read_cloud() reads its file with the options of exec()
+    input <- inputs[[kind]]()
+    expected <- run(on = input)
+    expect_equal(run(on = input, chunk = 100), expected, info = kind)
+    plain <- pipeline_plan(pipeline, on = input)
+    expect_identical(plain$status, if (kind == "lasrcloud") "valid" else "incomplete", info = kind)
+    expect_length(plan_diagnostics(plain, "chunk_ignored"), 0L)
+    same_plan(pipeline_plan(pipeline, on = input, chunk = 100), plain, kind)
+
+    set_exec_options(chunk = 100)
+    expect_equal(run(on = input), expected, info = kind)
+    same_plan(pipeline_plan(pipeline, on = input), plain, kind)
+    unset_exec_option()
+  }
 })
 
 test_that("CRS diagnostics distinguish missing, incompatible and geographic inputs",
