@@ -57,6 +57,8 @@ private:
   std::map<int, uint64_t> zhistogram;
   std::map<int, uint64_t> ihistogram;
   std::map<std::string, std::vector<float>> metrics;
+  int chunk_id = 0;
+  std::vector<int> metric_chunk_ids;
 
   MetricManager metrics_engine;
   PointCollection cloud;
