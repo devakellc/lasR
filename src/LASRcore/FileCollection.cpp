@@ -110,7 +110,12 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
 
   // A local file that cannot be read is discarded like an empty one. A remote one may be a network failure
   int discarded = 0;
-  auto discard = [&discarded](const std::string& f) { warning("File %s cannot be read and was discarded: %s\n", f.c_str(), last_error.c_str()); discarded++; };
+  auto discard = [&discarded, this](const std::string& f)
+  {
+    warning("File %s cannot be read and was discarded: %s\n", f.c_str(), last_error.c_str());
+    discarded_files.push_back({f, last_error});
+    discarded++;
+  };
 
   for (auto& file : files)
   {
@@ -678,6 +683,7 @@ bool FileCollection::add_las_file(std::string file, bool noprocess)
   if (header.number_of_point_records == 0)
   {
     warning("File %s containing 0 point was discarded.\n", file.c_str());
+    discarded_files.push_back({file, "the file contains 0 point"});
     return true;
   }
 
@@ -835,6 +841,31 @@ void FileCollection::tile_extent(double exmin, double eymin, double exmax, doubl
   }
 }
 
+// Adds the number of cells tile_extent() walks for an extent, computed in doubles. False when the
+// grid cannot be counted
+bool FileCollection::tile_cells(double exmin, double eymin, double exmax, double eymax, double size, double& cells) const
+{
+  double gxmin = MAX(xmin, exmin);
+  double gymin = MAX(ymin, eymin);
+  double gxmax = MIN(xmax, exmax);
+  double gymax = MIN(ymax, eymax);
+
+  // tile_extent() tiles nothing outside the collection
+  if (gxmin > gxmax || gymin > gymax) return true;
+
+  double left = std::round((gxmin - 0.5 * size) / size) * size;
+  double right = std::round((gxmax - 0.5 * size) / size) * size + size;
+  double bottom = std::round((gymin - 0.5 * size) / size) * size;
+  double top = std::round((gymax - 0.5 * size) / size) * size + size;
+  double ncols = std::round((right - left) / size);
+  double nrows = std::round((top - bottom) / size);
+
+  if (!std::isfinite(ncols) || !std::isfinite(nrows) || ncols < 1 || nrows < 1) return false;
+
+  cells += ncols * nrows;
+  return std::isfinite(cells);
+}
+
 bool FileCollection::set_chunk_size(double size)
 {
   if (inspection && !has_complete_bounds())
@@ -863,17 +894,18 @@ bool FileCollection::set_chunk_size(double size)
 
     if (inspection)
     {
-      // Check the same rounded grid as Grid without unsafe int conversions or
-      // constructing an unbounded number of inspection queries.
-      double left = std::round((xmin - 0.5 * size) / size) * size;
-      double right = std::round((xmax - 0.5 * size) / size) * size + size;
-      double bottom = std::round((ymin - 0.5 * size) / size) * size;
-      double top = std::round((ymax - 0.5 * size) / size) * size + size;
-      double ncols = std::round((right - left) / size);
-      double nrows = std::round((top - bottom) / size);
-      double cells = ncols * nrows;
-      if (!std::isfinite(ncols) || !std::isfinite(nrows) || !std::isfinite(cells) ||
-          ncols < 1 || nrows < 1 || cells > 100000)
+      // Check the same rounded grids as Grid without unsafe int conversions or
+      // constructing an unbounded number of inspection queries. The extents are
+      // the ones tiled below: the collection, or each polygon of an area of interest.
+      double cells = 0;
+      bool valid = true;
+
+      if (aoi == nullptr)
+        valid = tile_cells(xmin, ymin, xmax, ymax, size, cells);
+      else
+        for (const auto q : queries) valid = valid && tile_cells(q->xmin(), q->ymin(), q->xmax(), q->ymax(), size, cells);
+
+      if (!valid || cells > 100000)
       {
         last_error = "Inspection chunk limit: the grid must contain between 1 and 100000 cells";
         return false;
@@ -1420,6 +1452,7 @@ void FileCollection::clear()
   headers.clear();
   noprocess.clear();
   files.clear();
+  discarded_files.clear();
 
   for (auto p : queries) delete p;
   queries.clear();

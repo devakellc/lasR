@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <filesystem>
 
@@ -69,6 +70,8 @@ public:
   std::vector<CRS> get_crs_list() const; // the distinct CRS of the files, in the order of the files
   const std::vector<std::filesystem::path>& get_files() const;
   const std::vector<Header>& get_headers() const { return headers; };
+  // The files read() left out of the collection (unreadable, empty), each with the reason
+  const std::vector<std::pair<std::string, std::string>>& get_discarded_files() const { return discarded_files; };
   bool has_complete_bounds() const;
   bool check_spatial_index();
   void set_all_indexed();
@@ -115,12 +118,14 @@ private:
   std::vector<Header> headers;
   std::vector<std::filesystem::path> files; // path to files
   std::vector<bool> noprocess;              // the file is not processed and is used only for buffering
+  std::vector<std::pair<std::string, std::string>> discarded_files; // files left out by read(), with the reason
 
   // queries, partial read
   FileCollectionIndex file_index;
   std::vector<Shape*> queries;
 
   void tile_extent(double xmin, double ymin, double xmax, double ymax, double size, std::vector<Shape*>& tiles) const;
+  bool tile_cells(double xmin, double ymin, double xmax, double ymax, double size, double& cells) const;
   size_t count_points(double xmin, double ymin, double xmax, double ymax) const;
   double peak_density(const Shape* query, double side) const;
 

@@ -216,6 +216,92 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertTrue(self.diagnostics(report, severity="deferred"))
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_collections_in_several_crs_are_planned_with_a_warning(self):
+        extdata = self.fixture.parent
+        report = pylasr.summarise().plan([self.input_file, str(extdata / "Topography.las")])
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertTrue(self.diagnostics(report, "mixed_crs", "warning"))
+        self.assertEqual([chunk["crs"]["epsg"] for chunk in report["chunks"]], [26917, 2949])
+
+    def test_window_lookup_tables_are_planned(self):
+        mixed_conifer = str(self.fixture.parent / "MixedConifer.las")
+        lut = [2.0 + 0.05 * i for i in range(80)]
+        pipeline = pylasr.local_maximum(0, ws_lut=lut, ws_lut_min=0.0, ws_lut_step=0.5)
+        report = pipeline.plan(mixed_conifer)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertAlmostEqual(report["processing"]["effective"]["buffer"], max(lut))
+
+    def test_area_of_interest_chunks_and_chunk_size(self):
+        topography = str(self.fixture.parent / "Topography.las")
+        aoi = ("MULTIPOLYGON(((273360 5274360, 273400 5274360, 273400 5274400, 273360 5274400, 273360 5274360)),"
+               "((273600 5274600, 273640 5274600, 273640 5274640, 273600 5274640, 273600 5274600)))")
+
+        def pipeline(chunk=0):
+            p = pylasr.reader_polygons(aoi) + pylasr.write_las(str(self.root / "*.las"))
+            p.set_sequential_strategy()
+            p.set_progress(False)
+            p.set_chunk(chunk)
+            return p
+
+        report = pipeline().plan(topography)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertEqual(len(report["chunks"]), 2)
+        self.assertEqual(report["stages"][0]["aoi_bounds"], [273360, 5274360, 273640, 5274640])
+        for chunk in report["chunks"]:
+            self.assertTrue(chunk["aoi"])
+            self.assertTrue(chunk["query"])
+            self.assertEqual(len(chunk["query_bounds"]), 4)
+        # Each polygon is tiled on its own: half-metre tiles over two 40 m polygons are countable
+        fine = pipeline(0.5).plan(topography)
+        self.assertEqual(fine["status"], "valid", fine["diagnostics"])
+        tiled = pipeline(20).plan(topography)
+        self.assertEqual(tiled["status"], "valid", tiled["diagnostics"])
+        self.assertEqual(len(tiled["chunks"]), 8)
+        self.assertEqual(list(self.root.iterdir()), [])
+        pipeline(20).execute(topography)
+        planned = sorted(os.path.basename(path) for path in tiled["outputs"][0]["paths"])
+        self.assertEqual(sorted(os.listdir(self.root)), planned)
+
+    def test_queries_too_large_for_memory_are_not_certified(self):
+        topography = str(self.fixture.parent / "Topography.las")
+        reader = pylasr.reader_rectangles([273400], [5274400], [273500], [5274500])
+        light = reader + pylasr.summarise()
+        light.set_sequential_strategy()
+        report = light.plan(topography)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertEqual(len(report["chunks"]), 1)
+        # A cloth of 1 mm over a hectare needs terabytes: execution splits the query on the
+        # memory it then has, so the plan lists today's split without certifying it
+        heavy = reader + pylasr.classify_with_csf(cloth_resolution=0.001)
+        heavy.set_sequential_strategy()
+        report = heavy.plan(topography)
+        self.assertEqual(report["status"], "incomplete")
+        self.assertTrue(self.diagnostics(report, "memory_sized_chunks", "deferred"))
+        self.assertGreater(len(report["chunks"]), 1)
+
+    def test_discarded_files_are_reported(self):
+        valid = self.root / "valid.las"
+        shutil.copyfile(self.fixture, valid)
+        broken = self.root / "broken.las"
+        broken.write_text("this is not a LAS file")
+        report = pylasr.summarise().plan([str(valid), str(broken)])
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertEqual(len(report["inputs"]), 1)
+        discarded = self.diagnostics(report, "input_discarded", "warning")
+        self.assertEqual(len(discarded), 1)
+        self.assertEqual(os.path.basename(discarded[0]["input"]), "broken.las")
+        self.assertEqual(sorted(os.listdir(self.root)), ["broken.las", "valid.las"])
+
+    def test_ept_endpoints_defer_the_whole_collection(self):
+        ept = str(self.fixture.parent / "ept-test-multi" / "ept.json")
+        for files in ([ept], [self.input_file, ept]):
+            with self.subTest(files=files):
+                report = pylasr.summarise().plan(files)
+                self.assertEqual(report["status"], "incomplete")
+                self.assertIsNone(report["chunks"])
+                self.assertTrue(self.diagnostics(report, "remote_metadata", "deferred"))
+                self.assertEqual(len(report["inputs"]), len(files))
+
 
 if __name__ == "__main__":
     unittest.main()

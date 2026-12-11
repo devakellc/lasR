@@ -348,8 +348,14 @@ test_that("CRS diagnostics distinguish missing, incompatible and geographic inpu
   missing <- pipeline_plan(summarise(metrics = "count"), on = plan_fixture("nocrs.las"))
   expect_gt(length(plan_diagnostics(missing, "missing_crs", "warning")), 0L)
   expect_true(missing$valid)
-  mixed <- pipeline_plan(summarise(), on = c(plan_fixture(), plan_fixture("Topography.las")))
-  expect_plan_error(mixed, "mixed_crs")
+  # A collection in several CRS is read, each file in its own: a warning, as at execution
+  inputs <- c(plan_fixture(), plan_fixture("Topography.las"))
+  mixed <- pipeline_plan(summarise(), on = inputs)
+  expect_identical(mixed$status, "valid")
+  expect_gt(length(plan_diagnostics(mixed, "mixed_crs", "warning")), 0L)
+  expect_equal(mixed$chunks[[1]]$crs$epsg, 26917)
+  expect_equal(mixed$chunks[[2]]$crs$epsg, 2949)
+  expect_equal(exec(summarise(), on = inputs, ncores = sequential())$npoints, 73433)
 
   directory <- plan_directory()
   on.exit(unlink(directory, recursive = TRUE), add = TRUE)
@@ -406,4 +412,153 @@ test_that("uninspected inputs and LASlib filters remain explicitly incomplete",
                           on = plan_fixture())
   expect_identical(report$status, "incomplete")
   expect_null(report$valid)
+})
+
+test_that("a window passed as a function is planned like execution parses it",
+{
+  window <- function(z) { z * 0.1 + 2 }
+  input <- plan_fixture("MixedConifer.las")
+  report <- pipeline_plan(local_maximum(window), on = input)
+  expect_identical(report$status, "valid")
+  expect_equal(report$processing$effective$buffer, report$stages[[2]]$required_buffer)
+  expect_gt(report$stages[[2]]$required_buffer, 2)
+
+  chm <- rasterize(1, "max")
+  report <- pipeline_plan(chm + local_maximum_raster(chm, window), on = input)
+  expect_identical(report$status, "valid")
+})
+
+test_that("region_growing is planned on the kinds of stages execution connects",
+{
+  input <- plan_fixture("MixedConifer.las")
+  chm <- rasterize(1, "max")
+  filled <- pit_fill(chm)
+  tops <- local_maximum_raster(filled, 3)
+  report <- pipeline_plan(chm + filled + tops + region_growing(filled, tops), on = input)
+  expect_identical(report$status, "valid")
+  expect_true(report$stages[[4]]$maxima)
+  expect_identical(report$stages[[3]]$output_type, "raster")
+
+  # Two rasters are accepted by the parser and refused by the stage when it runs
+  report <- pipeline_plan(chm + filled + region_growing(chm, filled), on = input)
+  expect_plan_error(report, "invalid_connection")
+})
+
+test_that("the CRS of a stage is the one the engine resolved",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  input <- plan_fixture("nocrs.las")
+  dtm <- file.path(directory, "dtm.tif")
+  exec(set_crs(26917) + rasterize(1, "max", ofile = dtm), on = input, ncores = sequential())
+
+  report <- pipeline_plan(set_crs(26917) + load_raster(dtm), on = input)
+  expect_identical(report$status, "valid")
+  expect_null(report$stages[[1]]$crs)
+  expect_equal(report$stages[[2]]$crs$epsg, 26917)
+  expect_equal(report$stages[[3]]$crs$epsg, 26917)
+
+  report <- pipeline_plan(set_crs(26918) + load_raster(dtm), on = input)
+  expect_plan_error(report, "raster_crs_mismatch")
+})
+
+test_that("an area of interest is planned with its chunks and accepts a chunk size",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  input <- plan_fixture("Topography.las")
+  aoi <- paste0("MULTIPOLYGON(((273360 5274360, 273400 5274360, 273400 5274400, 273360 5274400, 273360 5274360)),",
+                "((273600 5274600, 273640 5274600, 273640 5274640, 273600 5274640, 273600 5274600)))")
+  pipeline <- reader_polygons(aoi) + write_las(file.path(directory, "*.las"))
+
+  report <- pipeline_plan(pipeline, on = input, ncores = sequential())
+  expect_identical(report$status, "valid")
+  expect_length(report$chunks, 2L)
+  expect_equal(unlist(report$stages[[1]]$aoi_bounds), c(273360, 5274360, 273640, 5274640))
+  for (chunk in report$chunks)
+  {
+    expect_true(chunk$aoi)
+    expect_true(chunk$query)
+    expect_length(chunk$query_bounds, 4L)
+    expect_equal(chunk$crs$epsg, 2949)
+  }
+
+  # With an area of interest the bounding box of each polygon is tiled on its own. Two small
+  # polygons far apart must not be counted as a grid over the whole collection.
+  tiled <- pipeline_plan(pipeline, on = input, chunk = 0.5, ncores = sequential())
+  expect_identical(tiled$status, "valid")
+  expect_length(plan_diagnostics(tiled, "plan_limit"), 0L)
+  tiled <- pipeline_plan(pipeline, on = input, chunk = 20, ncores = sequential())
+  expect_identical(tiled$status, "valid")
+  expect_length(tiled$chunks, 8L)
+  planned <- unlist(tiled$outputs[[1]]$paths)
+  written <- exec(pipeline, on = input, chunk = 20, ncores = sequential())
+  expect_setequal(basename(planned), basename(written))
+  expect_length(list.files(directory), length(planned))
+
+  # Without an area of interest a chunk size and queries stay incompatible, as at execution
+  rectangles <- reader_rectangles(273360, 5274360, 273400, 5274400) + summarise()
+  expect_identical(pipeline_plan(rectangles, on = input, chunk = 20)$status, "invalid")
+  expect_error(exec(rectangles, on = input, chunk = 20), "Impossible to set chunk size with queries")
+})
+
+test_that("the chunks of a query are the chunks execution processes",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  input <- plan_fixture("Topography.las")
+  pipeline <- reader_rectangles(c(273360, 273500), c(5274360, 5274500), c(273400, 273540), c(5274400, 5274540)) +
+    write_las(file.path(directory, "*.las"))
+  report <- pipeline_plan(pipeline, on = input, ncores = sequential())
+  expect_identical(report$status, "valid")
+  expect_length(report$chunks, 2L)
+  expect_length(plan_diagnostics(report, "memory_sized_chunks"), 0L)
+  written <- exec(pipeline, on = input, ncores = sequential())
+  expect_setequal(basename(unlist(report$outputs[[1]]$paths)), basename(written))
+
+  # A query that cannot be held in memory is split on the memory available when the pipeline
+  # runs. A cloth of 1 mm over a hectare needs terabytes: the plan lists the chunks of the split
+  # it would get now and does not certify them.
+  heavy <- reader_rectangles(273400, 5274400, 273500, 5274500) + classify_with_csf(cloth_resolution = 0.001)
+  report <- pipeline_plan(heavy, on = input, ncores = sequential())
+  expect_identical(report$status, "incomplete")
+  expect_gt(length(plan_diagnostics(report, "memory_sized_chunks", "deferred")), 0L)
+  expect_gt(length(report$chunks), 1L)
+  expect_gt(report$capabilities$memory_per_area, 1e8)
+})
+
+test_that("files the collection discards are reported instead of disappearing",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  input <- file.path(directory, "valid.las")
+  expect_true(file.copy(plan_fixture(), input))
+  broken <- file.path(directory, "broken.las")
+  writeLines("this is not a LAS file", broken)
+  contents <- list.files(directory)
+
+  for (on in list(c(input, broken), directory))
+  {
+    report <- pipeline_plan(summarise(), on = on)
+    expect_identical(report$status, "valid")
+    expect_length(report$inputs, 1L)
+    discarded <- plan_diagnostics(report, "input_discarded", "warning")
+    expect_length(discarded, 1L)
+    expect_identical(basename(discarded[[1]]$input), "broken.las")
+    expect_equal(exec(summarise(), on = on, ncores = sequential())$npoints, 30)
+  }
+  expect_identical(list.files(directory), contents)
+})
+
+test_that("collections with an EPT endpoint are deferred as a whole",
+{
+  ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  for (on in list(ept, c(plan_fixture(), ept)))
+  {
+    report <- pipeline_plan(summarise(), on = on)
+    expect_identical(report$status, "incomplete")
+    expect_null(report$chunks)
+    expect_gt(length(plan_diagnostics(report, "remote_metadata", "deferred")), 0L)
+    expect_length(report$inputs, length(on))
+  }
 })

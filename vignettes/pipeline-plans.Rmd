@@ -120,7 +120,9 @@ attribute requirements in supported metrics, filters, and stages against each
 available input schema. A field present in one file does not establish its
 presence in every file.
 
-Known mixed coordinate reference systems are errors. Missing CRS information
+A collection in several coordinate reference systems is read as execution
+reads it, each file in its own CRS, and produces a `mixed_crs` warning: only
+`transform_crs()` reprojects coordinates. Missing CRS information
 and geographic coordinates used by distance or grid operations produce
 warnings. Review coordinate units yourself: a projected CRS can use feet, and
 assigning a CRS with `set_crs()` does not transform coordinates or establish a
@@ -154,6 +156,32 @@ main files, neighbor files, and processing flags. Unknown chunks are `NULL` in
 R and `None` in Python. Each output entry describes its stage, filename
 template, mode, and planned paths. Empty or conditionally skipped chunks may
 produce no files at execution time.
+
+A chunk also reports its `crs`, whether it comes from a `query` (with the
+`query_bounds` that were asked for, before they are clamped to the files) and
+whether an area of interest (`aoi`) clips it. The bounds of a chunk are in the
+CRS of the chunk: the CRS of its file, or the CRS of the collection for a query.
+The bounds of an input are in the CRS of that input. In a collection with
+several CRS the two differ, and a `mixed_crs` warning says so. A stage's
+`required_buffer` is in the units of the CRS at that stage; the effective
+buffer is the one the reader uses.
+
+With `reader_polygons()` or `reader(aoi = )`, the bounding box of each polygon
+is a query, the reader stage reports `aoi_bounds`, and a chunk size tiles each
+polygon separately. Without an area of interest a chunk size cannot be combined
+with queries.
+
+Execution splits a rectangular query that does not fit in the memory one chunk
+may take. The plan applies the same split with the memory available while
+planning. When the split changes the chunks, the report lists them and adds a
+deferred `memory_sized_chunks` diagnostic: the chunks of a later run depend on
+the memory available then. `capabilities$memory_per_point` and
+`capabilities$memory_per_area` are the bytes the pipeline declares per point
+and per square unit.
+
+A local file that cannot be read, or that holds no point, is left out of the
+collection by execution. The plan does the same and names the file in an
+`input_discarded` warning.
 
 Inspection limits a generated chunk grid to 100,000 cells. A finer grid yields
 a deferred `plan_limit` diagnostic instead of allocating an unbounded plan.
@@ -191,7 +219,9 @@ requested.
   evaluate an expression to infer its output width; planning does not evaluate
   it again.
 - Remote inputs and EPT datasets are not downloaded or traversed for planning.
-  Their uninspected schemas and bounds remain deferred.
+  Their uninspected schemas and bounds remain deferred. A collection that
+  contains an EPT endpoint, alone or mixed with LAS files, is deferred as a
+  whole.
 - VPC catalogs do not by themselves establish the schemas of all referenced
   files. Schema-dependent checks remain deferred in this version.
 - PCD headers may lack bounds. Planning does not scan the payload to create a

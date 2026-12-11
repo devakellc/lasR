@@ -1,9 +1,11 @@
 #include "api.h"
+#include "ChunkMemory.h"
 #include "Engine.h"
 #include "FileCollection.h"
 #include "GDALdataset.h"
 #include "Parallelism.h"
 #include "PointFilter.h"
+#include "Shape.h"
 #include "openmp.h"
 
 #include <algorithm>
@@ -106,7 +108,6 @@ bool check_structure(const json& stages, Report& report)
   if (!stages.is_array() || stages.empty())
     throw std::invalid_argument("pipeline must be a nonempty array of stages");
   std::map<std::string, int> seen;
-  std::map<std::string, std::string> stage_names;
   bool catalog = false;
   int index = 0, readers = 0;
   for (const auto& s : stages)
@@ -135,19 +136,15 @@ bool check_structure(const json& stages, Report& report)
       report.add("error", "missing_connection", "Stage requires a connection to a preceding stage", index, name);
     if (name == "region_growing" && (!s.contains("connect1") || !s.contains("connect2")))
       report.add("error", "missing_connection", "region_growing requires raster and local-maximum connections", index, name);
-    else if (name == "region_growing" && seen.count(s["connect1"]) && seen.count(s["connect2"]))
-    {
-      static const std::set<std::string> rasters = {"rasterize", "aggregate", "spikefree", "load_raster", "pit_fill", "focal", "region_growing"};
-      const std::string a = stage_names.at(s["connect1"]), b = stage_names.at(s["connect2"]);
-      if (!((rasters.count(a) && b == "local_maximum") || (rasters.count(b) && a == "local_maximum")))
-        report.add("error", "invalid_connection", "region_growing requires one raster and one local_maximum stage", index, name);
-    }
     seen[uid] = index;
-    stage_names[uid] = name;
     try
     {
       finite_numbers(s);
-      for (const auto& key : {"res", "res_x", "res_y", "res_z", "ws", "distance", "zwbin", "iwbin", "cloth_resolution", "time_step"}) nonnegative(s, key, true);
+      for (const auto& key : {"res", "res_x", "res_y", "res_z", "distance", "zwbin", "iwbin", "cloth_resolution", "time_step"}) nonnegative(s, key, true);
+      // A window given as a function is passed as ws = 0 with its look-up table, which the stage
+      // validates itself in set_parameters()
+      const bool variable_window = s.contains("ws_lut") && !s.at("ws_lut").empty();
+      nonnegative(s, "ws", !variable_window);
       for (const auto& key : {"window", "r", "k", "size", "radius"}) nonnegative(s, key);
       if (s.contains("k") && (!s["k"].is_number_integer() || s["k"].get<double>() > INT_MAX))
         throw std::invalid_argument("k must be a nonnegative integer within the supported range");
@@ -185,6 +182,13 @@ bool check_structure(const json& stages, Report& report)
         query({"xmin", "ymin", "xmax", "ymax"});
         query({"xcenter", "ycenter", "radius"});
         if (s.contains("xmin") && s.contains("xcenter")) throw std::invalid_argument("Reader cannot combine circular and rectangular queries");
+        // The collection parses the area of interest, and a plan without inputs has no collection
+        if (s.contains("aoi") && !s.at("aoi").get<std::string>().empty())
+        {
+          std::string error;
+          std::unique_ptr<PolygonShape> aoi(PolygonShape::from_wkt(s.at("aoi").get<std::string>(), error));
+          if (!aoi) throw std::invalid_argument("Invalid area of interest: " + error);
+        }
       }
       if (s.contains("filter"))
         for (const auto& f : values<std::string>(s["filter"]))
@@ -217,20 +221,12 @@ json describe_schema(const AttributeSchema& schema)
   return out;
 }
 
-json describe_crs(const CRS& crs)
+json describe_crs(const CRS& crs, bool with_wkt = true)
 {
   if (!crs.is_valid()) return nullptr;
-  OGRSpatialReference srs = crs.get_crs();
-  return {{"epsg", crs.get_epsg()}, {"wkt", crs.get_wkt()}, {"geographic", !!srs.IsGeographic()},
-          {"linear_units", crs.get_linear_units()}};
-}
-
-bool equivalent_crs(const CRS& a, const CRS& b)
-{
-  OGRSpatialReference sa = a.get_crs(), sb = b.get_crs();
-  sa.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-  sb.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-  return sa.IsSame(&sb);
+  json out = {{"epsg", crs.get_epsg()}, {"geographic", crs.is_geographic()}, {"linear_units", crs.get_linear_units()}};
+  if (with_wkt) out["wkt"] = crs.get_wkt();
+  return out;
 }
 
 struct Input
@@ -368,7 +364,9 @@ void inspect_schema(const json& s, json& stage, std::vector<Input>& inputs, Repo
   }
 }
 
-void inspect_crs(const json& stages, std::vector<Input>& inputs, FileCollection* catalog, Report& report)
+// `stage_crs` holds, for each stage, the CRS of the points once the stage ran, as the engine
+// resolved it while parsing: set_crs and transform_crs are followed without being named here.
+void inspect_crs(const json& stages, const std::vector<CRS>& stage_crs, std::vector<Input>& inputs, FileCollection* catalog, Report& report)
 {
   CRS first;
   bool catalog_writer = false;
@@ -379,25 +377,22 @@ void inspect_crs(const json& stages, std::vector<Input>& inputs, FileCollection*
     if (!input.crs.is_valid())
       report.add("warning", "missing_crs", "Input CRS is missing; coordinate compatibility cannot be established", 0, "", input.path);
     else if (!first.is_valid()) first = input.crs;
-    else if (!equivalent_crs(first, input.crs))
-      report.add("error", "mixed_crs", "Participating input files have incompatible CRS; assigning a CRS does not reproject coordinates", 0, "", input.path);
+    else if (!(first == input.crs))
+      report.add("warning", "mixed_crs", "Participating input files have different CRS: extents and queries are expressed in the CRS of the first file and each file is read in its own CRS; only transform_crs reprojects coordinates", 0, "", input.path);
   }
-  CRS current = catalog ? catalog->get_crs() : first;
+  CRS previous = catalog ? catalog->get_crs() : first;
   int index = 0;
   bool warned_units = false;
   for (const auto& s : stages)
   {
     const std::string name = s.at("algoname");
     if (name == "build_catalog") continue;
+    const CRS& current = stage_crs.at(index);
     ++index;
-    if (name == "set_crs")
-    {
-      const int epsg = s.value("epsg", 0);
-      const std::string wkt = s.value("wkt", "");
-      current = epsg > 0 ? CRS(epsg) : CRS(wkt);
-      if (!current.is_valid()) report.add("error", "invalid_crs", "set_crs requires a recognized EPSG code or valid WKT", index, name);
-      warned_units = false;
-    }
+    if (name == "set_crs" && !current.is_valid())
+      report.add("error", "invalid_crs", "set_crs requires a recognized EPSG code or valid WKT", index, name);
+    if (!(current == previous)) warned_units = false;
+    previous = current;
     if (name == "write_vpc" && !inputs.empty() && !current.is_valid())
       report.add("error", "missing_output_crs", "Writing a VPC requires a valid CRS; assign one before write_vpc", index, name);
     if (name == "write_vpc" && catalog && catalog->get_format() == DATAFRAME)
@@ -412,7 +407,7 @@ void inspect_crs(const json& stages, std::vector<Input>& inputs, FileCollection*
       {
         CRS raster_crs(raster->GetProjectionRef());
         if (!raster_crs.is_valid()) report.add("warning", "missing_raster_crs", "Raster CRS is missing; alignment cannot be established", index, name);
-        else if (current.is_valid() && !equivalent_crs(current, raster_crs))
+        else if (current.is_valid() && !(current == raster_crs))
           report.add("error", "raster_crs_mismatch", "Raster CRS differs from the point-cloud CRS; load_raster does not reproject", index, name);
       }
     }
@@ -420,8 +415,7 @@ void inspect_crs(const json& stages, std::vector<Input>& inputs, FileCollection*
                          name == "triangulate" || name.rfind("classify_with_", 0) == 0;
     if (spatial && current.is_valid() && !warned_units)
     {
-      OGRSpatialReference srs = current.get_crs();
-      if (srs.IsGeographic())
+      if (current.is_geographic())
         report.add("warning", "geographic_crs", "Spatial distances, grid sizes and buffers operate in coordinate units; this CRS uses angular coordinates", index, name);
       else if (!current.is_meters())
         report.add("warning", "nonmetric_crs", "Spatial parameters use coordinate units; this CRS does not use metres", index, name);
@@ -431,6 +425,12 @@ void inspect_crs(const json& stages, std::vector<Input>& inputs, FileCollection*
 }
 
 struct Destination { std::string path; int index; std::string stage; };
+
+// The collections the parser adds a spatial index writer to: LAS files, alone or mixed with EPT
+bool indexable(FileCollection* catalog)
+{
+  return catalog->get_format() == LASFILE || catalog->get_format() == MIXEDFILE;
+}
 
 void inspect_outputs(const json& stages, const json& processing, FileCollection* catalog,
                      const std::vector<Chunk>& chunks, bool chunks_known,
@@ -518,10 +518,16 @@ void inspect_outputs(const json& stages, const json& processing, FileCollection*
     {
       explicit_lax = true;
       std::vector<std::string> paths;
-      if (catalog && catalog->get_format() == LASFILE) for (const auto& file : catalog->get_files())
+      if (catalog && indexable(catalog))
       {
-        if (s.value("embedded", false)) paths.push_back(file.string());
-        else { fs::path p = file; p.replace_extension(".lax"); paths.push_back(p.string()); }
+        const auto& headers = catalog->get_headers();
+        const auto& files = catalog->get_files();
+        for (size_t i = 0; i < files.size(); ++i)
+        {
+          if (headers[i].signature != "LASF") continue;
+          if (s.value("embedded", false)) paths.push_back(files[i].string());
+          else { fs::path p = files[i]; p.replace_extension(".lax"); paths.push_back(p.string()); }
+        }
       }
       unique_paths(paths);
       add(index, name, "", s.value("embedded", false) ? "in_place_index" : "sidecar", paths, s.value("embedded", false));
@@ -586,12 +592,12 @@ void inspect_outputs(const json& stages, const json& processing, FileCollection*
       add(index, name, output, "sidecar", sidecars);
     }
   }
-  if (catalog && !explicit_lax && catalog->get_format() == LASFILE && !catalog->check_spatial_index())
+  if (catalog && !explicit_lax && indexable(catalog) && !catalog->check_spatial_index())
   {
     std::vector<std::string> paths;
     const auto& headers = catalog->get_headers();
     const auto& files = catalog->get_files();
-    for (size_t i = 0; i < files.size(); ++i) if (!headers[i].spatial_index)
+    for (size_t i = 0; i < files.size(); ++i) if (!headers[i].spatial_index && headers[i].signature == "LASF")
     {
       if (files.size() > 1 && chunks_known && !inputs[i].participates) continue;
       fs::path p = files[i]; p.replace_extension(".lax"); paths.push_back(p.string());
@@ -649,7 +655,7 @@ json make_plan(const json& config, Report& report)
     report.data["scope"] = "inputs";
     if (s.value("type", "files") == "files")
       for (const auto& file : values<std::string>(s.at("files")))
-        if (remote(file) || fs::path(file).filename() == "ept.json") deferred_catalog = true;
+        if (remote(file) || is_ept_endpoint(file)) deferred_catalog = true;
   }
   for (const auto& s : stages)
     if (s.at("algoname") == "load_raster" && remote(s.at("file")))
@@ -679,10 +685,29 @@ json make_plan(const json& config, Report& report)
   const bool bounds_known = catalog && catalog->has_complete_bounds();
   if (catalog && (catalog->get_format() == DATAFRAME || catalog->get_format() == XPTR) && catalog->get_number_chunks() > 1)
     report.add("error", "unsupported_chunking", "Multiple processing chunks for an in-memory input are not supported");
+
+  // The loops as execute() sets them before it looks at the chunks
+  int files = 1, points = 1;
+  const int requested_cores = ncores[0];
+  ncores[0] = std::min(ncores[0], available_threads());
+  if (strategy == "concurrent-points") points = ncores[0];
+  if (strategy == "concurrent-files") files = ncores[0];
+  if (strategy == "nested") { files = ncores[0]; points = ncores[1]; }
+
   std::vector<Chunk> chunks;
   std::set<std::string> participating;
   if (bounds_known)
   {
+    // execute() splits the rectangles of a query that do not fit in the memory a chunk may take.
+    // The same split is applied here, but it follows the memory available now: when it changes
+    // the chunks, the plan cannot promise the chunks of a later run.
+    const int queried = catalog->get_number_chunks();
+    const ChunkMemory memory = chunk_memory(engine, *catalog, files);
+    if (memory.known && !catalog->set_auto_chunk(memory.budget, memory.bytes_per_point, memory.bytes_per_area))
+      throw std::runtime_error(last_error);
+    if (catalog->get_number_chunks() != queried)
+      report.add("deferred", "memory_sized_chunks", "Queries larger than the memory a chunk may take are split at execution from the memory then available; the listed chunks and per-chunk outputs follow the memory available now");
+
     report.data["chunks"] = json::array();
     for (int i = 0; i < catalog->get_number_chunks(); ++i)
     {
@@ -693,13 +718,21 @@ json make_plan(const json& config, Report& report)
         for (const auto& f : chunk.main_files) participating.insert(path_key(f));
         for (const auto& f : chunk.neighbour_files) participating.insert(path_key(f));
       }
+      // Bounds are in the CRS of the chunk: the one of its file, or of the collection for a query
       report.data["chunks"].push_back({{"index", i+1}, {"id", chunk.id}, {"name", chunk.name},
         {"process", chunk.process}, {"empty", chunk.is_empty()}, {"bounds", {chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax}},
-        {"buffer", chunk.buffer}, {"main_files", chunk.main_files}, {"neighbor_files", chunk.neighbour_files}});
+        {"buffer", chunk.buffer}, {"main_files", chunk.main_files}, {"neighbor_files", chunk.neighbour_files},
+        {"crs", describe_crs(chunk.crs, false)}, {"query", chunk.is_query},
+        {"query_bounds", chunk.is_query ? json({chunk.qxmin, chunk.qymin, chunk.qxmax, chunk.qymax}) : json(nullptr)},
+        {"aoi", chunk.aoi != nullptr}});
       chunks.push_back(chunk);
     }
   }
   else if (catalog) report.add("deferred", "unknown_bounds", "Complete input bounds are unavailable without reading points; chunks and per-chunk output paths remain unchecked");
+
+  // A file the collection left out is not an input of the run: say so instead of losing it silently
+  if (catalog) for (const auto& discarded : catalog->get_discarded_files())
+    report.add("warning", "input_discarded", "Input is not part of the collection and will not be processed: " + discarded.second, 0, "", discarded.first);
 
   std::vector<Input> inputs;
   if (catalog)
@@ -736,6 +769,7 @@ json make_plan(const json& config, Report& report)
   std::map<std::string, json> by_uid;
   for (const auto& stage : capabilities) by_uid[stage.at("uid")] = stage;
   std::map<std::string, int> indices;
+  std::vector<CRS> stage_crs;
   int index = 0;
   bool seen_reader = false;
   for (const auto& s : stages)
@@ -747,7 +781,26 @@ json make_plan(const json& config, Report& report)
     detail.erase("uid");
     detail["index"] = ++index;
     detail["name"] = name;
+    stage_crs.push_back(CRS(detail.value("crs_wkt", "")));
+    detail.erase("crs_wkt");
+    detail["crs"] = describe_crs(stage_crs.back(), false);
+    if (name == "region_growing" && s.contains("connect1") && s.contains("connect2"))
+    {
+      // One connection brings the surface and the other the tree tops, whatever stages they are
+      const json& a = by_uid.at(s.at("connect1"));
+      const json& b = by_uid.at(s.at("connect2"));
+      auto raster = [](const json& stage) { return stage.value("output_type", "") == "raster"; };
+      auto maxima = [](const json& stage) { return stage.value("maxima", false); };
+      if (!((raster(a) && maxima(b)) || (raster(b) && maxima(a))))
+        report.add("error", "invalid_connection", "region_growing requires one raster stage and one tree top stage", index, name);
+    }
     if (name == "reader" || name == "reader_las") seen_reader = true;
+    if ((name == "reader" || name == "reader_las") && catalog && catalog->get_aoi())
+    {
+      // The area of interest clips every chunk and rules out those it does not reach
+      const PolygonShape* aoi = catalog->get_aoi();
+      detail["aoi_bounds"] = {aoi->xmin(), aoi->ymin(), aoi->xmax(), aoi->ymax()};
+    }
     if (!seen_reader && detail.value("read_points", false))
       report.add("error", "invalid_reader_order", "A stage that reads points must follow the reader", index, name);
     detail["dependencies"] = json::array();
@@ -761,13 +814,8 @@ json make_plan(const json& config, Report& report)
       report.add("warning", "data_dependent_neighborhood", "A finite buffer cannot guarantee complete k-nearest neighborhoods without inspecting point density", index, name);
   }
   report.data["capabilities"] = {{"streamable", engine.is_streamable()}, {"read_points", engine.need_points()},
-    {"parallelizable", engine.is_parallelizable()}, {"parallelized", engine.is_parallelized()}, {"use_rcapi", engine.use_rcapi()}, {"required_buffer", engine.need_buffer()}};
-  int files = 1, points = 1;
-  const int requested_cores = ncores[0];
-  ncores[0] = std::min(ncores[0], available_threads());
-  if (strategy == "concurrent-points") points = ncores[0];
-  if (strategy == "concurrent-files") files = ncores[0];
-  if (strategy == "nested") { files = ncores[0]; points = ncores[1]; }
+    {"parallelizable", engine.is_parallelizable()}, {"parallelized", engine.is_parallelized()}, {"use_rcapi", engine.use_rcapi()}, {"required_buffer", engine.need_buffer()},
+    {"memory_per_point", engine.memory_per_point()}, {"memory_per_area", engine.memory_per_area()}};
   if (bounds_known) adjust_parallelism(files, points, chunks.size(), engine.is_parallelized(), engine.is_parallelizable(), engine.use_rcapi());
   double requested_buffer = processing.value("buffer", 0.0);
   const double effective_buffer = std::max(requested_buffer, engine.need_buffer());
@@ -777,7 +825,7 @@ json make_plan(const json& config, Report& report)
   if (requested_cores > ncores[0]) report.add("warning", "cores_limited", "Requested cores exceed available threads and are clamped during execution");
   if (effective_buffer > requested_buffer)
     report.add("warning", "buffer_adjusted", "Requested buffer is raised to the stage minimum of " + std::to_string(effective_buffer));
-  inspect_crs(stages, inputs, catalog, report);
+  inspect_crs(stages, stage_crs, inputs, catalog, report);
   inspect_outputs(stages, processing, catalog, chunks, bounds_known, inputs, report);
   report.data["limitations"] = {"Plans inspect metadata and stage declarations, not point values, filtered counts or algorithm success.",
     "Output paths describe possible writes; empty chunks, filters and stop conditions can suppress outputs.",

@@ -414,6 +414,15 @@ nlohmann::json Engine::inspection_stages() const
     };
     if (dynamic_cast<const StageRaster*>(stage.get())) entry["output_type"] = "raster";
     else if (dynamic_cast<const StageVector*>(stage.get())) entry["output_type"] = "vector";
+
+    // Tree tops, whatever the stage that finds them: what the segmentation stages connect to
+    entry["maxima"] = dynamic_cast<const StageMaxima*>(stage.get()) != nullptr;
+
+    // The CRS of the points once the stage ran, as the second pass of parse() resolved it. It
+    // follows set_crs and transform_crs without the caller knowing which stages change the CRS
+    const CRS crs = stage->get_crs();
+    entry["crs_wkt"] = crs.is_valid() ? crs.get_wkt() : "";
+
     stages.push_back(std::move(entry));
   }
   return stages;
