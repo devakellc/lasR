@@ -161,8 +161,9 @@ rather than tuning each component.
 \strong{Size of the octree.} The octree is sized when the first point is written, on what is
 known of the points at that time: the bounding box of the file, or of the whole collection when
 everything is written in a single file, moved as \code{transform_crs()} and
-\code{transform_with()} with a matrix move it. This is an expectation, not a certainty:
-\code{normalize()} or a \code{callback()} may put the points anywhere. When a
+\code{transform_with()} with a matrix move it, together with the bounding box of the first
+chunk as the stages before the writer left it. This is an expectation, not a certainty:
+\code{normalize()} or a \code{callback()} may put the points of a later chunk anywhere. When a
 point falls outside the octree, the writer rebuilds the octree on a larger box and routes again
 the points written so far. The output is valid whatever the stages did; each rebuild costs a
 second pass over the points already written. A box given in \code{bbox} is never enlarged.

@@ -19,6 +19,25 @@ namespace
                                std::tolower((unsigned char)b);
                       });
   }
+
+  // What the first chunk says of one axis of a merged output, added to the range [lo, hi] known
+  // from the collection. A chunk that lies entirely elsewhere means a stage moved the points away
+  // from that range, which then says nothing of the points: the chunk's range replaces it.
+  void include_range(double& lo, double& hi, double chunk_lo, double chunk_hi)
+  {
+    if (!std::isfinite(chunk_lo) || !std::isfinite(chunk_hi) || chunk_lo > chunk_hi) return;
+
+    if (chunk_hi < lo || chunk_lo > hi)
+    {
+      lo = chunk_lo;
+      hi = chunk_hi;
+    }
+    else
+    {
+      lo = std::min(lo, chunk_lo);
+      hi = std::max(hi, chunk_hi);
+    }
+  }
 }
 
 LASRlaswriter::LASRlaswriter()
@@ -364,12 +383,20 @@ bool LASRlaswriter::set_header(Header*& header)
       h.min_y = pipeline_ymin - pady;
       h.max_x = pipeline_xmax + padx;
       h.max_y = pipeline_ymax + pady;
-
-      // The extent carries no Z. The header received here is the one of the first chunk, already
-      // processed by the stages upstream when the pipeline is not streamed
-      h.min_z = std::min(catalog_zmin, header->min_z);
-      h.max_z = std::max(catalog_zmax, header->max_z);
     }
+
+    // The extent tells only what the stages reported, and only in X and Y: normalize() and a
+    // matrix that changes Z alone leave it as it is, a callback() reports nothing, and the Z
+    // range of a data.frame is not known before it is read. The header received here is the one
+    // of the first chunk. When the pipeline is not streamed, the stages upstream have already
+    // processed that chunk, so its header tells where they put its points, on the three axes.
+    // When the pipeline is streamed, no stage moves the points and the header is the one of the
+    // first file, inside the collection's box.
+    // The other chunks are not known yet. The box is what the writer expects, not a promise: it
+    // rebuilds its octree if a point falls outside (COPCwriter::grow_octree()).
+    include_range(h.min_x, h.max_x, header->min_x, header->max_x);
+    include_range(h.min_y, h.max_y, header->min_y, header->max_y);
+    include_range(h.min_z, h.max_z, header->min_z, header->max_z);
   }
 
   try

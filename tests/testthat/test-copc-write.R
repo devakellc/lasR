@@ -1131,3 +1131,52 @@ test_that("write_copc fails and removes the output when a point is outside the b
   expect_error(exec(write_copc(o, experimental_writer = TRUE, bbox = c(box$min, box$max)), on = f), NA)
   expect_equal(exec(reader() + summarise(), on = o)$npoints, exec(reader() + summarise(), on = f)$npoints)
 })
+
+test_that("write_copc sizes a single output on the first chunk as the stages upstream left it",
+{
+  # The octree of a merged output was sized on the Z of the files unless a stage had moved the
+  # extent in X or Y. normalize() and a matrix that translates Z leave the extent as it is: the
+  # points were outside the octree and the writer refused the output at close, once every chunk
+  # had been processed. One file is enough: an output without '*' is a merged output.
+  # The writer now also takes the bounding box of the first chunk, which the stages have already
+  # processed. It tells where they put the points, whether or not they reported it.
+  f  = system.file("extdata", "Topography.las", package = "lasR")
+  f1 = system.file("extdata", "bcts", "bcts_1.laz", package = "lasR")
+  f2 = system.file("extdata", "bcts", "bcts_2.laz", package = "lasR")
+  n  = exec(reader() + summarise(), on = f)$npoints
+
+  # normalize() drops the points outside the triangulation of the ground: count what it keeps
+  zshift = matrix(c(1,0,0,0, 0,1,0,0, 0,0,1,-700, 0,0,0,1), 4, byrow = TRUE)
+  down = function(data) { data$Z = data$Z - 700; data }
+  east = function(data) { data$X = data$X + 5000; data }
+  cases = list(
+    list(name = "normalize, one file",  on = f,         stage = function() normalize(),
+         n = exec(reader() + normalize() + summarise(), on = f)$npoints),
+    list(name = "normalize, two files", on = c(f1, f2), stage = function() normalize(),
+         n = exec(reader() + normalize() + summarise(), on = c(f1, f2))$npoints),
+    list(name = "matrix on Z",          on = f,         stage = function() transform_with(zshift), n = n),
+    list(name = "callback on Z",        on = f,         stage = function() callback(down, expose = "xyz"), n = n),
+    list(name = "callback on X",        on = f,         stage = function() callback(east, expose = "xyz"), n = n))
+
+  for (case in cases)
+  {
+    o = tempfile(fileext = ".copc.laz")
+    out = copc_debug_output(expect_error(exec(reader() + case$stage() + write_copc(o, experimental_writer = TRUE), on = case$on), NA, info = case$name))
+    expect_true(file.exists(o), info = case$name)
+    expect_gt(case$n, 0)
+    expect_equal(exec(reader() + summarise(), on = o)$npoints, case$n, info = case$name)
+    expect_points_inside_octree(o, info = case$name)
+    # The octree was sized right when the output was opened: it did not have to be rebuilt
+    expect_length(grep("COPC octree rebuilt", out), 0L)
+    # And on where the points are, not on that and where the files were, together.
+    # Topography.las is 286 m wide and lies at 790 to 830 m
+    if (length(case$on) == 1L) expect_lt(copc_cube(o)$halfsize, 150, label = paste("halfsize,", case$name))
+    unlink(o)
+  }
+
+  # Its normalized points are near 0
+  o = tempfile(fileext = ".copc.laz")
+  on.exit(unlink(o), add = TRUE)
+  exec(reader() + normalize() + write_copc(o, experimental_writer = TRUE), on = f)
+  expect_lt(abs(copc_cube(o)$center[3]), 100)
+})
