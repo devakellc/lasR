@@ -4,6 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <algorithm>
+#include <numeric>
+#include <limits>
+#include <cmath>
 
 LASRsummary::LASRsummary()
 {
@@ -12,6 +16,7 @@ LASRsummary::LASRsummary()
   nwithheld = 0;
   nsynthetic = 0;
   area = 0;
+  metrics_engine.set_default_value(std::numeric_limits<float>::quiet_NaN());
 
   get_synthetic = AttributeAccessor("Synthetic");
   get_withheld = AttributeAccessor("Withheld");
@@ -24,6 +29,9 @@ LASRsummary::LASRsummary()
 bool LASRsummary::set_chunk(Chunk& chunk)
 {
   Stage::set_chunk(chunk);
+
+  // Remember which chunk the next row of metrics belongs to, see sort()
+  chunk_id = chunk.id;
 
   // Accumulate the area of each chunk's core extent (buffer excluded) to get
   // the area of the coverage. Used to derive point and pulse density
@@ -77,7 +85,19 @@ bool LASRsummary::set_parameters(const nlohmann::json& stage)
   std::vector<std::string> metrics;
   if (stage.contains("metrics")) metrics = get_vector<std::string>(stage.at("metrics"));
 
+  // The name of a metric is the key of its column. A name given twice would add two values per
+  // chunk to the same column, which would then have more rows than there are chunk ids.
+  std::vector<std::string> unique_metrics;
+  for (const auto& name : metrics)
+  {
+    if (std::find(unique_metrics.begin(), unique_metrics.end(), name) == unique_metrics.end())
+      unique_metrics.push_back(name);
+  }
+  metrics.swap(unique_metrics);
+
   if (!metrics_engine.parse(metrics, false)) return false;
+
+  for (const auto& name : metrics) this->metrics[name] = {};
 
   return true;
 }
@@ -124,19 +144,35 @@ bool LASRsummary::process(PointCloud*& las)
     process(p);
   }
 
+  record_metrics();
+
+  return true;
+}
+
+bool LASRsummary::process_empty()
+{
+  record_metrics();
+  return true;
+}
+
+void LASRsummary::record_metrics()
+{
   if (metrics_engine.active())
   {
+    metric_chunk_ids.push_back(chunk_id);
     for (int i = 0 ; i < metrics_engine.size() ; i++)
     {
       const std::string& name = metrics_engine.get_name(i);
       float val = metrics_engine.get_metric(i, cloud);
+      size_t separator = name.find('_');
+      std::string function = separator == std::string::npos ? name : name.substr(separator + 1);
+      if (cloud.empty() && function == "count") val = 0;
       metrics[name].push_back(val);
     }
 
     cloud.clear();
   }
 
-  return true;
 }
 
 void LASRsummary::merge(const Stage* other)
@@ -157,6 +193,7 @@ void LASRsummary::merge(const Stage* other)
 
   if (metrics_engine.active())
   {
+    metric_chunk_ids.insert(metric_chunk_ids.end(), o->metric_chunk_ids.begin(), o->metric_chunk_ids.end());
     for (const auto& pair : o->metrics)
     {
       const std::string& key = pair.first;
@@ -166,14 +203,28 @@ void LASRsummary::merge(const Stage* other)
   }
 }
 
-void LASRsummary::sort(const std::vector<int>& order)
+void LASRsummary::sort(const std::vector<int>&)
 {
+  // A later stage can empty a chunk and remove it from the engine's order.
+  // Order only the chunks that actually contributed a row to this summary.
+  std::vector<size_t> order(metric_chunk_ids.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::sort(order.begin(), order.end(), [this](size_t a, size_t b)
+  {
+    return metric_chunk_ids[a] < metric_chunk_ids[b];
+  });
+
   for (auto& pair : metrics)
   {
     std::vector<float> ordered(pair.second.size());
-    for (size_t i = 0 ; i < pair.second.size() ; i++) ordered[order[i]] = pair.second[i];
+    for (size_t i = 0 ; i < pair.second.size() ; i++) ordered[i] = pair.second[order[i]];
     pair.second.swap(ordered);
   }
+
+  // The ids follow their rows: they keep describing the table, and sorting again changes nothing.
+  std::vector<int> ordered_ids(metric_chunk_ids.size());
+  for (size_t i = 0 ; i < order.size() ; i++) ordered_ids[i] = metric_chunk_ids[order[i]];
+  metric_chunk_ids.swap(ordered_ids);
 }
 
 void LASRsummary::merge_maps(std::map<int, uint64_t>& map1, const std::map<int, uint64_t>& map2)
@@ -261,7 +312,7 @@ SEXP LASRsummary::to_R()
   }
   else
   {
-    hmin = zhistogram.begin()->first;
+    hmin = zhistogram.empty() ? 0 : zhistogram.begin()->first;
     hmax = hmin;
     nbins = 1;
   }
@@ -287,7 +338,7 @@ SEXP LASRsummary::to_R()
   }
   else
   {
-    hmin = ihistogram.begin()->first;
+    hmin = ihistogram.empty() ? 0 : ihistogram.begin()->first;
     hmax = hmin;
     nbins = 1;
   }
@@ -357,7 +408,7 @@ SEXP LASRsummary::to_R()
       const std::vector<float>& data = kv.second;
 
       SEXP vec = PROTECT(Rf_allocVector(REALSXP, nrows)); nsexpprotected++;
-      for (int i = 0; i < nrows; ++i) {  REAL(vec)[i] = data[i]; }
+      for (int i = 0; i < nrows; ++i) { REAL(vec)[i] = std::isnan(data[i]) ? NA_REAL : data[i]; }
 
       SET_STRING_ELT(colnames, colIdx, Rf_mkChar(name.c_str()));
       SET_VECTOR_ELT(df, colIdx, vec);

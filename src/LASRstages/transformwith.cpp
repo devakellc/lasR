@@ -167,7 +167,7 @@ bool LASRtransformwith::process(PointCloud*& las)
 
     if (triangulation != nullptr)
     {
-      if (!triangulation->interpolate(hag, nullptr))
+      if (!triangulation->interpolate(hag, las))
         return false;
     }
     else if (rasterization != nullptr)
@@ -272,7 +272,10 @@ bool LASRtransformwith::connect(const std::list<std::unique_ptr<Stage>>& pipelin
   StageMatrix* m = dynamic_cast<StageMatrix*>(s);
 
   if (p)
+  {
+    if (!p->usable_by(this, pipeline)) return false;
     set_connection(p);
+  }
   else if(q)
     set_connection(q);
   else if (m)

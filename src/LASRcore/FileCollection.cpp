@@ -327,7 +327,7 @@ bool FileCollection::read_vpc(const std::string& filename)
         file_path = std::filesystem::weakly_canonical(parent_folder / file_path).string();
       }
 
-      int pccount = feature["properties"]["pc:count"].get<int>();
+      uint64_t pccount = feature["properties"]["pc:count"].get<uint64_t>();
 
       // Get the CRS either in WKT or EPSG
       std::string wkt = feature["properties"].value("proj:wkt2", "");
@@ -566,7 +566,7 @@ bool FileCollection::write_vpc(const std::string& vpcfile, const CRS& crs, bool 
     output << "    \"type\": \"Feature\"," << std::endl;
     output << "    \"stac_version\": \"1.0.0\"," << std::endl;
     output << "    \"stac_extensions\": [" << std::endl;
-    output << "      \"https://stac-extensions.github.io/pointcloud/v1.0.0/schema.json\"," << std::endl;
+    output << "      \"https://stac-extensions.github.io/pointcloud/v2.0.0/schema.json\"," << std::endl;
     output << "      \"https://stac-extensions.github.io/projection/v1.1.0/schema.json\"" << std::endl;
     output << "     ]," << std::endl;
     output << "    \"id\": " << autoquote(id) << "," << std::endl;
@@ -820,6 +820,14 @@ bool FileCollection::set_chunk_size(double size)
 {
   chunk_size = 0;
 
+  // Tiles are queries, and a query reads every file it overlaps. The parser refuses a chunk size
+  // before it gets here: this keeps the collection safe from another caller
+  if (size > 0 && independent_files)
+  {
+    last_error = "independent_files requires buffer = 0 and chunk = 0"; // # nocov
+    return false; // # nocov
+  }
+
   if (size > 0)
   {
     // The queries of an area of interest are the bounding boxes of its polygons: they are ours to
@@ -946,6 +954,11 @@ double FileCollection::peak_density(const Shape* query, double side) const
 
 bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point, double bytes_per_area)
 {
+  // An independent file is one job whatever it weighs: tiles are queries, and a query reads
+  // every file it overlaps. execute() does not ask for it; this holds if the sizing ever tiles
+  // a collection that has no query
+  if (independent_files) return true; // # nocov
+
   if (chunk_size > 0 || budget_bytes <= 0 || queries.empty()) return true;
 
   std::vector<Shape*> tiles;
@@ -955,6 +968,15 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
   {
     // A circle carries its shape to the point filter. Rectangles would read the corners it excludes
     if (q->type() != ShapeType::RECTANGLE)
+    {
+      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      continue;
+    }
+
+    // A query outside the collection reads nothing, even when its buffer reaches a file. An EPT
+    // hierarchy counts the points of that buffer: sized on them the query could be tiled, and no
+    // tile fits outside the collection. It is kept whole for get_chunk_with_query() to report it
+    if (q->xmin() > xmax || q->xmax() < xmin || q->ymin() > ymax || q->ymax() < ymin)
     {
       tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
       continue;
@@ -1126,6 +1148,13 @@ bool FileCollection::get_chunk_regular(int i, Chunk& chunk) const
   chunk.buffer = buffer;
   chunk.crs = h.crs;
 
+  // An independent file job must never load points from another acquisition. It still
+  // carries the CRS of its own file: that is what transform_crs reprojects it from.
+  if (independent_files)
+  {
+    return true;
+  }
+
   // Perform a query to find the files that encompass the buffered region
   const Rectangle& b = file_index.get(i);
   std::vector<int> indexes = file_index.get_overlaps(b.xmin() - buffer, b.ymin() - buffer, b.xmax() + buffer, b.ymax() + buffer);
@@ -1159,7 +1188,10 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
 
   // Search if there is a match
   std::vector<int> indexes = file_index.get_overlaps(minx - buffer, miny - buffer,  maxx + buffer, maxy + buffer);
-  if (indexes.empty())
+  // A buffer can overlap a file even when the query itself is entirely outside
+  // the collection. Clipping that query would produce inverted chunk bounds.
+  bool outside = minx > xmax || maxx < xmin || miny > ymax || maxy < ymin;
+  if (indexes.empty() || outside)
   {
     // There is no match, create a placeholder that won't be read
     chunk.clear();
@@ -1181,8 +1213,16 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
   if (chunk.xmax > xmax) chunk.xmax = xmax;
   if (chunk.ymin < ymin) chunk.ymin = ymin;
   if (chunk.ymax > ymax) chunk.ymax = ymax;
+  chunk.is_query = true;
   chunk.buffer = buffer;
   chunk.shape = q->type();
+
+  // The query's own rectangle, taken before the clamp above: a circle or a polygon reaching past the
+  // files would otherwise be read and clipped as a smaller, shifted one
+  chunk.qxmin = minx;
+  chunk.qymin = miny;
+  chunk.qxmax = maxx;
+  chunk.qymax = maxy;
 
   // With an R data.frame there is no file and thus no neighboring files. We can exit.
   if (use_dataframe)
@@ -1287,6 +1327,16 @@ int FileCollection::get_number_files() const
   return files.size();
 }
 
+std::vector<CRS> FileCollection::get_crs_list() const
+{
+  std::vector<CRS> list;
+  for (const auto& h : headers)
+  {
+    if (std::find(list.begin(), list.end(), h.crs) == list.end()) list.push_back(h.crs);
+  }
+  return list;
+}
+
 int FileCollection::get_number_indexed_files() const
 {
   int count = std::count_if(headers.begin(), headers.end(), [](const Header& h) { return h.spatial_index; });
@@ -1311,6 +1361,7 @@ void FileCollection::clear()
 
   buffer = 0;
   chunk_size = 0;
+  independent_files = false;
 
   headers.clear();
   noprocess.clear();

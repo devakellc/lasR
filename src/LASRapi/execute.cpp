@@ -31,7 +31,7 @@
 
 // The share of the memory the chunks may take. The rest covers what no stage can declare: the
 // allocator, the GDAL caches, the interpreter
-#define AUTO_CHUNK_SHARE 0.9
+#define AUTO_CHUNK_SHARE 0.7
 
 #include "nlohmann/json.hpp"
 
@@ -76,7 +76,7 @@ ReturnType execute(const std::string& config_file)
   std::string strategy = processing_options.value("strategy", "concurrent-points");
   bool progrss = processing_options.value("progress", true);
   bool verbose = processing_options.value("verbose", false);
-  double chunk_size = processing_options.value("chunk", 0);
+  double chunk_size = processing_options.value("chunk", 0.0);
 
   // Optional log files
   std::string progress_file = processing_options.value("progress_file", "");
@@ -121,6 +121,15 @@ ReturnType execute(const std::string& config_file)
     };
     json_pipeline.insert(json_pipeline.begin(), build_catalog);
   }
+
+  bool independent_files = processing_options.value("independent_files",
+      json_pipeline[0].value("independent_files", false));
+  if (independent_files && (processing_options.value("buffer", 0.0) != 0 || chunk_size != 0))
+  {
+    if (flog) fclose(flog);
+    throw std::invalid_argument("independent_files requires buffer = 0 and chunk = 0");
+  }
+  json_pipeline[0]["independent_files"] = independent_files;
 
   // Check some multithreading stuff
   if (ncpu[0] > available_threads())
@@ -170,7 +179,16 @@ ReturnType execute(const std::string& config_file)
     // The chunks held at once are the concurrent files. A concurrent-points run holds one
     size_t point_size = lascatalog->get_point_size();
     unsigned long long ram = api::getAvailableRAM()*1000000ull;
-    if (point_size > 0 && ram > 0)
+
+    // A container is capped by its cgroup: MemAvailable is the host's free memory and overstates it
+    unsigned long long limit = api::getMemoryLimit()*1000000ull;
+    if (limit > 0 && limit < ram) ram = limit;
+    if (lascatalog->get_independent_files())
+    {
+      // One job per file: the memory does not size the chunks, a file is held whole
+      log(flog, verbose, "  Chunks not sized: independent files\n");
+    }
+    else if (point_size > 0 && ram > 0)
     {
       // A streamable pipeline never holds the point cloud
       double bytes_per_point = pipeline.memory_per_point();
@@ -393,6 +411,11 @@ ReturnType execute(const std::string& config_file)
     //#ifdef USING_R
     //R_CStackLimit = original_CStackLimit;
     //#endif
+
+    // The worker threads only queue their messages and the main thread prints them when it prints
+    // one of its own. It may not print anything from here (no progress bar, not verbose): print
+    // what is left now, or it would only show up with the next message of a later run.
+    flush_messages();
 
     progress.done(true);
 

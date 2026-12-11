@@ -67,6 +67,14 @@ test_that("interpolation fails with 0 points",
   expect_true(all(is.na(ans[])))
 })
 
+test_that("writing a triangulation of 0 points does not crash",
+{
+  f <- system.file("extdata", "Topography.las", package="lasR")
+  mesh = triangulate(50, filter = keep_class(24), ofile = tempgpkg())
+
+  expect_error(exec(mesh, on = f), NA)
+})
+
 #test_that("triangulate fails with 0 points (#25)",
 #{
 #  f <- system.file("extdata", "las14_pdrf6.laz", package="lasR")

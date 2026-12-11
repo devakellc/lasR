@@ -44,6 +44,8 @@ public:
   bool write_vpc(const std::string& file, const CRS& crs, bool absolute_path, bool use_gpstime);
   bool is_source_vpc() { return use_vpc; };
   void set_buffer(double buffer) { this->buffer = buffer; };
+  void set_independent_files(bool value) { independent_files = value; };
+  bool get_independent_files() const { return independent_files; };
   void add_query(double xmin, double ymin, double xmax, double ymax);
   void add_query(double xcenter, double ycenter, double radius);
   bool set_aoi(const std::string& wkt);
@@ -65,6 +67,7 @@ public:
   double get_ymax() const { return ymax; };
   void set_crs(const CRS& crs) { this->crs = crs; };
   CRS get_crs() const { return crs; };
+  std::vector<CRS> get_crs_list() const; // the distinct CRS of the files, in the order of the files
   const std::vector<std::filesystem::path>& get_files() const;
   bool check_spatial_index();
   void set_all_indexed();
@@ -105,6 +108,7 @@ private:
   // overall parameter to process
   double buffer;
   double chunk_size;
+  bool independent_files;
 
   // information about each file
   std::vector<Header> headers;

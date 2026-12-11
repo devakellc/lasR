@@ -2,6 +2,7 @@
 
 #include "Fileio.h"
 
+#include <algorithm>
 #include <cmath>
 
 // Same name with another type, scale or offset would be decoded against the wrong Attribute
@@ -96,7 +97,21 @@ bool LASRmultireader::process(Header*& header)
         }
 
         if (in_all) merged.add_attribute(attribute);
+        else merged.unshared.push_back(attribute.name);
       }
+
+      // What only the other sources have is not in the chunk either. Both are recorded so that a
+      // stage asked for one of them can tell it from an attribute that no source has
+      for (const auto& other : others)
+      {
+        for (const auto& attribute : other.schema.attributes)
+        {
+          bool known = merged.has_attribute(attribute.name) ||
+                       std::find(merged.unshared.begin(), merged.unshared.end(), attribute.name) != merged.unshared.end();
+          if (!known) merged.unshared.push_back(attribute.name);
+        }
+      }
+
       header->schema = merged;
     }
   }
@@ -131,9 +146,18 @@ bool LASRmultireader::process(Point*& point)
       if (current_source > 0 && !same_quantization(others[current_source-1], header))
         requantize(point, others[current_source-1], header);
 
-      position = aoi_position(point->get_x(), point->get_y());
-      if (position != AOI_INSIDE || point->inside_buffer(xmin, ymin, xmax, ymax, circular))
-        point->set_buffered();
+      // The chunk is the cheapest test and the one that rejects most of a tile's points: the other
+      // parts of the area of interest are not this chunk's whatever their position in the area
+      if (in_chunk(point->get_x(), point->get_y()))
+      {
+        position = aoi_position(point->get_x(), point->get_y());
+        if (position != AOI_INSIDE || point->inside_buffer(xmin, ymin, xmax, ymax, circular))
+          point->set_buffered();
+      }
+      else
+      {
+        position = AOI_OUTSIDE;
+      }
     }
     else
     {
@@ -170,6 +194,8 @@ bool LASRmultireader::process(PointCloud*& las)
       if (progress->interrupted()) break;
       if (rescale) requantize(&p, others[i-1], header);
       if (pointfilter.filter(&p)) continue;
+
+      if (!in_chunk(p.get_x(), p.get_y())) continue;
 
       AOIposition position = aoi_position(p.get_x(), p.get_y());
       if (position == AOI_OUTSIDE) continue;

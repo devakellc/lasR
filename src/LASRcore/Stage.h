@@ -78,6 +78,8 @@ public:
   virtual bool process(Point*& p) { return true; };
   virtual bool process(PointCloud*& las) { return true; };
   virtual bool process(FileCollection*& las) { return true; };
+  // Notify output stages when an empty cloud stops the remaining pipeline.
+  virtual bool process_empty() { return true; };
   virtual bool break_pipeline() { return false; };
   virtual bool write() { return true; };
   virtual void clear(bool last = false) { return; };
@@ -108,6 +110,7 @@ public:
 
   void set_extent(double xmin, double ymin, double xmax, double ymax) { this->xmin = xmin; this->ymin = ymin; this->xmax = xmax; this->ymax = ymax; };
   void set_ncpu(int ncpu) { this->ncpu = ncpu; }
+  void set_file_collection(const FileCollection* ctg) { file_collection = ctg; };
   void set_ncpu_concurrent_files(int ncpu) { this->ncpu_concurrent_files = ncpu; }
   void set_verbose(bool verbose) { this->verbose = verbose; };
   void set_uid(std::string s) { uid = s; };
@@ -143,6 +146,9 @@ public:
 
 
 protected:
+  // The files to process, set on the main thread when the pipeline is parsed. Null without a collection
+  const FileCollection* file_collection = nullptr;
+
   void set_connection(Stage* stage);
   Stage* search_connection(const std::list<std::unique_ptr<Stage>>&, const std::string& uid);
 
@@ -158,6 +164,34 @@ protected:
     return aoi->near_boundary(x, y, buffer) ? AOI_BUFFER : AOI_OUTSIDE;
   };
 
+  // A chunk owns the region it was asked for, grown by the buffer its stages need and within EPSILON
+  // of that: the readers query the same region grown the same way, so a point the query returns is
+  // never dropped here. A tile or a file shared by several parts of an area of interest also holds
+  // the other parts' points: they belong to their own chunk, and keeping them here inflates every
+  // stage sized on the cloud extent (the CSF cloth, the rasters), which is what made a zone of many
+  // scattered plots run out of memory
+  bool in_chunk(double x, double y) const
+  {
+    // A chunk that is a whole file has nothing to clip: its reader already returns exactly that file
+    if (!clip_to_chunk) return true;
+
+    if (x < qxmin - buffer - EPSILON || x > qxmax + buffer + EPSILON) return false;
+    if (y < qymin - buffer - EPSILON || y > qymax + buffer + EPSILON) return false;
+
+    if (circular)
+    {
+      // The rectangle above is the circle's own box, so the centre and the radius follow from it
+      double cx = (qxmin + qxmax) / 2;
+      double cy = (qymin + qymax) / 2;
+      double radius = (qxmax - qxmin) / 2 + buffer + EPSILON;
+      double dx = cx - x;
+      double dy = cy - y;
+      return dx * dx + dy * dy <= radius * radius;
+    }
+
+    return true;
+  };
+
 protected:
   int ncpu;
   int ncpu_concurrent_files;
@@ -167,6 +201,12 @@ protected:
   double ymax;
   double buffer;
   bool circular;
+  bool clip_to_chunk;
+  // The region the chunk was asked for: xmin..ymax are clamped to the extent of the files
+  double qxmin;
+  double qymin;
+  double qxmax;
+  double qymax;
   std::shared_ptr<const PolygonShape> aoi;
   bool verbose;
   CRS crs;

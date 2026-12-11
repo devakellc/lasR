@@ -12,17 +12,40 @@
 
 - Fix: #355 `normalize()` / `transform_with()` produced NaN heights (written as large negative Z such as -2147483) for points lying on collinear convex hull edges. Zero-area triangles are now skipped during TIN interpolation and non-finite values are treated as no-data.
 
-# lasR 0.21.3
-
-- Fix: extra-byte attributes whose scale or offset is not flagged as set in the Extra Bytes VLR (e.g. files written by LAStools, which store a scale of 0) were read as 0 (integers) or NaN (floating point). The scale and offset are now only applied when the options bits declare them.
-
 # lasR 0.21.2
 
 - New: `reader()` accepts several EPT endpoints
 - New: a pipeline can read LAS files and EPT endpoints together
 - New: `multichm()` accepts `ws` as a function for a variable-size window, like `local_maximum()`
 - New: sources with different scale or offset are merged in one chunk
+- Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
+- Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
 - Fix: #338 callback returning R object with multiple files
+- Fix: VPC output declares the point cloud extension version 2, which supports
+  its point count and type without requiring encoding or per-dimension schemas.
+- Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
+- Fix: #270 reusing a triangulation after modifying or deleting points no longer crashes or changes the original surface.
+- Change: a triangulation can no longer be used by a stage placed after `transform_crs()`, where its surface would stay in the source CRS. The pipeline is rejected with an error: add the `triangulate()` stage after the reprojection.
+- Fix: queries outside the data extent no longer crash rasterization when
+  only their buffer overlaps the input.
+- Fix: summary metrics remain ordered and safe when a later stage removes
+  all points from a chunk, including height normalization without ground points.
+- Fix: `summarise()` no longer crashes when a metric is named twice: the metric makes one column
+- Fix: skip unsupported extra-byte fields while preserving subsequent scalar
+  attribute values, preventing reader crashes and invalid raw-byte values.
+- Fix: the scale and the offset of an extra-byte attribute are applied only
+  when the options of its descriptor declare them. An undeclared scale of 0,
+  as several writers leave it, made the attribute read as 0 and written back
+  as NaN.
+- New: `independent_files` processing option isolates overlapping acquisitions
+  while retaining parallel file processing. Available through R execution
+  options, the C++/Python pipeline setter, and JSON processing options (#234).
+  Query readers, `reader_polygons()` and `keep_latest()` are refused in this
+  mode, and so are inputs that would write the same `*` output.
+- Fix: `edit_attribute()` consistently reports missing edit targets in loaded
+  pipelines and rechecks the target for each input chunk (#243).
+- Fix: summaries retain rows for loaded chunks emptied by preceding stages.
+  Empty metrics are missing values, with zero counts, instead of raster nodata.
 
 # lasR 0.21.1
 
