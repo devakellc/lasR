@@ -1146,7 +1146,7 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
     // tile fits outside the collection. It is kept whole for get_chunk_with_query() to report it
     if (q->xmin() > xmax || q->xmax() < xmin || q->ymin() > ymax || q->ymax() < ymin)
     {
-      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      push(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()), rec);
       continue;
     }
 
