@@ -211,3 +211,34 @@ test_that("callback works with default args",
   expect_equal(ans, 1951.8, tolerance = 0.01)
 })
 
+test_that("callback writes its edits back to the points it exposed",
+{
+  # With drop_buffer = TRUE the data.frame holds the points that are not flagged as buffer, and its
+  # rows must go back to those very points. Each point gets a value made from its own X, so a row
+  # written to another point shows.
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+
+  signature <- function(d) as.integer(round(d$X * 100) %% 50000)
+  read <- reader_circles(684850, 5017900, 20)
+  edit <- callback(function(d) { d$Intensity <- signature(d); d }, expose = "xi", drop_buffer = TRUE)
+  expose <- callback(function(d) d, expose = "xib", no_las_update = TRUE)
+
+  # The points of the circle are edited, those of its buffer are left alone
+  before <- exec(read + expose, on = f, buffer = 10)
+  after <- exec(read + edit + expose, on = f, buffer = 10)
+  buffer <- before$Buffer == 1L
+
+  expect_gt(sum(buffer), 0)
+  expect_gt(sum(!buffer), 0)
+  expect_equal(after$Buffer, before$Buffer)
+  expect_equal(after$Intensity[!buffer], signature(after)[!buffer])
+  expect_equal(after$Intensity[buffer], before$Intensity[buffer])
+
+  # An earlier callback takes the flag off the buffer points. The box of the chunk still calls them
+  # buffer, but they are exposed, so they are edited, each with its own row
+  unflag <- callback(function(d) { d$Buffer <- 0L; d }, expose = "b")
+  after <- exec(read + unflag + edit + expose, on = f, buffer = 10)
+
+  expect_equal(nrow(after), nrow(before))
+  expect_equal(after$Intensity, signature(after))
+})

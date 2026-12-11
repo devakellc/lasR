@@ -351,7 +351,9 @@ bool LASRcallback::process(PointCloud*& las)
       int i = 0;
       while (las->read_point())
       {
-        bool buffer = is_buffer_point(&las->point);
+        // The flag and nothing else: it is the test that filled the data.frame above, and row i
+        // must go back to the i-th point that passed it
+        bool buffer = las->point.get_buffered();
         if (drop_buffer && buffer) continue;
 
         // for each element of the list
