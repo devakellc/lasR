@@ -142,6 +142,61 @@ class TestIndependentFiles(unittest.TestCase):
         result = pylasr.summarise().execute(str(self.root / "merged.las"))
         self.assertEqual(self.stage_result(result, "summary")["npoints"], 60)
 
+    def test_reject_keep_latest(self):
+        pipeline = pylasr.keep_latest(res=2.0) + pylasr.summarise()
+        pipeline.set_independent_files(True)
+        with self.assertRaisesRegex(
+            ValueError, "keep_latest compares the acquisitions that share a chunk"
+        ):
+            pipeline.execute(self.files)
+
+    def test_reject_area_of_interest(self):
+        # Large enough to hold the files wherever they are
+        aoi = "POLYGON((-1e7 -1e7, 1e7 -1e7, 1e7 1e7, -1e7 1e7, -1e7 -1e7))"
+        message = "independent_files cannot be combined with spatial-query readers"
+
+        # The area of interest reads the files as a spatial collection: both overlap it entirely
+        pipeline = pylasr.reader_polygons(aoi=aoi) + pylasr.summarise()
+        result = pipeline.execute(self.files)
+        self.assertEqual(self.stage_result(result, "summary")["npoints"], 60)
+
+        pipeline.set_independent_files(True)
+        with self.assertRaisesRegex(ValueError, message):
+            pipeline.execute(self.files)
+
+        # An area of interest without the queries of its polygons, as a hand-written JSON can hold
+        pipeline.set_files(self.files)
+        path = self.root / "aoi.json"
+        pipeline.write_json(str(path))
+        config = json.loads(path.read_text())
+        reader = next(stage for stage in config["pipeline"] if stage["algoname"] == "reader")
+        self.assertTrue(reader["aoi"])
+        for key in ["xmin", "ymin", "xmax", "ymax"]:
+            del reader[key]
+        path.write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError, message):
+            pylasr.execute(str(path))
+
+    def test_memory_does_not_tile_the_files(self):
+        # The chunks of a spatial collection are sized on the memory. An independent file stays
+        # one job: a tile would read every file it overlaps
+        pipeline = pylasr.rasterize(res=1, window=1) + pylasr.summarise()
+        pipeline.set_sequential_strategy()
+        pipeline.set_files(self.files)
+        pipeline.set_independent_files(True)
+        path = self.root / "pipeline.json"
+        pipeline.write_json(str(path))
+        config = json.loads(path.read_text())
+        log = self.root / "log.txt"
+        config["processing"]["log_file"] = str(log)
+        path.write_text(json.dumps(config))
+
+        result = pylasr.execute(str(path))
+        self.assertEqual(self.stage_result(result, "summary")["npoints"], 60)
+        lines = log.read_text().splitlines()
+        self.assertIn("  Chunks not sized: independent files", lines)
+        self.assertIn("  Chunks: 2", lines)
+
 
 if __name__ == "__main__":
     unittest.main()

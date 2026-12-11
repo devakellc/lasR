@@ -197,6 +197,14 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
 
       if (name == "reader_las") name = "reader"; // for backward compatibility with Drawflow
 
+      // keep_latest resolves the acquisitions that meet in a chunk. Independent files never meet:
+      // it would silently keep every acquisition
+      if (independent_files && name == "keep_latest")
+      {
+        last_error = "keep_latest compares the acquisitions that share a chunk and cannot be combined with independent_files, which reads each file alone";
+        return false;
+      }
+
       auto iter = factory_map.find(name);
       if (iter != factory_map.end())
       {
@@ -316,9 +324,12 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
       }
       else if (name == "reader")
       {
-        if (independent_files && (stage.contains("xcenter") || stage.contains("xmin")))
+        // A query reads every file it overlaps. An area of interest comes with the queries of its
+        // polygons and is expressed in the CRS of the collection, not of each file. Both are refused
+        // before anything is registered in the catalog
+        if (independent_files && (stage.contains("xcenter") || stage.contains("xmin") || !stage.value("aoi", std::string()).empty()))
         {
-          last_error = "independent_files cannot be combined with spatial-query readers";
+          last_error = "independent_files cannot be combined with spatial-query readers (circles, rectangles, polygons or an area of interest)";
           return false;
         }
 

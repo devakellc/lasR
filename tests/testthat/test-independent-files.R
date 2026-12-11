@@ -316,3 +316,47 @@ test_that("inputs with the same name cannot share a wildcard output",
     expect_equal(exec(summarise(metrics = "z_mean"), ans, ncores = sequential())$metrics$z_mean, 3)
   })
 })
+
+test_that("independent file mode rejects keep_latest and areas of interest",
+{
+  with_independent_file_fixture(function(files, root)
+  {
+    output <- file.path(root, "invalid.las")
+
+    # keep_latest compares acquisitions inside a chunk: independent files never share one
+    expect_error(exec(keep_latest(res = 1) + write_las(output), files, independent_files = TRUE),
+                 "keep_latest compares the acquisitions that share a chunk", fixed = TRUE)
+    expect_false(file.exists(output))
+
+    # An area of interest is a query on the files it overlaps
+    aoi <- "POLYGON((-1 -1, 3 -1, 3 3, -1 3, -1 -1))"
+    for (query in list(reader_polygons(aoi), reader(aoi = aoi)))
+    {
+      expect_error(exec(query + write_las(output), files, independent_files = TRUE),
+                   "independent_files cannot be combined with spatial-query readers", fixed = TRUE)
+      expect_false(file.exists(output))
+    }
+
+    # Both still work on the same files when these are read as a spatial collection
+    expect_equal(exec(reader_polygons(aoi) + summarise(), files, ncores = sequential())$npoints, 18)
+    kept <- exec(reader_polygons(aoi) + keep_latest(res = 1, use_attribute = "Z", window = 10) + summarise(),
+                 files, ncores = sequential())
+    expect_equal(kept$npoints, 9)
+  })
+})
+
+test_that("independent files are never tiled on the memory",
+{
+  with_independent_file_fixture(function(files, root)
+  {
+    # A fine raster is what makes a chunk too heavy for its memory budget. An independent file
+    # stays one job: a tile would read every file it overlaps
+    log <- file.path(root, "log.txt")
+    ans <- exec(rasterize(0.05, "max") + summarise(), files, noread = TRUE,
+                with = list(independent_files = TRUE, ncores = sequential(), log_file = log))
+    lines <- paste(readLines(log), collapse = "\n")
+    expect_match(lines, "Chunks not sized: independent files", fixed = TRUE)
+    expect_match(lines, "Chunks: 2\n", fixed = TRUE)
+    expect_equal(ans$summary$npoints, 18)
+  })
+})

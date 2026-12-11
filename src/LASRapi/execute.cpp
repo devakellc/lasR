@@ -171,7 +171,12 @@ ReturnType execute(const std::string& config_file)
     // A container is capped by its cgroup: MemAvailable is the host's free memory and overstates it
     unsigned long long limit = api::getMemoryLimit()*1000000ull;
     if (limit > 0 && limit < ram) ram = limit;
-    if (point_size > 0 && ram > 0)
+    if (lascatalog->get_independent_files())
+    {
+      // One job per file: the memory does not size the chunks, a file is held whole
+      log(flog, verbose, "  Chunks not sized: independent files\n");
+    }
+    else if (point_size > 0 && ram > 0)
     {
       // A streamable pipeline never holds the point cloud
       double bytes_per_point = pipeline.memory_per_point();
