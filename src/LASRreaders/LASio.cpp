@@ -264,8 +264,10 @@ void LASio::populate_header(Header* header, bool read_first_point)
     int data_type = lasreader->header.attributes[i].data_type;
     if (data_type == 0 || data_type > 10) continue; // Skip raw bytes and deprecated types
     AttributeType type = static_cast<AttributeType>(data_type);
-    double scale = lasreader->header.attributes[i].scale[0];
-    double offset = lasreader->header.attributes[i].offset[0];
+    // LASlib applies the scale and the offset only when the options bits declare them: an undeclared
+    // one is unused space in the VLR, often 0, and a scale of 0 would turn every value into 0 or NaN.
+    double scale = lasreader->header.attributes[i].has_scale() ? lasreader->header.attributes[i].scale[0] : 1.0;
+    double offset = lasreader->header.attributes[i].has_offset() ? lasreader->header.attributes[i].offset[0] : 0.0;
     header->schema.add_attribute(name, type, scale, offset, description);
     extrabytes[i] = AttributeAccessor(name);
   }

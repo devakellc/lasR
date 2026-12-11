@@ -9,6 +9,10 @@
 - Fix: #338 callback returning R object with multiple files
 - Fix: skip unsupported extra-byte fields while preserving subsequent scalar
   attribute values, preventing reader crashes and invalid raw-byte values.
+- Fix: the scale and the offset of an extra-byte attribute are applied only
+  when the options of its descriptor declare them. An undeclared scale of 0,
+  as several writers leave it, made the attribute read as 0 and written back
+  as NaN.
 
 # lasR 0.21.1
 

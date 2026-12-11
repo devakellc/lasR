@@ -82,3 +82,39 @@ test_that("unsupported extra bytes do not shift the accessors of EPT tiles and m
     unlink(ept_dir, recursive = TRUE)
   }
 })
+
+# Rewrites the options, the scale and the offset of the Amplitude descriptor of a fixture. The
+# fixtures have a 227-byte header followed by a single VLR (54-byte header) of two 192-byte
+# descriptors. In a descriptor the options are byte 3, the scales bytes 112 to 135 and the
+# offsets bytes 136 to 159.
+patch_amplitude_descriptor = function(f, options, scale, offset)
+{
+  bytes = readBin(f, "raw", file.size(f))
+  descriptor = 227 + 54 + 192
+  bytes[descriptor + 4] = as.raw(options)
+  bytes[descriptor + 113:136] = writeBin(rep(scale, 3), raw(), size = 8, endian = "little")
+  bytes[descriptor + 137:160] = writeBin(rep(offset, 3), raw(), size = 8, endian = "little")
+  output = tempfile(fileext = ".las")
+  writeBin(bytes, output)
+  return(output)
+}
+
+test_that("the scale and offset of an extra byte apply only when its options declare them",
+{
+  f = system.file("extdata", "extra_byte_deprecated.las", package = "lasR")
+
+  # Not declared: what the descriptor stores there is not a scale, and writers often leave 0
+  undeclared = patch_amplitude_descriptor(f, options = 0, scale = 0, offset = 7)
+  expect_equal(read_las(undeclared)$Amplitude, rep(42.5, 10))
+
+  # and the values survive a rewrite of the file
+  output = tempfile(fileext = ".las")
+  exec(reader_las() + write_las(output), on = undeclared)
+  expect_equal(read_las(output)$Amplitude, rep(42.5, 10))
+
+  # Declared by bits 3 and 4 of the options: 7 + 2 * 42.5
+  declared = patch_amplitude_descriptor(f, options = 0x18, scale = 2, offset = 7)
+  expect_equal(read_las(declared)$Amplitude, rep(92, 10))
+
+  unlink(c(undeclared, output, declared))
+})
