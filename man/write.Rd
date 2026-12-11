@@ -158,6 +158,22 @@ Defaults are tuned for a few-GB input on a laptop. For multi-billion-point input
 \code{LASR_COPC_MEMORY_BUDGET=4294967296} for a 4 GB total budget) raise the global knob
 rather than tuning each component.
 
+\strong{What the budgets do not bound.} The budgets bound the memory used for the points, not
+the bookkeeping of the octree. Its largest part is a table of one bit per cell of the
+coarse-level grid (see \code{density}), kept until the file is closed for every octant of an
+intermediate level that was flushed to disk: 8 KiB per octant with \code{"normal"} (256 x 256
+cells), 12.2 KiB with \code{"dense"} or \code{"denser"} at the default
+\code{max_points_per_chunk} (316 x 316 cells) and 2 KiB with \code{"sparse"}. These tables are
+counted in the resident budget but cannot be flushed. They amount to roughly 0.1 to 0.5 byte per
+point (0.37 with \code{"normal"} on the 1.4 million points of the two tiles of
+\code{extdata/bcts} under a 1 MiB resident budget), and so fill the default resident budget of
+256 MiB somewhere between half a billion and 2.5 billion points. Beyond that, the memory of the
+writer grows with the number of points instead of staying within the budget, and the writer
+slows down because it looks for octants to flush after every point it keeps. For an output of
+that size raise \code{LASR_COPC_RESIDENT_BUDGET} (35\% of \code{LASR_COPC_MEMORY_BUDGET}) to at
+least one byte per point, or reduce the number of octants with \code{density = "sparse"} or a
+larger \code{max_points_per_chunk}.
+
 \strong{Size of the octree.} The octree is sized when the first point is written, on what is
 known of the points at that time: the bounding box of the file, or of the whole collection when
 everything is written in a single file, moved as \code{transform_crs()} and
