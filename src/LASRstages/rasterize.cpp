@@ -98,7 +98,7 @@ bool LASRrasterize::process(PointCloud*& las)
     }
 
     std::vector<double> z;
-    if (!p->interpolate(z, &raster)) return false;
+    if (!p->interpolate(z, las, &raster)) return false;
     for (auto i = 0 ; i < raster.get_ncells() ; i++) raster.set_value(i, (float)z[i]);
     return true;
   }
@@ -121,12 +121,9 @@ bool LASRrasterize::process(PointCloud*& las)
     cells.clear();
   }
 
-  // Loop through each group on which we want to apply the call
-  auto map = grouper.map;
-
   progress->reset();
   progress->set_prefix("Rasterize");
-  progress->set_total(map.size());
+  progress->set_total(grouper.map.size());
   progress->set_ncpu(ncpu);
   progress->show();
 
@@ -195,7 +192,10 @@ bool LASRrasterize::connect(const std::list<std::unique_ptr<Stage>>& pipeline, c
   LASRtriangulate* p = dynamic_cast<LASRtriangulate*>(s);
 
   if (p)
+  {
+    if (!p->usable_by(this, pipeline)) return false;
     set_connection(p);
+  }
   else
   {
     last_error = "Incompatible stage combination for 'rasterize'"; // # nocov

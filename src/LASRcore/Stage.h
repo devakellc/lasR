@@ -94,8 +94,13 @@ public:
   virtual bool is_parallelized() const { return false; };  // concurrent-points
   virtual bool use_rcapi() const { return false; };
   virtual double need_buffer() const { return 0; };
+
+  // Bytes held for a chunk, per point read and per m2 covered. Summed over the pipeline to size it
+  virtual double memory_per_point() const { return 0; };
+  virtual double memory_per_area() const { return 0; };
   virtual bool need_points() const { return true; };
   virtual void get_extent(double& xmin, double& ymin, double& xmax, double& ymax) { return; };
+  virtual double translate_buffer_to_input(double downstream_buffer) const { return downstream_buffer; };
 
   virtual bool connect(const std::list<std::unique_ptr<Stage>>&, const std::string& uid) { return true; };
 
@@ -105,6 +110,7 @@ public:
 
   void set_extent(double xmin, double ymin, double xmax, double ymax) { this->xmin = xmin; this->ymin = ymin; this->xmax = xmax; this->ymax = ymax; };
   void set_ncpu(int ncpu) { this->ncpu = ncpu; }
+  void set_file_collection(const FileCollection* ctg) { file_collection = ctg; };
   void set_ncpu_concurrent_files(int ncpu) { this->ncpu_concurrent_files = ncpu; }
   void set_verbose(bool verbose) { this->verbose = verbose; };
   void set_uid(std::string s) { uid = s; };
@@ -140,10 +146,51 @@ public:
 
 
 protected:
+  // The files to process, set on the main thread when the pipeline is parsed. Null without a collection
+  const FileCollection* file_collection = nullptr;
+
   void set_connection(Stage* stage);
   Stage* search_connection(const std::list<std::unique_ptr<Stage>>&, const std::string& uid);
 
   double convert_units(double) const;
+
+  // Where a point falls relative to the area of interest. Without one every point is inside and
+  // nothing is ever discarded
+  enum AOIposition { AOI_INSIDE, AOI_BUFFER, AOI_OUTSIDE };
+  bool aoi_contains(double x, double y) const { return aoi == nullptr || aoi->contains(x, y); };
+  AOIposition aoi_position(double x, double y) const
+  {
+    if (aoi_contains(x, y)) return AOI_INSIDE;
+    return aoi->near_boundary(x, y, buffer) ? AOI_BUFFER : AOI_OUTSIDE;
+  };
+
+  // A chunk owns the region it was asked for, grown by the buffer its stages need and within EPSILON
+  // of that: the readers query the same region grown the same way, so a point the query returns is
+  // never dropped here. A tile or a file shared by several parts of an area of interest also holds
+  // the other parts' points: they belong to their own chunk, and keeping them here inflates every
+  // stage sized on the cloud extent (the CSF cloth, the rasters), which is what made a zone of many
+  // scattered plots run out of memory
+  bool in_chunk(double x, double y) const
+  {
+    // A chunk that is a whole file has nothing to clip: its reader already returns exactly that file
+    if (!clip_to_chunk) return true;
+
+    if (x < qxmin - buffer - EPSILON || x > qxmax + buffer + EPSILON) return false;
+    if (y < qymin - buffer - EPSILON || y > qymax + buffer + EPSILON) return false;
+
+    if (circular)
+    {
+      // The rectangle above is the circle's own box, so the centre and the radius follow from it
+      double cx = (qxmin + qxmax) / 2;
+      double cy = (qymin + qymax) / 2;
+      double radius = (qxmax - qxmin) / 2 + buffer + EPSILON;
+      double dx = cx - x;
+      double dy = cy - y;
+      return dx * dx + dy * dy <= radius * radius;
+    }
+
+    return true;
+  };
 
 protected:
   int ncpu;
@@ -154,6 +201,13 @@ protected:
   double ymax;
   double buffer;
   bool circular;
+  bool clip_to_chunk;
+  // The region the chunk was asked for: xmin..ymax are clamped to the extent of the files
+  double qxmin;
+  double qymin;
+  double qxmax;
+  double qymax;
+  std::shared_ptr<const PolygonShape> aoi;
   bool verbose;
   CRS crs;
   std::string ifile;
@@ -203,6 +257,8 @@ public:
   //void clear(bool last) override;
   const Raster& get_raster() { return raster; };
 
+  double memory_per_area() const override { return raster.get_xres() > 0 ? 4.0*raster.get_nbands()/(raster.get_xres()*raster.get_yres()) : 0; };
+
 protected:
   Raster raster;
 };
@@ -222,6 +278,15 @@ public:
 
 protected:
   Vector vector;
+};
+
+// Interface for stages that produce tree tops. Segmentation stages take their seeds
+// through it, so any detector implementing it is accepted.
+class StageMaxima
+{
+public:
+  virtual ~StageMaxima() = default;
+  virtual std::vector<PointLAS>& get_maxima() = 0;
 };
 
 class StageMatrix : public Stage

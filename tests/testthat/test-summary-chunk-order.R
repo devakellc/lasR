@@ -61,3 +61,16 @@ test_that("a summary after height normalization reports an empty chunk safely",
   expect_equal(unname(ans$z_histogram), 0)
   expect_equal(unname(ans$i_histogram), 0)
 })
+
+test_that("a metric named twice makes one column with one row per chunk",
+{
+  f = paste0(system.file(package = "lasR"), "/extdata/bcts")
+  f = list.files(f, pattern = "(?i)\\.la(s|z)$", full.names = TRUE)
+  read = reader_las_circles(c(885100, 885100, 885100), c(629400, 629600, 629800), 11.28)
+
+  expected = exec(read + summarise(metrics = c("z_max", "count")), on = f, progress = FALSE)
+  ans = exec(read + summarise(metrics = c("z_max", "count", "z_max")), on = f, progress = FALSE)
+
+  expect_equal(dim(ans$metrics), c(3L, 2L))
+  expect_equal(ans$metrics, expected$metrics)
+})

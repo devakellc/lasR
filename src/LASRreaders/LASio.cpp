@@ -254,17 +254,22 @@ void LASio::populate_header(Header* header, bool read_first_point)
             (int)lasreader->header.get_attributes_size(), (int)lasreader->point.extra_bytes_number);
   }
 
+  // Preserve the raw header indices even when an attribute is not supported.
+  extrabytes.clear();
+  extrabytes.resize(lasreader->header.number_attributes);
   for (int i = 0 ; i < lasreader->header.number_attributes ; i++)
   {
     std::string name(lasreader->header.attributes[i].name);
     std::string description(lasreader->header.attributes[i].description);
     int data_type = lasreader->header.attributes[i].data_type;
-    if (data_type > 10) continue; // Don't read deprecated types
+    if (data_type == 0 || data_type > 10) continue; // Skip raw bytes and deprecated types
     AttributeType type = static_cast<AttributeType>(data_type);
-    double scale = lasreader->header.attributes[i].scale[0];
-    double offset = lasreader->header.attributes[i].offset[0];
+    // LASlib applies the scale and the offset only when the options bits declare them: an undeclared
+    // one is unused space in the VLR, often 0, and a scale of 0 would turn every value into 0 or NaN.
+    double scale = lasreader->header.attributes[i].has_scale() ? lasreader->header.attributes[i].scale[0] : 1.0;
+    double offset = lasreader->header.attributes[i].has_offset() ? lasreader->header.attributes[i].offset[0] : 0.0;
     header->schema.add_attribute(name, type, scale, offset, description);
-    extrabytes.push_back(AttributeAccessor(name));
+    extrabytes[i] = AttributeAccessor(name);
   }
 
   header->schema.add_attribute("EdgeOfFlightline", AttributeType::BIT, 1, 0, "Set when the point is at the end of a scan");
@@ -450,12 +455,22 @@ void LASio::init(const Header* header)
   lasheader->file_creation_day    = header->file_creation_day;
   lasheader->point_data_format    = pdf;
   lasheader->point_data_record_length = get_point_data_record_length(lasheader->point_data_format);
-  lasheader->x_scale_factor       = header->schema.attributes[AttributeCore::X].scale_factor;
-  lasheader->y_scale_factor       = header->schema.attributes[AttributeCore::Y].scale_factor;
-  lasheader->z_scale_factor       = header->schema.attributes[AttributeCore::Z].scale_factor;
-  lasheader->x_offset             = header->schema.attributes[AttributeCore::X].value_offset;
-  lasheader->y_offset             = header->schema.attributes[AttributeCore::Y].value_offset;
-  lasheader->z_offset             = header->schema.attributes[AttributeCore::Z].value_offset;
+  // LAS always stores coordinates as scaled 32-bit integers, so the writer needs a real
+  // scale/offset. For INT32 source storage the schema carries it (and may have been adjusted
+  // in place, e.g. by transform_with), so use the schema. For float/double source storage
+  // (e.g. PCD) the schema scale/offset are identity placeholders every in-memory accessor
+  // relies on; the meaningful LAS quantization scale/offset are recorded on the header (set
+  // by transform_crs), so use the header for those axes.
+  const AttributeSchema& sch = header->schema;
+  const bool x_is_int = sch.attributes[AttributeCore::X].type == AttributeType::INT32;
+  const bool y_is_int = sch.attributes[AttributeCore::Y].type == AttributeType::INT32;
+  const bool z_is_int = sch.attributes[AttributeCore::Z].type == AttributeType::INT32;
+  lasheader->x_scale_factor       = x_is_int ? sch.attributes[AttributeCore::X].scale_factor : header->x_scale_factor;
+  lasheader->y_scale_factor       = y_is_int ? sch.attributes[AttributeCore::Y].scale_factor : header->y_scale_factor;
+  lasheader->z_scale_factor       = z_is_int ? sch.attributes[AttributeCore::Z].scale_factor : header->z_scale_factor;
+  lasheader->x_offset             = x_is_int ? sch.attributes[AttributeCore::X].value_offset : header->x_offset;
+  lasheader->y_offset             = y_is_int ? sch.attributes[AttributeCore::Y].value_offset : header->y_offset;
+  lasheader->z_offset             = z_is_int ? sch.attributes[AttributeCore::Z].value_offset : header->z_offset;
   lasheader->number_of_point_records = 0;
   /*lasheader->min_x                = xmin;
   lasheader->min_y                = ymin;
@@ -535,7 +550,8 @@ bool LASio::read_point(Point* p)
   nir(p, lasreader->point.get_NIR());
   for (int i = 0 ; i < lasreader->header.number_attributes ; i++)
   {
-    if (lasreader->header.attributes[i].data_type > 10) continue; // Don't read deprecated types
+    int data_type = lasreader->header.attributes[i].data_type;
+    if (data_type == 0 || data_type > 10) continue; // Skip raw bytes and deprecated types
     // #117: skip extra-byte attributes that the point record does not actually back
     // (malformed Extra Bytes VLR, see populate_header) to avoid a null/OOB dereference.
     if (lasreader->point.extra_bytes == nullptr ||

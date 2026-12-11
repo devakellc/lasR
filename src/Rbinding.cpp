@@ -4,6 +4,9 @@
 
 #include "api.h"
 #include "openmp.h"
+#include "print.h"
+
+#include <csignal>
 
 namespace Rcpp
 {
@@ -66,18 +69,22 @@ RCPP_MODULE(stages)
   function("hull", &api::hull, "Compute hull of a point cloud");
   function("hull_triangulation", &api::hull_triangulation, "Compute hull of a triangulation");
   function("info", &api::info, "Filter points with a grid layout");
+  function("keep_latest", &api::keep_latest, "Keep the most recent acquisition where several overlap");
   function("load_raster", &api::load_raster, "Load a raster from file");
   function("load_matrix", &api::load_matrix, "Load a 4x4 matrix");
   function("local_maximum", &api::local_maximum, "Local maximum filter on a point cloud");
   function("local_maximum_raster", &api::local_maximum_raster, "Local maximum filter on a raster");
+  function("multichm", &api::multichm, "Individual tree detection on a multi CHM");
   function("neighborhood_metrics", &nonapi::neighborhood_metrics, "Local metrics");
   function("nothing", &nonapi::nothing, "A debugging stage");
   function("pit_fill", &api::pit_fill, "CHM enhancement");
+  function("random_walker", &api::random_walker, "Random walker tree segmentation");
   function("rasterize", &api::rasterize, "Rasterize point cloud");
   function("rasterize_triangulation", &api::rasterize_triangulation, "Rasterize a triangulation");
   function("reader_coverage", &api::reader_coverage, "Read points coverage");
   function("reader_circles", &api::reader_circles, "Read points within circles");
   function("reader_rectangles", &api::reader_rectangles, "Read points within rectangles");
+  function("reader_polygons", &api::reader_polygons, "Read points within polygons");
   function("region_growing", &api::region_growing, "Region growing segmentation tree segmentation");
   function("remove_attribute", &api::remove_attribute, "Remove a named attribute from the point cloud");
   function("remove_attributes", &api::remove_attributes, "Remove named attributes from the point cloud");
@@ -85,6 +92,8 @@ RCPP_MODULE(stages)
   function("keep_attributes", &api::keep_attributes, "Keep named attributes from the point cloud");
   function("set_crs_epsg", &api::set_crs_epsg, "Set CRS using an EPSG code");
   function("set_crs_wkt", &api::set_crs_wkt, "Set CRS using a WKT string");
+  function("transform_crs_epsg", &api::transform_crs_epsg, "Reproject the point cloud using an EPSG code");
+  function("transform_crs_wkt", &api::transform_crs_wkt, "Reproject the point cloud using a WKT string");
   function("sampling_voxel", &api::sampling_voxel, "Sample the point cloud using voxel-based sampling");
   function("sampling_pixel", &api::sampling_pixel, "Sample the point cloud using pixel-based sampling");
   function("sampling_poisson", &api::sampling_poisson, "Sample the point cloud using Poisson disk sampling");
@@ -482,10 +491,50 @@ SEXP cpp_test2(std::vector<std::string> on)
   return execute(file);
 }
 
+/*
+ * Exists only to test the message queue of print.cpp. Each thread of a team of `ncores` queues `n`
+ * messages numbered in the order it queued them, every third one as a warning. With `with_main = false`
+ * the main thread queues nothing: it prints nothing while the team runs and everything is delivered
+ * by the flush. With `interrupt = true` an interrupt is pending when the flush starts, like after
+ * Ctrl-C: R jumps out of it at the next interrupt check of Rprintf (not on Windows, where a signal
+ * does not raise an interrupt). Returns the size of the team.
+ */
+SEXP cpp_test_print(int ncores, int n, bool with_main, bool interrupt)
+{
+  int threads = 1;
+
+  #pragma omp parallel num_threads(ncores)
+  {
+    int thread = omp_get_thread_num();
+
+    if (thread == 0) threads = omp_get_num_threads();
+
+    if (thread != 0 || with_main)
+    {
+      for (int i = 0 ; i < n ; i++)
+      {
+        if (i % 3 == 2)
+          ::warning("thread %d message %d\n", thread, i);
+        else
+          ::print("thread %d message %d\n", thread, i);
+      }
+    }
+  }
+
+  #ifndef _WIN32
+  if (interrupt) raise(SIGINT);
+  #endif
+
+  flush_messages();
+
+  return Rf_ScalarInteger(threads);
+}
+
 RCPP_MODULE(tests)
 {
   function("cpp_test1", &cpp_test1, "Test 1");
   function("cpp_test2", &cpp_test2, "Test 2");
+  function("cpp_test_print", &cpp_test_print, "Test of the message queue");
 }
 
 

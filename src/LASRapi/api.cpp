@@ -1,7 +1,9 @@
+#include <cmath>
 #include <string>
 #include <vector>
 
 #include "api.h"
+#include "Shape.h"
 
 namespace api
 {
@@ -202,6 +204,17 @@ Pipeline info()
   return Pipeline(s);
 }
 
+Pipeline keep_latest(double res, double window, std::string use_attribute, std::vector<std::string> filter)
+{
+  Stage s("keep_latest");
+  s.set("res", res);
+  s.set("window", window);
+  s.set("use_attribute", use_attribute);
+  s.set("filter", filter);
+
+  return Pipeline(s);
+}
+
 Pipeline load_raster(std::string file, int band)
 {
   Stage s("load_raster");
@@ -224,7 +237,7 @@ Pipeline load_matrix(std::vector<double> matrix, bool check)
   return Pipeline(s);
 }
 
-Pipeline local_maximum(double ws, double min_height, std::vector<std::string> filter, std::string ofile, std::string use_attribute, bool record_attributes, std::string store_in_attribute)
+Pipeline local_maximum(double ws, double min_height, std::vector<std::string> filter, std::string ofile, std::string use_attribute, bool record_attributes, std::string store_in_attribute, std::vector<double> ws_lut, double ws_lut_min, double ws_lut_step)
 {
   Stage s("local_maximum");
   s.set("ws", ws);
@@ -234,12 +247,18 @@ Pipeline local_maximum(double ws, double min_height, std::vector<std::string> fi
   s.set("use_attribute", use_attribute);
   s.set("record_attributes", record_attributes);
   s.set("store_in_attribute", store_in_attribute);
+  if (!ws_lut.empty())
+  {
+    s.set("ws_lut", ws_lut);
+    s.set("ws_lut_min", ws_lut_min);
+    s.set("ws_lut_step", ws_lut_step);
+  }
   s.set_vector();
 
   return Pipeline(s);
 }
 
-Pipeline local_maximum_raster(std::string connect_uid, double ws, double min_height, std::vector<std::string> filter, std::string ofile)
+Pipeline local_maximum_raster(std::string connect_uid, double ws, double min_height, std::vector<std::string> filter, std::string ofile, std::vector<double> ws_lut, double ws_lut_min, double ws_lut_step)
 {
   Stage s("local_maximum");
   s.set("connect", connect_uid);
@@ -247,6 +266,47 @@ Pipeline local_maximum_raster(std::string connect_uid, double ws, double min_hei
   s.set("min_height", min_height);
   s.set("filter", filter);
   s.set("output", ofile);
+  if (!ws_lut.empty())
+  {
+    s.set("ws_lut", ws_lut);
+    s.set("ws_lut_min", ws_lut_min);
+    s.set("ws_lut_step", ws_lut_step);
+  }
+  s.set_vector();
+
+  return Pipeline(s);
+}
+
+Pipeline multichm(double res, double ws, double min_height, double layer_thickness, double dist_2d, double dist_3d, bool use_max, std::vector<std::string> filter, std::string ofile, std::vector<double> ws_lut, double ws_lut_min, double ws_lut_step, double depth_max, double near_2d, double zmin, double zmin_surface, bool lit_union, double cover_min, std::string report)
+{
+  Stage s("multichm");
+  s.set("res", res);
+  s.set("ws", ws);
+  s.set("min_height", min_height);
+  s.set("layer_thickness", layer_thickness);
+  s.set("dist_2d", dist_2d);
+  s.set("dist_3d", dist_3d);
+  s.set("use_max", use_max);
+  s.set("filter", filter);
+  s.set("output", ofile);
+  if (!ws_lut.empty())
+  {
+    s.set("ws_lut", ws_lut);
+    s.set("ws_lut_min", ws_lut_min);
+    s.set("ws_lut_step", ws_lut_step);
+  }
+
+  // An infinite bound is the study's spelling of "no bound"; the JSON only carries finite numbers
+  if (!std::isfinite(depth_max)) depth_max = 0;
+  if (!std::isfinite(cover_min)) cover_min = -1;
+
+  s.set("depth_max", depth_max);
+  s.set("near_2d", near_2d);
+  s.set("zmin", zmin);
+  s.set("zmin_surface", zmin_surface);
+  s.set("lit_union", lit_union);
+  s.set("cover_min", cover_min);
+  s.set("report", report);
   s.set_vector();
 
   return Pipeline(s);
@@ -261,6 +321,21 @@ Pipeline pit_fill(std::string connect_uid, int lap_size, double thr_lap, double 
   s.set("med_size", med_size);
   s.set("thr_spk", thr_spk);
   s.set("dil_radius", dil_radius);
+  s.set("output", ofile);
+  s.set_raster();
+
+  return Pipeline(s);
+}
+
+Pipeline random_walker(std::string connect_uid_raster, std::string connect_uid_seeds, double th_tree, double th_cr, double max_cr, double beta, std::string ofile)
+{
+  Stage s("random_walker");
+  s.set("connect1", connect_uid_raster);
+  s.set("connect2", connect_uid_seeds);
+  s.set("th_tree", th_tree);
+  s.set("th_cr", th_cr);
+  s.set("max_cr", max_cr);
+  s.set("beta", beta);
   s.set("output", ofile);
   s.set_raster();
 
@@ -354,6 +429,32 @@ Pipeline reader_rectangles(std::vector<double> xmin, std::vector<double> ymin, s
   return Pipeline(s);
 }
 
+Pipeline reader_polygons(std::string aoi, std::vector<std::string> filter, std::string select, int depth)
+{
+  if (aoi.empty())
+    throw std::invalid_argument("an area of interest is required");
+
+  // The area of interest does not drive the chunking. Query the bounding box of each of its parts
+  // so the chunks match the polygons, and let the area of interest clip them.
+  std::vector<double> xmin, ymin, xmax, ymax;
+  std::string error;
+  if (!wkt_part_bboxes(aoi, xmin, ymin, xmax, ymax, error))
+    throw std::invalid_argument(error);
+
+  if (depth >= 0)
+    filter.push_back("-depth " + std::to_string(depth));
+
+  Stage s("reader");
+  s.set("filter", filter);
+  s.set("xmin", xmin);
+  s.set("xmax", xmax);
+  s.set("ymin", ymin);
+  s.set("ymax", ymax);
+  s.set("aoi", aoi);
+
+  return Pipeline(s);
+}
+
 Pipeline region_growing(std::string connect_uid_raster, std::string connect_uid_seeds, double th_tree, double th_seed, double th_cr, double max_cr, std::string ofile)
 {
   Stage s("region_growing");
@@ -423,6 +524,24 @@ Pipeline set_crs_epsg(int epsg)
 Pipeline set_crs_wkt(std::string wkt)
 {
   Stage s("set_crs");
+  s.set("epsg", 0);
+  s.set("wkt", wkt);
+
+  return Pipeline(s);
+}
+
+Pipeline transform_crs_epsg(int epsg)
+{
+  Stage s("transform_crs");
+  s.set("epsg", epsg);
+  s.set("wkt", "");
+
+  return Pipeline(s);
+}
+
+Pipeline transform_crs_wkt(std::string wkt)
+{
+  Stage s("transform_crs");
   s.set("epsg", 0);
   s.set("wkt", wkt);
 
