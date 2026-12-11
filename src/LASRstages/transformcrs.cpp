@@ -314,6 +314,18 @@ bool LASRtransformcrs::set_chunk(Chunk& chunk)
       chunk.ymin = y0;
       chunk.xmax = x1;
       chunk.ymax = y1;
+
+      // The region the chunk was asked for is reprojected with the points. A projection is not
+      // linear: it is measured at the centre of a circle over the radius, or over the size of the
+      // chunk for a circle much larger than its files, whose own edge may leave the domain
+      double step = (chunk.qxmax - chunk.qxmin) / 2;
+      if (src_diag > 0 && src_diag < step) step = src_diag;
+      OGRCoordinateTransformation* ct = transform;
+      chunk.move_query([ct](double& x, double& y) { int ok = 0; ct->Transform(1, &x, &y, nullptr, &ok); return ok != 0; }, step);
+      qxmin = chunk.qxmin;
+      qymin = chunk.qymin;
+      qxmax = chunk.qxmax;
+      qymax = chunk.qymax;
     }
     else
     {

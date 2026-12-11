@@ -103,6 +103,15 @@ bool LASRtransformwith::set_chunk(Chunk& chunk)
     chunk.ymin = this->ymin;
     chunk.xmax = this->xmax;
     chunk.ymax = this->ymax;
+
+    // The region the chunk was asked for moves with the points. A matrix is linear, so any step
+    // measures it: the radius of a circle is a step of the size of what is moved
+    double step = (chunk.qxmax - chunk.qxmin) / 2;
+    chunk.move_query([mat](double& x, double& y) { double z = 0; mat->transform(x, y, z); return true; }, step);
+    qxmin = chunk.qxmin;
+    qymin = chunk.qymin;
+    qxmax = chunk.qxmax;
+    qymax = chunk.qymax;
   }
 
   return true;

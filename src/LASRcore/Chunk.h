@@ -3,6 +3,7 @@
 
 #include "CRS.h"
 #include "Shape.h"
+#include <cmath>
 #include <memory>
 #include <string>
 
@@ -49,6 +50,49 @@ struct Chunk
     bymin = is_query ? qymin : ymin;
     bxmax = is_query ? qxmax : xmax;
     bymax = is_query ? qymax : ymax;
+  };
+
+  // For a stage that moves the points and has just rewritten xmin..ymax for them. The region the
+  // chunk was asked for has to follow: the stages downstream tell the buffer points from it and the
+  // rasters locate their circular mask in it. Only a circle differs from its clamped box within the
+  // extent of the files, so any other shape simply follows the moved chunk. A circle is moved by its
+  // centre and its radius, with the move taken as linear around the centre and measured over 'step'.
+  // Moving the corners of its box instead would enlarge it under a rotation and reach far outside
+  // the files, where a projection may not be defined. 'move(x, y)' moves one point and returns false
+  // when it cannot: the circle then follows the moved chunk too.
+  template <typename Move> void move_query(Move&& move, double step)
+  {
+    if (!is_query) return;
+
+    double cx = (qxmin + qxmax) / 2;
+    double cy = (qymin + qymax) / 2;
+    double radius = (qxmax - qxmin) / 2;
+
+    qxmin = xmin;
+    qymin = ymin;
+    qxmax = xmax;
+    qymax = ymax;
+
+    if (shape != ShapeType::CIRCLE || !(step > 0)) return;
+
+    double ux = cx + step;
+    double uy = cy;
+    double vx = cx;
+    double vy = cy + step;
+    if (!move(cx, cy) || !move(ux, uy) || !move(vx, vy)) return;
+
+    // A linear map turns the circle into an ellipse, and what the stages rebuild from the region is
+    // a circle: centred on the box, of radius half its width. That circle has to cover the ellipse,
+    // so the region is the box of the ellipse, widened when the ellipse is taller than wide
+    double hwidth = radius * std::hypot(ux - cx, vx - cx) / step;
+    double hheight = radius * std::hypot(uy - cy, vy - cy) / step;
+    if (hwidth < hheight) hwidth = hheight;
+    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(hwidth) || !std::isfinite(hheight)) return;
+
+    qxmin = cx - hwidth;
+    qymin = cy - hheight;
+    qxmax = cx + hwidth;
+    qymax = cy + hheight;
   };
 
   // # nocov start
