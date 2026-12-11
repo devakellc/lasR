@@ -350,3 +350,17 @@ test_that("the stages devakellc added are supported or refused with a reason", {
   expect_equal(unname(tools::md5sum(first)), unname(tools::md5sum(expected)))
   expect_identical(checkpoint_exec(keep_latest(res = 2) + write_las(f$output), f, TRUE), first)
 })
+
+test_that("the messages of the worker threads are printed before a checkpointed run returns", {
+  skip_if_not(has_omp_support())
+  f <- checkpoint_fixture(6L)
+  on.exit(unlink(f$root, recursive = TRUE))
+  # keep_latest() warns about the GPS week time of this file, once per chunk and from the thread
+  # that processes the chunk. Only the main thread prints: the others queue.
+  printed <- capture.output(
+    files <- exec(keep_latest(res = 2) + write_las(f$output), on = f$files, checkpoint = f$state,
+                  ncores = concurrent_files(3), noread = TRUE),
+    type = "message")
+  expect_length(files, 6L)
+  expect_equal(sum(grepl("keep_latest: GPS week time", printed)), 6L)
+})

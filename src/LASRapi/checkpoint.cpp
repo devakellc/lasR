@@ -576,6 +576,9 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
       if (!failure.exchange(true)) error = "unknown worker failure";
     }
   }
+  // The worker threads only queue their messages and the main thread prints
+  // them with one of its own: print what is left, whatever the outcome.
+  flush_messages();
   if (failure) fail(error);
   if (done != n || Progress::interrupted()) fail("execution interrupted; unfinished chunks will be retried");
   for (const auto& entry : input_stats) check_input(entry.first);
