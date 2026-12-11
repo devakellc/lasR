@@ -301,6 +301,46 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertEqual(os.path.basename(discarded[0]["input"]), "broken.las")
         self.assertEqual(sorted(os.listdir(self.root)), ["broken.las", "valid.las"])
 
+    def test_a_file_whose_lax_cannot_be_read_is_read_without_it(self):
+        # The new LASlib throws where the former one printed that it cannot read the .lax: the file
+        # was discarded, and it and its .lax stayed open
+        las = self.root / "Megaplot.las"
+        shutil.copyfile(self.fixture.parent / "Megaplot.las", las)
+        lax = self.root / "Megaplot.lax"
+        content = (self.fixture.parent / "Megaplot.lax").read_bytes()
+        lax.write_bytes(content[: len(content) // 2])
+
+        report = pylasr.summarise().plan(str(las))
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertEqual(len(report["inputs"]), 1)
+        self.assertFalse(self.diagnostics(report, "input_discarded"))
+
+        npoints = lambda result: next(item["summary"]["npoints"] for item in result["data"] if "summary" in item)
+        self.assertEqual(npoints(pylasr.summarise().execute(str(las))), 81590)
+
+        # The warning is written to the C stream of the process: that run is made in a child
+        script = textwrap.dedent("""
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            import pylasr
+            result = pylasr.summarise().execute(sys.argv[2])
+            print("NPOINTS", next(item["summary"]["npoints"] for item in result["data"] if "summary" in item), flush=True)
+        """)
+        child = subprocess.run([sys.executable, "-c", script, os.path.dirname(pylasr.__file__), str(las)],
+                               capture_output=True, text=True, timeout=300)
+        diagnostic = child.stdout + child.stderr
+        self.assertEqual(child.returncode, 0, diagnostic)
+        self.assertIn("NPOINTS 81590", child.stdout, diagnostic)
+        self.assertRegex(child.stderr, r"Megaplot\.lax.*The file is read without its spatial index")
+
+        # Neither file was left open by the plan and the run of this process: Windows refuses to
+        # delete an open file, /proc lists the open descriptors elsewhere
+        if os.path.isdir("/proc/self/fd"):
+            opened = [os.path.realpath(os.path.join("/proc/self/fd", fd)) for fd in os.listdir("/proc/self/fd")]
+            self.assertFalse([path for path in opened if path.startswith(os.path.realpath(self.root))])
+        las.unlink()
+        lax.unlink()
+
     def test_ept_endpoints_defer_the_whole_collection(self):
         ept = str(self.fixture.parent / "ept-test-multi" / "ept.json")
         for files in ([ept], [self.input_file, ept]):

@@ -1585,10 +1585,26 @@ BOOL LASreaderLAS::open(ByteStreamIn* stream, BOOL peek_only, U32 decompress_sel
           index = new LASindex();
           if (index)
           {
-            if (!index->read(stream))
+            // lasR: laserror() throws (see byebye()) where LAStools exits, and the new LASlib reports
+            // an index it cannot read with laserror(). As the former LASlib did, a file whose embedded
+            // index cannot be read is read without it: its errors are muted and reported once, in a
+            // warning (see LASindex::read(const char*) for a .lax)
+            BOOL indexed = FALSE;
+            std::string error;
+            const bool was_muted = las_mute_thread(true);
+            try {
+              indexed = index->read(stream);
+            } catch (const std::exception& e) {
+              error = e.what();
+            } catch (...) {
+              error = "unknown error";
+            }
+            las_mute_thread(was_muted);
+            if (!indexed)
             {
               delete index;
               index = 0;
+              LASMessage(LAS_WARNING, "(LASindex): cannot read the spatial index stored in '%s'%s%s. The file is read without its spatial index", file_name ? file_name : "", error.empty() ? "" : ": ", error.c_str());
             }
           }
           break;
@@ -1603,7 +1619,9 @@ BOOL LASreaderLAS::open(ByteStreamIn* stream, BOOL peek_only, U32 decompress_sel
     }
     catch(...)
     {
-      laserror("trying to read %u internal EVLRs. ignoring ...", (U32)header.laszip->number_of_special_evlrs);
+      // lasR: a warning, not laserror(), which throws (see byebye()): the internal EVLRs are ignored
+      // and the file is read, as the former LASlib did
+      LASMessage(LAS_WARNING, "trying to read %u internal EVLRs. ignoring ...", (U32)header.laszip->number_of_special_evlrs);
     }
     stream->seek(here);
   }

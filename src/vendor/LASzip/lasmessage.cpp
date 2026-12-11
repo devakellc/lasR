@@ -77,7 +77,7 @@ const char* las_last_error() { return las_last_error_message.c_str(); }
 
 // r-lidar: the messages of a muted thread are dropped. Its errors are still thrown by byebye().
 static thread_local bool las_thread_muted = false;
-void las_mute_thread(bool mute) { las_thread_muted = mute; }
+bool las_mute_thread(bool mute) { bool was = las_thread_muted; las_thread_muted = mute; return was; } // lasR: returns the previous state
 
 std::string las_message_type_string(LAS_MESSAGE_TYPE in) {
   switch (in) {

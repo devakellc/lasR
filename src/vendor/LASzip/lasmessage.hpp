@@ -47,7 +47,8 @@ LASLIB_DLL void LASMessageExt(LAS_MESSAGE_TYPE type, unsigned int rep_times, LAS
 void flush_repeated_logs();
 
 // r-lidar: drops the messages of the calling thread (e.g. a thread that must not print)
-void LASLIB_DLL las_mute_thread(bool mute);
+// lasR: returns whether the thread was muted, so that a caller that mutes it for a while can restore it
+bool LASLIB_DLL las_mute_thread(bool mute);
 
 // special debug message function that will be removed in release mode
 #if defined(_DEBUG)|| !defined(NDEBUG)

@@ -147,6 +147,91 @@ test_that("a file whose header cannot be read is not left open",
   expect_equal(opened(), 0)
 })
 
+# The descriptors this R process holds on the files of directory 'd', from /proc (Linux only: the
+# tests below check them where /proc/self/fd exists)
+has_proc_fd = dir.exists("/proc/self/fd")
+descriptors_on = function(d) sum(startsWith(Sys.readlink(list.files("/proc/self/fd", full.names = TRUE)), d), na.rm = TRUE)
+
+new_dir = function(prefix)
+{
+  d = tempfile(prefix)
+  dir.create(d)
+  normalizePath(d)
+}
+
+exec_printing = function(pipeline, on)
+{
+  printed = capture.output(x <- exec(pipeline, on = on, ncores = sequential()), type = "message")
+  list(result = x, printed = printed)
+}
+
+test_that("a file whose .lax cannot be read is read without its spatial index, and closed",
+{
+  # The new LASlib throws where the former one printed that it cannot read the .lax: the file
+  # collection discarded the file, and the LAS file and its .lax were left open
+  d = new_dir("lax")
+  on.exit(unlink(d, recursive = TRUE))
+  f = file.path(d, "Megaplot.las")
+  file.copy(system.file("extdata", "Megaplot.las", package = "lasR"), f)
+  lax = readBin(system.file("extdata", "Megaplot.lax", package = "lasR"), "raw", 1e6)
+
+  for (content in list(truncated = lax[seq_len(length(lax) %/% 2)], garbage = charToRaw("garbage, not a LAX file")))
+  {
+    writeBin(content, file.path(d, "Megaplot.lax"))
+    all = exec_printing(reader() + summarise(), f)
+    expect_equal(all$result$npoints, 81590)
+    expect_true(any(grepl("Megaplot.lax.*The file is read without its spatial index", all$printed)), label = paste(all$printed, collapse = "\n"))
+    expect_false(any(grepl("discarded", all$printed)))
+    circle = exec_printing(reader_circles(684800, 5017900, 10) + summarise(), f)
+    expect_equal(circle$result$npoints, 507)
+  }
+  if (has_proc_fd) expect_equal(descriptors_on(d), 0)
+})
+
+test_that("a tile whose .lax cannot be read stays in the collection",
+{
+  d = new_dir("laxcoll")
+  on.exit(unlink(d, recursive = TRUE))
+  file.copy(list.files(system.file("extdata", "bcts", package = "lasR"), pattern = "\\.la[xz]$", full.names = TRUE), d)
+  files = list.files(d, pattern = "\\.laz$", full.names = TRUE)
+  inside = reader_rectangles(885050, 629500, 885150, 629600) + summarise() # within bcts_2
+  expected = exec(inside, on = files, ncores = sequential())$npoints
+
+  lax = file.path(d, "bcts_2.lax")
+  bytes = readBin(lax, "raw", file.size(lax))
+  writeBin(bytes[seq_len(length(bytes) %/% 2)], lax)
+
+  all = exec_printing(summarise(), files)
+  expect_equal(all$result$npoints, 2834350)
+  expect_true(any(grepl("bcts_2.lax", all$printed)))
+  expect_false(any(grepl("discarded", all$printed)))
+  expect_gt(expected, 0)
+  expect_equal(exec_printing(inside, files)$result$npoints, expected)
+  if (has_proc_fd) expect_equal(descriptors_on(d), 0)
+})
+
+test_that("a LAZ file whose embedded index cannot be read is read without it",
+{
+  d = new_dir("evlrlax")
+  on.exit(unlink(d, recursive = TRUE))
+  f = file.path(d, "embedded.laz")
+  file.copy(laz, f)
+  size = file.size(f)
+  exec(write_lax(embedded = TRUE), on = f)
+  expect_gt(file.size(f), size)
+  expect_true(lasR:::is_indexed(f))
+
+  # Cut in the middle of the LAX stored after the points
+  bytes = readBin(f, "raw", file.size(f))
+  writeBin(bytes[seq_len(size + (length(bytes) - size) %/% 2)], f)
+
+  all = exec_printing(reader() + summarise(), f)
+  expect_equal(all$result$npoints, 81590)
+  expect_true(any(grepl("embedded.laz.*The file is read without its spatial index", all$printed)), label = paste(all$printed, collapse = "\n"))
+  expect_equal(exec_printing(reader_circles(684800, 5017900, 10) + summarise(), f)$result$npoints, 507)
+  if (has_proc_fd) expect_equal(descriptors_on(d), 0)
+})
+
 test_that("the reader uses threads with concurrent-points only",
 {
   pipe = reader() + nothing(read = TRUE)

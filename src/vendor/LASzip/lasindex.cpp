@@ -270,7 +270,16 @@ BOOL LASindex::read(FILE* file)
     stream = new ByteStreamInFileLE(file);
   else
     stream = new ByteStreamInFileBE(file);
-  if (!read(stream))
+  // lasR: laserror() throws (see byebye()) where LAStools exits, and read(stream) reports what it
+  // cannot read with laserror(): the stream is deleted on that path too
+  BOOL ok = FALSE;
+  try {
+    ok = read(stream);
+  } catch (...) {
+    delete stream;
+    throw;
+  }
+  if (!ok)
   {
     delete stream;
     return FALSE;
@@ -309,14 +318,31 @@ BOOL LASindex::read(const char* file_name)
   if (file == 0) {
     return FALSE;
   }
-  else if (!read(file)) {
-    laserror("(LASindex): cannot read '%s'", fn.c_str());
-    fclose(file);
-    return FALSE;
-  } else {
-    fclose(file);
-    return TRUE;
+  // lasR: laserror() throws (see byebye()) where LAStools exits, and the new LASlib reports a .lax it
+  // cannot read (truncated, corrupt) with laserror(). A spatial index that cannot be read must not
+  // cost its LAS/LAZ file: as the former LASlib did, the caller reads the file without it. The
+  // errors of the index are muted and reported once, in a warning that names the .lax, and the .lax
+  // is closed on every path.
+  BOOL ok = FALSE;
+  std::string error;
+  const bool was_muted = las_mute_thread(true);
+  try {
+    ok = read(file);
+  } catch (const std::exception& e) {
+    error = e.what();
+  } catch (...) {
+    error = "unknown error";
   }
+  las_mute_thread(was_muted);
+  fclose(file);
+  if (!ok) {
+    if (error.empty())
+      LASMessage(LAS_WARNING, "(LASindex): cannot read '%s'. The file is read without its spatial index", fn.c_str());
+    else
+      LASMessage(LAS_WARNING, "(LASindex): cannot read '%s': %s. The file is read without its spatial index", fn.c_str(), error.c_str());
+    return FALSE;
+  }
+  return TRUE;
 }
 
 BOOL LASindex::append(const char* file_name) const
