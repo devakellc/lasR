@@ -196,6 +196,8 @@ void normalize_pipeline(json& stages)
   }
   for (const auto& file : files)
   {
+    // A local ept.json is a catalog of tiles the checkpoint does not track.
+    if (is_ept_endpoint(file)) fail("EPT endpoints are not supported: " + file);
     std::string ext = extension(file);
     if (ext != ".las" && ext != ".laz" && ext != ".pcd" && ext != ".vpc")
       fail("inputs must be local LAS, LAZ, COPC, PCD or VPC files");
@@ -226,8 +228,15 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   Engine pipeline;
   if (!pipeline.parse(stages, options.value("progress", false))) fail(last_error);
   FileCollection* catalog = pipeline.get_catalog();
+  // A collection of LAS files and EPT endpoints is MIXEDFILE: not local files.
   if (!catalog || (catalog->get_format() != LASFILE && catalog->get_format() != PCDFILE))
     fail("only local point-cloud catalogs are supported");
+  // The catalog reads on without a local file it cannot open, with a warning.
+  // Its checksum would still be part of the job, which would then be recorded
+  // complete without it and refused on resume once the file reads again.
+  if (!catalog->get_unreadable_files().empty())
+    fail("input cannot be read: " + catalog->get_unreadable_files().front() +
+         "; repair it or leave it out of the inputs");
 
   auto ncores = get_vector<int>(options.value("ncores", json::array({1, 0})));
   std::string strategy = options.value("strategy", "concurrent-points");
@@ -287,7 +296,14 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   const int n = catalog->get_number_chunks();
   std::vector<Chunk> chunks(n);
   std::set<std::string> input_paths;
-  for (const auto& file : catalog->get_files()) input_paths.insert(local_path(file.string()));
+  for (const auto& file : catalog->get_files())
+  {
+    // The files of a VPC catalog were not listed, hence not checked, as inputs.
+    std::string ext = extension(file);
+    if (ext != ".las" && ext != ".laz" && ext != ".pcd")
+      fail("inputs must be local LAS, LAZ, COPC or PCD files: " + file.string());
+    input_paths.insert(local_path(file.string()));
+  }
   for (const auto& file : get_vector<std::string>(stages[0]["files"])) input_paths.insert(file);
   json inputs = json::object();
   std::map<std::string, std::pair<uintmax_t, fs::file_time_type>> input_stats;

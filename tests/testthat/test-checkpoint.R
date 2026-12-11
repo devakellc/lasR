@@ -252,3 +252,38 @@ test_that("a resume rebuilds the chunks of the first run whatever memory it find
   expect_identical(file.info(first[-2])$mtime, stamps[-2])
   expect_length(list.files(file.path(f$state, "completed")), length(first))
 })
+
+test_that("remote inputs and EPT endpoints are refused before anything is created", {
+  f <- checkpoint_fixture(1L)
+  on.exit(unlink(f$root, recursive = TRUE))
+  run <- function(on) exec(write_las(f$output), on = on, checkpoint = f$state,
+                           ncores = sequential(), noread = TRUE)
+  # Refused on their name: nothing is fetched.
+  expect_error(run("https://example.invalid/tiles/tile.copc.laz"), "only local files are supported")
+  expect_error(run("https://example.invalid/entwine/ept.json"), "only local files are supported")
+  expect_error(run("/vsicurl/https://example.invalid/tiles/tile.laz"), "only local files are supported")
+  expect_error(run(c(f$files, "https://example.invalid/entwine/ept.json")), "only local files are supported")
+  dir.create(file.path(f$root, "entwine"))
+  ept <- file.path(f$root, "entwine", "ept.json")
+  writeLines("{}", ept)
+  expect_error(run(ept), "EPT endpoints are not supported")
+  expect_error(run(c(f$files, ept)), "EPT endpoints are not supported")
+  expect_false(dir.exists(f$state))
+  expect_length(list.files(dirname(f$output)), 0L)
+})
+
+test_that("an input that cannot be read fails the job instead of being left out of it", {
+  f <- checkpoint_fixture(2L)
+  on.exit(unlink(f$root, recursive = TRUE))
+  broken <- file.path(dirname(f$files[1]), "tile3.las")
+  writeBin(as.raw(rep(1:50, 20)), broken)
+  f$files <- c(f$files, broken)
+  # Without a checkpoint the file is left out with a warning and the others are processed.
+  reference <- file.path(f$root, "reference")
+  dir.create(reference)
+  expect_length(suppressWarnings(exec(write_las(file.path(reference, "*.las")), on = f$files,
+                                      ncores = sequential(), noread = TRUE)), 2L)
+  expect_error(checkpoint_exec(write_las(f$output), f), "input cannot be read.*tile3")
+  expect_false(dir.exists(f$state))
+  expect_length(list.files(dirname(f$output)), 0L)
+})

@@ -67,6 +67,7 @@ public:
   CRS get_crs() const { return crs; };
   std::vector<CRS> get_crs_list() const; // the distinct CRS of the files, in the order of the files
   const std::vector<std::filesystem::path>& get_files() const;
+  const std::vector<std::string>& get_unreadable_files() const { return unreadable; }; // discarded by read() with a warning
   bool check_spatial_index();
   void set_all_indexed();
   void clear();
@@ -111,6 +112,7 @@ private:
   std::vector<Header> headers;
   std::vector<std::filesystem::path> files; // path to files
   std::vector<bool> noprocess;              // the file is not processed and is used only for buffering
+  std::vector<std::string> unreadable;      // local files that could not be read and were left out
 
   // queries, partial read
   FileCollectionIndex file_index;
