@@ -420,6 +420,17 @@ test_that("an in-memory point cloud read by several queries plans as it runs",
                    "incomplete")
   expect_error(exec(p2, on = read_cloud(f, progress = FALSE), ncores = sequential()), "second attribute")
 
+  # local_maximum() only reads the points unless it flags the maxima in an attribute, and a stage placed
+  # after a stop_if() still counts
+  circles <- reader_circles(c(273400, 273500), c(5274400, 5274500), 20)
+  for (p in list(circles + local_maximum(3, store_in_attribute = "UserData"),
+                 circles + stop_if_chunk_id_below(2) + hag() + summarise()))
+  {
+    report <- pipeline_plan(p, on = read_cloud(f, progress = FALSE))
+    expect_identical(report$status, "incomplete")
+    expect_length(plan_diagnostics(report, "shared_in_memory_cloud", "deferred"), 1L)
+  }
+
   # One query is read once: the plan is the one of a file
   p1 <- reader_circles(273400, 5274400, 20) + hag() + summarise()
   report <- pipeline_plan(p1, on = read_cloud(f, progress = FALSE))
