@@ -6,6 +6,13 @@
 #include <vector>
 #include <limits>
 #include <algorithm>
+#include <iterator>
+#include <mutex>
+
+void LASRtransformcrs::Deleter::operator()(OGRCoordinateTransformation* t) const
+{
+  OGRCoordinateTransformation::DestroyCT(t);
+}
 
 LASRtransformcrs::LASRtransformcrs()
 {
@@ -22,17 +29,26 @@ LASRtransformcrs::LASRtransformcrs(const LASRtransformcrs& other) : Stage(other)
   transform_z = other.transform_z;
   target_to_source_buffer_scale = other.target_to_source_buffer_scale;
   target_to_source_buffer_scale_valid = other.target_to_source_buffer_scale_valid;
-  // OGRCoordinateTransformation is not thread-safe: each clone rebuilds its own
   transform = nullptr;
+
+  // OGRCoordinateTransformation is not thread-safe, so each clone needs its own. It must be a copy
+  // of the one built on the main thread and not a new one: PROJ may pick another coordinate
+  // operation in another thread, where its context does not see the same grids, and the points of
+  // the chunks that thread processes would be moved by decimetres. The clones are made by the
+  // worker threads, from the same transformations, one at a time.
+  static std::mutex mutex;
+  std::lock_guard<std::mutex> lock(mutex);
+
+  for (const auto& s : other.sources)
+  {
+    sources.push_back({s.crs, Transformation(s.transform ? s.transform->Clone() : nullptr)});
+    if (s.transform && s.transform.get() == other.transform) transform = sources.back().transform.get();
+  }
 }
 
 LASRtransformcrs::~LASRtransformcrs()
 {
-  if (transform != nullptr)
-  {
-    OGRCoordinateTransformation::DestroyCT(transform);
-    transform = nullptr;
-  }
+  transform = nullptr; // owned by sources
 }
 
 bool LASRtransformcrs::set_parameters(const nlohmann::json& stage)
@@ -72,6 +88,24 @@ void LASRtransformcrs::set_crs(const CRS& crs)
   source_crs = crs;
   // downstream stages and writers see the target CRS
   resolve_vertical();
+
+  // The transformations are built here, on the main thread, and copied by the clones (see the
+  // copy constructor)
+  transform = nullptr;
+  sources.clear();
+  if (!crs.is_valid() || !target_crs.is_valid()) return;
+
+  sources.push_back({crs, create_transform(crs)});
+
+  // The files are in different CRS: a chunk is reprojected from the CRS of its files (see
+  // set_chunk()). Not when a stage upstream assigned one CRS to all of them.
+  if (file_collection != nullptr && crs == file_collection->get_crs())
+  {
+    for (const auto& other : file_collection->get_crs_list())
+    {
+      if (other.is_valid() && !(other == crs)) sources.push_back({other, create_transform(other)});
+    }
+  }
 }
 
 // How a CRS describes Z: 0 not at all, > 0 the EPSG code of a vertical CRS, < 0 ellipsoidal,
@@ -113,6 +147,43 @@ bool LASRtransformcrs::resolve_vertical()
   return true;
 }
 
+// The transformation from a source CRS to the target CRS. Null if the target describes the heights
+// and the source does not (resolve_vertical() refuses the pair) or if PROJ cannot build it.
+LASRtransformcrs::Transformation LASRtransformcrs::create_transform(const CRS& source) const
+{
+  if (!source.is_valid() || !target_crs.is_valid()) return Transformation();
+
+  int source_vertical = vertical_id(source);
+  int target_vertical = vertical_id(target_crs);
+  if (target_vertical != 0 && source_vertical == 0) return Transformation();
+  bool z = (target_vertical != 0) && (target_vertical != source_vertical);
+
+  OGRSpatialReference oSourceSRS = source.get_crs();
+  OGRSpatialReference oTargetSRS = target_crs.get_crs();
+
+  // Traditional GIS axis order (x = lon/easting) avoids a swap under PROJ's default authority order
+  oSourceSRS.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+  oTargetSRS.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+
+  OGRCoordinateTransformation* ct = nullptr;
+  CPLPushErrorHandler(CPLQuietErrorHandler);
+  if (z)
+  {
+    // A ballpark vertical transformation leaves Z untouched and reports success. Refuse it
+    // rather than label unchanged heights with the target vertical CRS.
+    OGRCoordinateTransformationOptions options;
+    options.SetBallparkAllowed(false);
+    ct = OGRCreateCoordinateTransformation(&oSourceSRS, &oTargetSRS, options);
+  }
+  else
+  {
+    ct = OGRCreateCoordinateTransformation(&oSourceSRS, &oTargetSRS);
+  }
+  CPLPopErrorHandler();
+
+  return Transformation(ct);
+}
+
 bool LASRtransformcrs::build_transform()
 {
   if (transform != nullptr) return true;
@@ -131,27 +202,16 @@ bool LASRtransformcrs::build_transform()
     return false;
   }
 
-  OGRSpatialReference oSourceSRS = source_crs.get_crs();
-  OGRSpatialReference oTargetSRS = target_crs.get_crs();
-
-  // Traditional GIS axis order (x = lon/easting) avoids a swap under PROJ's default authority order
-  oSourceSRS.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-  oTargetSRS.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-
-  CPLPushErrorHandler(CPLQuietErrorHandler);
-  if (transform_z)
+  // Built on the main thread when the pipeline was parsed (see set_crs()). A CRS that was not known
+  // then is built now, by this thread.
+  auto it = std::find_if(sources.begin(), sources.end(), [this](const Source& s) { return s.crs == source_crs; });
+  if (it == sources.end())
   {
-    // A ballpark vertical transformation leaves Z untouched and reports success. Refuse it
-    // rather than label unchanged heights with the target vertical CRS.
-    OGRCoordinateTransformationOptions options;
-    options.SetBallparkAllowed(false);
-    transform = OGRCreateCoordinateTransformation(&oSourceSRS, &oTargetSRS, options);
+    sources.push_back({source_crs, create_transform(source_crs)});
+    it = std::prev(sources.end());
   }
-  else
-  {
-    transform = OGRCreateCoordinateTransformation(&oSourceSRS, &oTargetSRS);
-  }
-  CPLPopErrorHandler();
+
+  transform = it->transform.get();
 
   if (transform == nullptr)
   {
@@ -213,12 +273,7 @@ bool LASRtransformcrs::set_chunk(Chunk& chunk)
   if (chunk.crs.is_valid() && !(chunk.crs == source_crs))
   {
     source_crs = chunk.crs;
-
-    if (transform != nullptr)
-    {
-      OGRCoordinateTransformation::DestroyCT(transform);
-      transform = nullptr;
-    }
+    transform = nullptr; // build_transform() picks the one of this CRS
 
     const CRS previous = this->crs;
     if (!resolve_vertical()) return false;

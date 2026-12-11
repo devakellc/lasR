@@ -7,6 +7,11 @@
 - Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
 - Fix: #338 callback returning R object with multiple files
+- Fix: VPC output declares the point cloud extension version 2, which supports
+  its point count and type without requiring encoding or per-dimension schemas.
+- Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
+- Fix: #270 reusing a triangulation after modifying or deleting points no longer crashes or changes the original surface.
+- Change: a triangulation can no longer be used by a stage placed after `transform_crs()`, where its surface would stay in the source CRS. The pipeline is rejected with an error: add the `triangulate()` stage after the reprojection.
 
 # lasR 0.21.1
 
