@@ -161,3 +161,21 @@ test_that("LAS 1.4 return numbers above 7 are read and written as they are",
   expect_equal(d$ReturnNumber, points$ReturnNumber)
   expect_equal(d$NumberOfReturns, points$NumberOfReturns)
 })
+
+test_that("a class above 31 is written as 0 in point formats 0 to 5 and as it is in formats 6 to 10",
+{
+  n = 100L
+  i = seq_len(n) - 1L
+  cls = rep(c(2L, 40L, 5L, 200L), length.out = n)
+  points = data.frame(X = i %% 10, Y = i %/% 10, Z = 1, gpstime = as.numeric(i), Classification = cls)
+  legacy = tempfile(fileext = ".las")
+  extended = tempfile(fileext = ".las")
+  exec(write_las(legacy, version = 2, pdrf = 1), on = points)
+  exec(write_las(extended, version = 4, pdrf = 6), on = points)
+
+  read = function(f) { d = read_las(f); d[order(d$gpstime), ] }
+
+  # Not the class of the previous point
+  expect_equal(read(legacy)$Classification, ifelse(cls > 31L, 0L, cls))
+  expect_equal(read(extended)$Classification, cls)
+})

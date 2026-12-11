@@ -645,7 +645,11 @@ bool LASio::write_point(Point* p)
   point->set_number_of_returns(numberofreturns(p));
   point->set_user_data(userdata(p));
   point->set_point_source_ID(psid(p));
-  point->set_classification(classification(p));
+  // LASpoint::set_classification() ignores a class above 31 in the point formats 0 to 5, which cannot
+  // store it: the point would keep the class of the previous point. It is written as 0, as LASlib's
+  // former set_extended_classification() did.
+  int cls = (int)classification(p);
+  point->set_classification((cls > point->classification_max()) ? 0 : cls);
   point->set_scan_angle(scanangle(p));
   point->set_gps_time(gpstime(p));
   point->set_R(red(p));
