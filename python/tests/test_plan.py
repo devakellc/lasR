@@ -4,8 +4,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -433,6 +435,44 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertIn("filesystem alias", self.diagnostics(report, "output_collision")[0]["message"])
         self.assertEqual(first.read_bytes(), b"an existing raster")
         self.assertEqual(source.read_bytes(), self.fixture.read_bytes())
+
+    def test_planning_builds_no_transformation_that_could_download_grids(self):
+        # Two files in datums that PROJ relates with grids it does not ship (NAD27 and NAD83)
+        nad27 = self.root / "nad27.las"
+        (pylasr.set_crs(26717) + pylasr.write_las(str(nad27))).execute(self.input_file)
+        # PROJ reads PROJ_NETWORK when it starts, so the plans are made by another process. Its
+        # network endpoint is a local port nothing listens on, and its cache an empty directory:
+        # a plan that asked for a grid would create the cache there
+        cache = self.root / "proj"
+        cache.mkdir()
+        script = textwrap.dedent("""
+            import json, sys
+            sys.path.insert(0, sys.argv[1])
+            import pylasr
+            inputs = sys.argv[2:]
+            plans = {
+                "mixed": pylasr.summarise().plan(inputs),
+                "raster": pylasr.rasterize(5, 5, ["max"]).plan(inputs),
+                "reprojected": (pylasr.transform_crs(4326) + pylasr.summarise()).plan(inputs[0]),
+                "without_inputs": pylasr.transform_crs(4326).plan(),
+                "one_crs": pylasr.summarise().plan(inputs[0]),
+            }
+            print("PLANS " + json.dumps({name: [plan["status"]] + [item["code"] for item in plan["diagnostics"]]
+                                         for name, plan in plans.items()}))
+        """)
+        environment = dict(os.environ, PROJ_NETWORK="ON", PROJ_NETWORK_ENDPOINT="http://127.0.0.1:1",
+                           PROJ_USER_WRITABLE_DIRECTORY=str(cache))
+        result = subprocess.run([sys.executable, "-c", script, os.path.dirname(pylasr.__file__),
+                                 self.input_file, str(nad27)],
+                                env=environment, capture_output=True, text=True, timeout=300)
+        lines = [line for line in result.stdout.splitlines() if line.startswith("PLANS ")]
+        self.assertEqual(len(lines), 1, result.stdout + result.stderr)
+        deferred = ["incomplete", "proj_network"]
+        self.assertEqual(json.loads(lines[0][6:]),
+                         {"mixed": deferred, "raster": deferred, "reprojected": deferred,
+                          "without_inputs": ["incomplete", "missing_inputs", "proj_network"],
+                          "one_crs": ["valid"]})
+        self.assertEqual(list(cache.iterdir()), [])
 
     def test_write_las_is_planned_with_the_format_its_writer_accepts(self):
         output = str(self.root / "*.las")

@@ -46,6 +46,13 @@ bool reproject_bbox(OGRCoordinateTransformation* ct, double& xmin, double& ymin,
 // Also true when this cannot be told (GDAL < 3.4).
 bool proj_network_enabled();
 
+// A read-only inspection (the plan of a pipeline) downloads nothing. Wherever parsing a pipeline
+// builds a coordinate transformation, an inspection first asks proj_network_enabled() and fails
+// with this message instead: the extents of a collection in several CRS (FileCollection::read())
+// and the transformations of transform_crs. The plan reports it as deferred. Code that builds a
+// transformation while a pipeline is parsed must do the same.
+extern const char* const PROJ_NETWORK_REFUSAL;
+
 // Assemble a compound CRS. Returns an invalid CRS if an input is invalid or already compound.
 CRS make_compound(const CRS& horizontal, const CRS& vertical);
 

@@ -255,6 +255,8 @@ bool reproject_bbox(OGRCoordinateTransformation* ct, double& xmin, double& ymin,
 }
 
 
+const char* const PROJ_NETWORK_REFUSAL = "Inspection PROJ network: PROJ networking is enabled and a coordinate transformation that may download grids is not built";
+
 bool proj_network_enabled()
 {
 #if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3, 4, 0)

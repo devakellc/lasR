@@ -268,10 +268,13 @@ that do not share a vertical CRS, and a transformation PROJ cannot build (a
 missing geoid grid, for example) are errors. To find the last one the plan asks
 PROJ for the same transformations as execution, and reprojects extents with
 them. PROJ reads its own database and grids for this. When PROJ networking is
-enabled it could download the grids it misses, which a plan must not do: a
-pipeline with `transform_crs()` is then not inspected and the report carries a
-deferred `proj_network` diagnostic. Points that fall outside the domain of a
-transformation are dropped at execution and are not known to the plan.
+enabled it could download the grids it misses, which a plan must not do. No
+transformation is then built while planning: a pipeline with `transform_crs()`,
+and any pipeline whose input files are in several CRS, whose extents execution
+expresses in the CRS of the first file, is not inspected and the report
+carries a deferred `proj_network` diagnostic. Points that fall outside the
+domain of a transformation are dropped at execution and are not known to the
+plan.
 
 The planner describes stages from their declaration, so it only vouches for
 the stages and options it has a model for. Each entry of `stages` has `modeled`,

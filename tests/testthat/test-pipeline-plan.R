@@ -969,6 +969,60 @@ test_that("transform_crs is planned with the refusals of its stage",
   expect_setequal(list.files(directory), c("described.las", "dtm.tif", "written"))
 })
 
+test_that("planning builds no coordinate transformation that could download grids",
+{
+  skip_on_cran()
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+
+  # Two files in datums that PROJ relates with grids it does not ship (NAD27 and NAD83): told to
+  # use the network, it fetches them to express the extent of one file in the CRS of the other
+  nad27 <- file.path(directory, "nad27.las")
+  exec(set_crs(26717) + write_las(nad27), on = plan_fixture(), ncores = sequential())
+
+  # PROJ reads PROJ_NETWORK when it starts, so the plans are made by another R process. Its
+  # network endpoint is a port of this machine nothing listens on, and its cache an empty
+  # directory: a plan that asked for a grid would create the cache there
+  cache <- file.path(directory, "proj")
+  dir.create(cache)
+  script <- file.path(directory, "plans.R")
+  writeLines(c(
+    'library(lasR)',
+    'inputs <- commandArgs(TRUE)',
+    'plans <- list(',
+    '  mixed = pipeline_plan(summarise(), on = inputs),',
+    '  raster = pipeline_plan(rasterize(5, "max"), on = inputs),',
+    '  reprojected = pipeline_plan(transform_crs(4326) + summarise(), on = inputs[1]),',
+    '  without_inputs = pipeline_plan(transform_crs(4326)),',
+    '  one_crs = pipeline_plan(summarise(), on = inputs[1]))',
+    'for (name in names(plans))',
+    '  cat("PLAN", name, plans[[name]]$status,',
+    '      vapply(plans[[name]]$diagnostics, function(x) x$code, character(1)), "\n")'), script)
+  variables <- c(PROJ_NETWORK = "ON", PROJ_NETWORK_ENDPOINT = "http://127.0.0.1:1",
+                 PROJ_USER_WRITABLE_DIRECTORY = cache,
+                 R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
+  previous <- Sys.getenv(names(variables), unset = NA)
+  restore <- function()
+  {
+    set <- !is.na(previous)
+    if (any(set)) do.call(Sys.setenv, as.list(previous[set]))
+    Sys.unsetenv(names(previous)[!set])
+  }
+  on.exit(restore(), add = TRUE)
+  do.call(Sys.setenv, as.list(variables))
+  output <- suppressWarnings(system2(file.path(R.home("bin"), "Rscript"),
+                                     c("--vanilla", shQuote(script), shQuote(plan_fixture()), shQuote(nad27)),
+                                     stdout = TRUE, stderr = TRUE))
+  restore()
+
+  # Every plan that needs a transformation is deferred, and PROJ was never asked for a grid
+  plans <- trimws(sub("^PLAN ", "", grep("^PLAN ", output, value = TRUE)))
+  expect_setequal(plans, c("mixed incomplete proj_network", "raster incomplete proj_network",
+                           "reprojected incomplete proj_network",
+                           "without_inputs incomplete missing_inputs proj_network", "one_crs valid"))
+  expect_length(list.files(cache, all.files = TRUE, no.. = TRUE), 0L)
+})
+
 test_that("add_rgb on an input that already has colours is planned as the no-op it is",
 {
   directory <- plan_directory()

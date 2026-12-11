@@ -88,6 +88,14 @@ bool LASRtransformcrs::set_parameters(const nlohmann::json& stage)
     return false;
   }
 
+  // The transformations are built while the pipeline is parsed (set_crs(), get_extent()) and PROJ
+  // may fetch the grids it misses for them. An inspection must not download: it stops here
+  if (inspection && proj_network_enabled())
+  {
+    last_error = PROJ_NETWORK_REFUSAL;
+    return false;
+  }
+
   return true;
 }
 

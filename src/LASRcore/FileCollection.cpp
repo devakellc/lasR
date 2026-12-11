@@ -222,6 +222,14 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
   crs = referenceCRS;
   if (!allSameCRS)
   {
+    // The extents are reprojected with PROJ, which may fetch the grids it misses. An inspection
+    // must not download: it stops here
+    if (inspection && proj_network_enabled())
+    {
+      last_error = PROJ_NETWORK_REFUSAL;
+      return false;
+    }
+
     warning("mix CRS found. The extents are expressed in the CRS of the first file\n");
     if (!harmonize_extents()) return false;
   }

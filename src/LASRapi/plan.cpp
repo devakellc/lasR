@@ -928,22 +928,20 @@ json make_plan(const json& config, Report& report)
   const bool independent = run_options::resolve_independent_files(processing, parse_stages[0]);
   report.data["processing"]["requested"]["independent_files"] = independent;
 
-  // transform_crs asks PROJ for its transformations while the pipeline is parsed, as execution
-  // does. PROJ reads its own database and grids; told to fetch the grids it misses, it would
-  // download them, which a plan must not do: such a pipeline is left unparsed.
-  for (const auto& s : stages)
-    if (s.at("algoname") == "transform_crs" && proj_network_enabled())
-    {
-      report.add("deferred", "proj_network", "PROJ networking is enabled: planning does not build coordinate transformations that may download grids; the pipeline is not inspected");
-      return report.finish();
-    }
-
+  // The parser asks PROJ for coordinate transformations as execution does: for transform_crs, and
+  // to express the extents of a collection whose files are in several CRS. PROJ reads its own
+  // database and grids; told to fetch the grids it misses, it would download them, which a plan
+  // must not do. The code that builds a transformation refuses it to an inspection in that case
+  // (PROJ_NETWORK_REFUSAL), wherever it is, and the pipeline is left uninspected.
   Engine engine;
   if (!engine.parse(parse_stages, false, true))
   {
     const bool limited = last_error.find("Inspection chunk limit") != std::string::npos;
     const bool unknown = last_error.find("Inspection metadata unavailable") != std::string::npos;
-    report.add(limited || unknown ? "deferred" : "error", limited ? "plan_limit" : unknown ? "remote_metadata" : "invalid_configuration", last_error);
+    if (last_error.find(PROJ_NETWORK_REFUSAL) != std::string::npos)
+      report.add("deferred", "proj_network", "PROJ networking is enabled: planning does not build coordinate transformations that may download grids; the pipeline is not inspected");
+    else
+      report.add(limited || unknown ? "deferred" : "error", limited ? "plan_limit" : unknown ? "remote_metadata" : "invalid_configuration", last_error);
     return report.finish();
   }
   FileCollection* catalog = engine.get_catalog();
