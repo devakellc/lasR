@@ -11,7 +11,13 @@ summarise(zwbin = 2, iwbin = 50, metrics = NULL, filter = "")
 
 \item{metrics}{Character vector. "min", "max" and "count" are accepted as well
 as many others (see \link{metric_engine}). If \code{NULL} nothing is computed. If something is provided these
-metrics are computed for each chunk loaded. A chunk might be a file but may also be a plot (see examples).}
+metrics are computed for each chunk loaded. A chunk might be a file but may also be a plot (see examples).
+A loaded chunk with no points left retains a metric row: counts are zero and
+other metrics are \code{NA}. This also applies when the stage's filter selects no
+points, and when no point of the chunk lies inside the area of interest of the
+reader. Chunks skipped before loading, or by a stop condition before this
+stage, do not produce a row. A rectangle that is split in several chunks to
+fit in memory makes one row per chunk.}
 
 \item{filter}{the 'filter' argument allows filtering of the point-cloud to work with points of
 interest. For a given stage when a filter is applied, only the points that meet the criteria are processed.
@@ -32,6 +38,15 @@ sum of the processed bounding boxes, buffer excluded) together with \code{densit
 first returns / \code{area}). Following the convention used by \code{lidR}, the number
 of pulses is the number of first returns (\code{ReturnNumber == 1}); it is not
 derived from \code{gpstime}-based pulse identification.
+
+A chunk in which this stage has no point to count (a previous stage removed
+them all, none lies inside the area of interest, or the filter rejects them
+all) is still part of the coverage: its bounding box is added to \code{area} like
+the one of any other chunk, so \code{density} and \code{pulse_density} are computed over
+it too. It adds nothing to the counts and to the histograms, and it makes one
+row of the metrics, with zero counts and missing values (see the argument
+\code{metrics}). A chunk skipped before loading, or stopped by a stop condition
+before this stage, adds neither area nor row.
 }
 \examples{
 f <- system.file("extdata", "Topography.las", package="lasR")
