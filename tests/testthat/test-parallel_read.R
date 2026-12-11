@@ -232,6 +232,23 @@ test_that("a LAZ file whose embedded index cannot be read is read without it",
   if (has_proc_fd) expect_equal(descriptors_on(d), 0)
 })
 
+test_that("a LASlib error raised once the file is open does not leave it open",
+{
+  d = new_dir("depth")
+  on.exit(unlink(d, recursive = TRUE))
+  f = file.path(d, "a.las")
+  file.copy(system.file("extdata", "Example.las", package = "lasR"), f)
+  z = file.path(d, "c.laz")
+  file.copy(system.file("extdata", "Example.laz", package = "lasR"), z)
+
+  # A depth query on a file that is not COPC, LASlib's '-pipe_on' (not supported)
+  expect_error(suppressWarnings(exec(reader(depth = 1) + summarise(), on = f)), "COPC")
+  expect_error(suppressWarnings(exec(reader(depth = 1) + summarise(), on = z)), "COPC")
+  expect_error(suppressWarnings(exec(reader(filter = "-max_depth 1") + summarise(), on = f)), "COPC")
+  expect_error(suppressWarnings(exec(reader(filter = "-pipe_on") + summarise(), on = f)), "stdout")
+  if (has_proc_fd) expect_equal(descriptors_on(d), 0)
+})
+
 test_that("the reader uses threads with concurrent-points only",
 {
   pipe = reader() + nothing(read = TRUE)

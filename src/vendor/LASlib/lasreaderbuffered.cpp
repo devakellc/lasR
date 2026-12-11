@@ -223,6 +223,10 @@ BOOL LASreaderBuffered::open()
       point_size_change = TRUE;
     }
 
+    // lasR: laserror() throws (see byebye()) where LAStools exits, from read_point() (a neighbor that
+    // cannot be decoded) or copy_point_to_buffer(): the neighbors are deleted, and their files closed,
+    // on that path too. The body of the try is not re-indented.
+    try {
     while (lasreader_neighbor->read_point())
     {
       // copy
@@ -263,6 +267,10 @@ BOOL LASreaderBuffered::open()
       xyz = point.get_z();
       if (header.min_z > xyz) header.min_z = xyz;
       else if (header.max_z < xyz) header.max_z = xyz;
+    }
+    } catch (...) { // lasR
+      delete lasreader_neighbor;
+      throw;
     }
     lasreader_neighbor->close();
     delete lasreader_neighbor;

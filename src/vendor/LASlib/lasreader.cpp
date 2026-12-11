@@ -624,6 +624,11 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
         for (file_name_current = 0; file_name_current < file_name_number; file_name_current++)
           lasreadermerged->add_file_name(file_names[file_name_current]);
       }
+      // lasR: laserror() throws (see byebye()) where LAStools exits. Whatever LASlib raises from here
+      // until the reader is returned deletes the reader, or the wrapper that took it over (and deletes
+      // it in turn), so that no file stays open. The body of the try is not re-indented.
+      LASreader* owner = lasreadermerged;
+      try {
       if (!lasreadermerged->open()) {
         laserror("cannot open lasreadermerged with %d file names", file_name_number);
         delete lasreadermerged;
@@ -644,6 +649,7 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
       LASreader* lasreader = 0;
       if (stored) {
         LASreaderStored* lasreaderstored = new LASreaderStored(this);
+        owner = lasreaderstored; // lasR: open() takes the reader over
         if (!lasreaderstored->open(lasreadermerged)) {
           laserror("could not open lasreaderstored with lasreadermerged");
           delete lasreaderstored;
@@ -655,6 +661,7 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
       }
       if (pipe_on) {
         LASreaderPipeOn* lasreaderpipeon = new LASreaderPipeOn(this);
+        owner = lasreaderpipeon; // lasR: open() takes the reader over
         if (!lasreaderpipeon->open(lasreader)) {
           laserror("cannot open lasreaderpipeon with lasreadermerged");
           delete lasreaderpipeon;
@@ -667,6 +674,10 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
         // check formula and file formula
         file_formula(lasreader);
         return lasreader;
+      }
+      } catch (...) { // lasR
+        delete owner;
+        throw;
       }
     } else if ((buffer_size > 0) && ((file_name_number > 1) || (neighbor_file_name_number > 0))) {
       U32 i;
@@ -755,6 +766,11 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
       if (filter) lasreaderbuffered->set_filter(filter);
       if (transform) lasreaderbuffered->set_transform(transform);
       if (ignore) lasreaderbuffered->set_ignore(ignore);
+      // lasR: as for the merged reader above, whatever LASlib raises from here until the reader is
+      // returned deletes the reader or the wrapper that took it over. The body of the try is not
+      // re-indented.
+      LASreader* owner = lasreaderbuffered;
+      try {
       if (!lasreaderbuffered->open()) {
         laserror("cannot open lasreaderbuffered with %d file names", file_name_number + neighbor_file_name_number);
         delete lasreaderbuffered;
@@ -769,6 +785,7 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
       LASreader* lasreader = 0;
       if (stored) {
         LASreaderStored* lasreaderstored = new LASreaderStored(this);
+        owner = lasreaderstored; // lasR: open() takes the reader over
         if (!lasreaderstored->open(lasreaderbuffered)) {
           laserror("could not open lasreaderstored with lasreaderbuffered");
           delete lasreaderstored;
@@ -780,6 +797,7 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
       }
       if (pipe_on) {
         LASreaderPipeOn* lasreaderpipeon = new LASreaderPipeOn(this);
+        owner = lasreaderpipeon; // lasR: open() takes the reader over
         if (!lasreaderpipeon->open(lasreader)) {
           laserror("cannot open lasreaderpipeon with lasreaderbuffered");
           delete lasreaderpipeon;
@@ -792,6 +810,10 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
         // check formula and file formula
         file_formula(lasreader);
         return lasreader;
+      }
+      } catch (...) { // lasR
+        delete owner;
+        throw;
       }
     } else {
       if (other_file_name) {
@@ -842,6 +864,12 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
           laserror("cannot open lasreaderlas with file name '%s'", file_name);
           return 0;
         }
+        // lasR: the file is open. Whatever LASlib raises from here until the reader is returned (a
+        // depth query on a file without a COPC index, '-pipe_on', a filter or a transform...) deletes
+        // the reader, or the wrapper that took it over (and deletes it in turn), so that the file is
+        // closed. The body of the try is not re-indented.
+        LASreader* owner = lasreaderlas;
+        try {
         LASindex* index = new LASindex();
         if (index->read(file_name))
           lasreaderlas->set_index(index);
@@ -901,6 +929,7 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
         LASreader* lasreader = 0;
         if (stored) {
           LASreaderStored* lasreaderstored = new LASreaderStored(this);
+          owner = lasreaderstored; // lasR: open() takes the reader over
           if (!lasreaderstored->open(lasreaderlas)) {
             laserror("could not open lasreaderstored with lasreaderlas");
             delete lasreaderstored;
@@ -912,6 +941,7 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
         }
         if (pipe_on) {
           LASreaderPipeOn* lasreaderpipeon = new LASreaderPipeOn(this);
+          owner = lasreaderpipeon; // lasR: open() takes the reader over
           if (!lasreaderpipeon->open(lasreader)) {
             laserror("cannot open lasreaderpipeon with lasreaderlas");
             delete lasreaderpipeon;
@@ -924,6 +954,10 @@ LASreader* LASreadOpener::open(const CHAR* other_file_name, BOOL reset_after_oth
           // check formula and file formula
           file_formula(lasreader);
           return lasreader;
+        }
+        } catch (...) { // lasR
+          delete owner;
+          throw;
         }
       } else if (HasFileExt(std::string(file_name), ".bin")) {
         LASreaderBIN* lasreaderbin;
