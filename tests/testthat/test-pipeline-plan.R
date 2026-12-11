@@ -376,6 +376,37 @@ test_that("an in-memory cloud ignores a chunk size and is left unchanged",
   expect_equal(exec(pipeline, on = cloud, ncores = sequential()), before)
 })
 
+test_that("an in-memory point cloud read by several queries plans as it runs",
+{
+  # read_cloud() serves every query of a reader, like a file: the plan is valid with one chunk per query.
+  # A data.frame or a lidR LAS is read as a single chunk (execution returns the first query only), so
+  # several queries stay an error for them
+  f <- system.file("extdata", "Topography.las", package = "lasR")
+  cloud <- read_cloud(f, progress = FALSE)
+  pipeline <- reader_circles(c(273400, 273500), c(5274400, 5274500), 20) + summarise()
+  on_file <- exec(pipeline, on = f, ncores = sequential())
+  on_cloud <- exec(pipeline, on = cloud, ncores = sequential())
+  expect_equal(on_cloud$npoints, on_file$npoints)
+  expect_equal(on_file$npoints, 2042)
+
+  report <- pipeline_plan(pipeline, on = cloud)
+  expect_identical(report$status, "valid")
+  expect_length(report$chunks, 2L)
+  expect_length(plan_diagnostics(report, "unsupported_chunking"), 0L)
+  expect_identical(pipeline_plan(pipeline, on = f)$status, "valid")
+
+  if (requireNamespace("lidR", quietly = TRUE))
+  {
+    las <- eval(parse(text = "lidR::readLAS(f)")) # lidR is not a dependency
+    for (input in list(las, las@data))
+    {
+      report <- pipeline_plan(pipeline, on = input)
+      expect_identical(report$status, "invalid")
+      expect_length(plan_diagnostics(report, "unsupported_chunking", "error"), 1L)
+    }
+  }
+})
+
 test_that("a chunk size, given to exec() or set globally, leaves the run of an in-memory input as it is",
 {
   # A chunk size set for collections of files with set_exec_options() applies to every run of the

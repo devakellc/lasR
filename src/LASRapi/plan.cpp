@@ -980,7 +980,13 @@ json make_plan(const json& config, Report& report)
     if (!possible.empty())
       report.add("deferred", "independent_output_names", "Execution refuses the run if it reads both files; planning does not open a local file given with remote inputs or EPT endpoints: " + possible);
   }
-  if (catalog && (catalog->get_format() == DATAFRAME || catalog->get_format() == XPTR) && catalog->get_number_chunks() > 1)
+  // A data.frame (or a lidR LAS) is read as one chunk: with a reader of several queries execution returns the
+  // first query only, so several chunks are an error for it. An in-memory point cloud (lasrcloud) serves every
+  // query of a reader, like a file; only a catalog that itself carries a chunk size, which the API never writes
+  // for an in-memory input, is not supported: execution does not clip the cloud to such tiles
+  if (catalog && catalog->get_number_chunks() > 1 &&
+      (catalog->get_format() == DATAFRAME ||
+       (catalog->get_format() == XPTR && run_options::catalog<double>(parse_stages[0], "chunk") > 0)))
     report.add("error", "unsupported_chunking", "Multiple processing chunks for an in-memory input are not supported");
   // The API gives the catalog of an in-memory input no chunk size, whatever was asked for
   const bool chunk_ignored = requested_chunk > 0 && run_options::ignores_chunk(run_options::catalog<std::string>(parse_stages[0], "type"));
