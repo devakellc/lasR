@@ -15,19 +15,23 @@
 #include "info.h"
 #include "ipf.h"
 #include "ivf.h"
+#include "keeplatest.h"
 #include "loadmatrix.h"
 #include "loadraster.h"
 #include "localmaximum.h"
+#include "multichm.h"
 #include "nnmetrics.h"
 #include "nothing.h"
 #include "ptd.h"
 #include "pitfill.h"
+#include "randomwalker.h"
 #include "rasterize.h"
 #include "sampling.h"
 #include "spikefree.h"
 #include "readlas.h"
 #include "readpcd.h"
 #include "readept.h"
+#include "readmixed.h"
 #include "regiongrowing.h"
 #include "setcrs.h"
 #include "sor.h"
@@ -36,6 +40,7 @@
 #include "svd.h"
 #include "triangulate.h"
 #include "transformwith.h"
+#include "transformcrs.h"
 #include "writelas.h"
 #include "writelax.h"
 #include "writevpc.h"
@@ -86,6 +91,11 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
   bool indexer = false;
   bool independent_files = false;
 
+  // Tracks the CRS as it flows through the stages while parsing. It is needed so that
+  // stages whose get_extent() depends on the CRS (e.g. transform_crs, which reprojects
+  // the coverage extent) can be resolved before the extent is propagated downstream.
+  CRS parse_crs;
+
   parsed = false;
   pipeline.clear();
 
@@ -106,9 +116,11 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
     {"hulls",                create_instance<LASRboundaries>},
     {"info",                 create_instance<LASRinfo>},
     {"keep_attributes",      create_instance<LASRremoveattributes>},
+    {"keep_latest",          create_instance<LASRkeeplatest>},
     {"load_matrix",          create_instance<LASRloadmatrix>},
     {"load_raster",          create_instance<LASRloadraster>},
     {"local_maximum",        create_instance<LASRlocalmaximum>},
+    {"multichm",             create_instance<LASRmultichm>},
     {"neighborhood_metrics", create_instance<LASRnnmetrics>},
     {"nothing",              create_instance<LASRnothing>},
     {"pit_fill",             create_instance<LASRpitfill>},
@@ -125,6 +137,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
     {"summarise",            create_instance<LASRsummary>},
     {"svd",                  create_instance<LASRsvd>},
     {"transform_with",       create_instance<LASRtransformwith>},
+    {"transform_crs",        create_instance<LASRtransformcrs>},
     {"triangulate",          create_instance<LASRtriangulate>},
     {"write_las",            create_instance<LASRlaswriter>},
     {"write_vpc",            create_instance<LASRvpcwriter>},
@@ -263,6 +276,9 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
           last_error = "Internal error: bad build_catalog stage";
           return false;
         }
+
+        // The catalog now carries the source CRS of the whole pipeline.
+        if (catalog != nullptr) parse_crs = catalog->get_crs();
       }
       else if (name == "reader")
       {
@@ -301,6 +317,12 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
               pipeline.push_back(std::move(v));
               break;
             }
+            case MIXEDFILE:
+            {
+              auto v = std::make_unique<LASRmixedreader>();
+              pipeline.push_back(std::move(v));
+              break;
+            }
             #ifdef USING_R
             case DATAFRAME:
             {
@@ -328,6 +350,27 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
             {
               last_error = "Invalid catalog";
               return false;
+            }
+          }
+
+          // The area of interest does not chunk the collection, it clips every chunk. Narrowing the
+          // extent to it sizes the outputs on the region that is actually processed
+          if (stage.contains("aoi"))
+          {
+            std::string wkt = stage.at("aoi");
+
+            if (!wkt.empty())
+            {
+              if (!catalog->set_aoi(wkt)) return false;
+
+              const PolygonShape* shape = catalog->get_aoi();
+              if (shape->intersects(xmin, ymin, xmax, ymax))
+              {
+                xmin = MAX(xmin, shape->xmin());
+                ymin = MAX(ymin, shape->ymin());
+                xmax = MIN(xmax, shape->xmax());
+                ymax = MIN(ymax, shape->ymax());
+              }
             }
           }
 
@@ -412,6 +455,16 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
           }
         }
       }
+      else if (name  == "random_walker")
+      {
+        std::string uid1 = stage.at("connect1");
+        std::string uid2 = stage.at("connect2");
+        auto v = std::make_unique<LASRrandomwalker>();
+        bool b1 = v->connect(pipeline, uid1);
+        bool b2 = v->connect(pipeline, uid2);
+        if (!b1 || !b2) return false;
+        pipeline.push_back(std::move(v));
+      }
       else if (name  == "region_growing")
       {
         std::string uid1 = stage.at("connect1");
@@ -475,6 +528,13 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
           last_error = "Invalid parameters in stage " + it->get_name() + ": " + last_error;
           return false;
         }
+
+        // Propagate the CRS so stages that reproject (transform_crs) know their source
+        // CRS before their extent is computed and pushed to the next stages. The final
+        // CRS assignment (used for outputs) is redone in the second pass below.
+        it->set_file_collection(catalog.get());
+        it->set_crs(parse_crs);
+        parse_crs = it->get_crs();
 
         it->get_extent(xmin, ymin, xmax, ymax);
 
@@ -569,7 +629,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
 
       // Write lax is the very first stage. Even before read_las. It is called
       // only if needed.
-      if (!catalog->check_spatial_index() && !indexer && catalog->get_format() == LASFILE)
+      if (!catalog->check_spatial_index() && !indexer && (catalog->get_format() == LASFILE || catalog->get_format() == MIXEDFILE))
       {
         bool onthefly = catalog->get_number_files() > 1;
         auto v = std::make_unique<LASRlaxwriter>(false, false, onthefly);
