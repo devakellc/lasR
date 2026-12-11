@@ -23,6 +23,13 @@
   when the options of its descriptor declare them. An undeclared scale of 0,
   as several writers leave it, made the attribute read as 0 and written back
   as NaN.
+- New: `independent_files` processing option isolates overlapping acquisitions
+  while retaining parallel file processing. Available through R execution
+  options, the C++/Python pipeline setter, and JSON processing options (#234).
+  Query readers, `reader_polygons()` and `keep_latest()` are refused in this
+  mode, and so are inputs that would write the same `*` output.
+- Fix: `edit_attribute()` consistently reports missing edit targets in loaded
+  pipelines and rechecks the target for each input chunk (#243).
 - New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection, rebuilt on a larger box if a stage moved the points out of it. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`. The memory budgets bound the points, not the bookkeeping of the octree, which takes roughly 0.1 to 0.5 byte per point: above half a billion points raise `LASR_COPC_RESIDENT_BUDGET` as `?write_copc` explains
 - New: `write_vpc()` writes a 3D `proj:bbox` and reads `pc:count` as a 64-bit integer
 

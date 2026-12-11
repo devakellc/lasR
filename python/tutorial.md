@@ -774,7 +774,7 @@ The modular design allows users to build custom workflows ranging from simple da
 Example of modifying and removing attributes:
 ```python
 # Edit values of an existing attribute: set classification to 18 where Z > 10
-edit = pylasr.edit_attribute("Z > 10", "classification", 18)
+edit = pylasr.edit_attribute("Z > 10", "Classification", 18)
 # Remove unwanted attributes (chain multiple stages for multiple attributes)
 remove1 = pylasr.remove_attribute("attribute_name_1")
 remove2 = pylasr.remove_attribute("attribute_name_2")

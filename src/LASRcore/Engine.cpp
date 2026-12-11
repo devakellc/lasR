@@ -465,6 +465,8 @@ bool Engine::need_points() const
 
 double Engine::need_buffer()
 {
+  if (catalog && catalog->get_independent_files()) return 0;
+
   double required = 0;
 
   for (auto it = pipeline.rbegin(); it != pipeline.rend(); ++it)
