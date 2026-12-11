@@ -59,6 +59,7 @@ def run_all_tests():
         'test_pipeline', 
         'test_functions',
         'test_integration',
+        'test_aoi_chunks',
         'test_checkpoint'
     ]
     
