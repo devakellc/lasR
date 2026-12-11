@@ -32,6 +32,12 @@
   pipelines and rechecks the target for each input chunk (#243).
 - Fix: summaries retain rows for loaded chunks emptied by preceding stages.
   Empty metrics are missing values, with zero counts, instead of raster nodata.
+- New: opt-in checkpoint and resume for supported local pipelines with separate
+  chunk outputs. R accepts `checkpoint` and `resume` execution options; Python
+  and C++ expose `Pipeline.set_checkpoint()`. Resume verifies inputs, settings,
+  the engine build, and completed outputs before reusing work.
+- Fix: detect point-cloud write and finalization failures before marking a chunk
+  complete, including delayed LAS/LAZ/COPC and PCD flush errors.
 
 # lasR 0.21.1
 
