@@ -51,6 +51,7 @@ private:
   double copc_bbox_xmax, copc_bbox_ymax, copc_bbox_zmax;
   unsigned char version_minor;
   unsigned char point_format;
+  bool keep_all; // current chunk: write every point, see set_chunk()
   std::vector<AttributeAccessor> core_accessors;
 
   // Union bbox + total point count over the input FileCollection, captured

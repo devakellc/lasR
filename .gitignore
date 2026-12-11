@@ -25,3 +25,4 @@ build
 CLAUDE.md
 *settings.json
 *DS_Store*
+.Rlib
