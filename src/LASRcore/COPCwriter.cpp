@@ -156,7 +156,14 @@ namespace
     bool operator()(const U8* a, const U8* b) const
     {
       F64 ta = point_gps_time(a), tb = point_gps_time(b);
-      if (ta != tb) return ta < tb;
+      // A NaN compares false with everything, itself included: left to
+      // `ta < tb`, a point without a GPS time would be equivalent to every
+      // other point, and the points it is equivalent to would not be
+      // equivalent to each other. std::stable_sort requires a strict weak
+      // ordering. The points without a GPS time go last.
+      const bool na = std::isnan(ta), nb = std::isnan(tb);
+      if (na != nb) return nb;
+      if (!na && ta != tb) return ta < tb;
       U8 ca = point_scanner_channel(a), cb = point_scanner_channel(b);
       if (ca != cb) return ca < cb;
       return point_return_number(a) < point_return_number(b);
