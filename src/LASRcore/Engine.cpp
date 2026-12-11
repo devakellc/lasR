@@ -7,6 +7,7 @@
 #include "openmp.h"
 
 #include <algorithm>
+#include <map>
 #include <unordered_map>
 #include <stdexcept>
 
@@ -494,6 +495,70 @@ bool Engine::use_rcapi() const
   }
 
   return b;
+}
+
+bool Engine::is_chunk_agnostic()
+{
+  for (auto&& stage : pipeline)
+  {
+    if (!stage->is_chunk_agnostic())
+      return false;
+  }
+
+  // Each stage is agnostic with an exact input and the buffer it asks for. The run must have the
+  // buffer the stages need together. need_buffer() is less than that: it takes the largest buffer
+  // where the chain adds them up, and it does not count the streamable stages, whose chunks are
+  // the files or the queries of the user, which have no neighbour to complete. A chunk cut in two
+  // has one. A pipeline that falls short keeps its chunks, unless the user gives that buffer.
+  return chained_buffer() <= need_buffer();
+}
+
+// The buffer a chunk must be read with for every stage to return, on a chunk cut in several, what
+// it returns on the whole: how far from the chunk the points read must be the ones of the whole.
+//
+// A stage is exact at a place when its input is exact within its own buffer of that place. Past
+// that, near the outer edge of what the chunk read, it works on a truncated neighbourhood: a noise
+// filter counts fewer neighbours than a point has and flags it. What the stage leaves there is
+// wrong, and the stages that read it must not reach that far. So the buffer of a stage adds to
+// what the readers of its output need:
+// - a stage that changes the points is read by every stage after it;
+// - a stage that leaves them unchanged (a raster) is read only by the stages connected to it, and
+//   otherwise its buffer serves its own output, where the largest one is enough.
+// With a noise filter of 1 m before a raster of 1 m, a chunk writes the pixels up to 1 m beyond its
+// edge, from points that need their neighbours 1 m further: 2 m, where the largest buffer is 1 m.
+// Two chunks then write different values in the pixels along their common edge and the one written
+// last stays, which also makes the result change from one run to the next.
+double Engine::chained_buffer() const
+{
+  double points = 0;                      // how far the stages already seen need the points exact
+  std::map<const Stage*, double> asked;   // how far they need the output of a stage connected to them
+
+  for (auto it = pipeline.rbegin(); it != pipeline.rend(); ++it)
+  {
+    Stage* stage = it->get();
+
+    // How far the output of this stage must be exact, then its input
+    double output = 0;
+    auto found = asked.find(stage);
+    if (found != asked.end()) output = found->second;
+    if (!stage->leaves_points_unchanged()) output = MAX(output, points);
+
+    double input = output + stage->need_buffer();
+
+    // Its input is the points, and the output of the stages it is connected to
+    for (const auto& connection : stage->get_connection())
+    {
+      double& a = asked[connection.second];
+      a = MAX(a, input);
+    }
+    points = MAX(points, input);
+
+    // In the units of the points as the stages before this one see them
+    points = stage->translate_buffer_to_input(points);
+    for (auto& a : asked) a.second = stage->translate_buffer_to_input(a.second);
+  }
+
+  return points;
 }
 
 bool Engine::need_points() const
