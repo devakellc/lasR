@@ -587,6 +587,21 @@ class TestChunkCrsPropagation(unittest.TestCase):
         after = self._npoints_near_native_extent(out)
         self.assertEqual(after, baseline)
 
+    def test_triangulation_built_before_transform_crs_is_refused(self):
+        # The mesh keeps the coordinates of the source CRS, where the reprojected points no longer are
+        mesh = pylasr.triangulate(filter=["Classification == 2"])
+        dtm = os.path.join(self.temp_dir, "dtm.tif")
+        pipeline = mesh + pylasr.transform_crs(32619) + pylasr.rasterize_triangulation(mesh, 10.0, dtm)
+        with self.assertRaisesRegex(Exception, "built before transform_crs"):
+            pylasr.execute(pipeline, TOPOGRAPHY)
+
+        # Triangulating after the reprojection gives a surface in the target CRS
+        pipeline = pylasr.transform_crs(32619) + mesh + pylasr.rasterize_triangulation(mesh, 10.0, dtm)
+        pylasr.execute(pipeline, TOPOGRAPHY)
+        cells = read_raster_cells(dtm)
+        self.assertGreater(len(cells), 0)
+        self.assertGreater(min(x for x, _, _ in cells), 355000)
+
 
 class TestQueryAcrossCollectionCrs(unittest.TestCase):
     def setUp(self):

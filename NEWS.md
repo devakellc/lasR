@@ -10,6 +10,8 @@
 - Fix: VPC output declares the point cloud extension version 2, which supports
   its point count and type without requiring encoding or per-dimension schemas.
 - Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
+- Fix: #270 reusing a triangulation after modifying or deleting points no longer crashes or changes the original surface.
+- Change: a triangulation can no longer be used by a stage placed after `transform_crs()`, where its surface would stay in the source CRS. The pipeline is rejected with an error: add the `triangulate()` stage after the reprojection.
 - New: `independent_files` processing option isolates overlapping acquisitions
   while retaining parallel file processing. Available through R execution
   options, the C++/Python pipeline setter, and JSON processing options (#234).
