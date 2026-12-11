@@ -260,3 +260,85 @@ test_that("callback writes its edits back to the points it exposed",
   expect_equal(exec(read + flag + summarise(), on = f, buffer = 10)$npoints, 0)
   expect_equal(exec(read + transform_with(shift) + flag + summarise(), on = f, buffer = 10)$summary$npoints, 0)
 })
+
+test_that("callback keeps its results when R collects garbage during the run",
+{
+  # exec() processes the files with a copy of the pipeline, then appends the results of the copy to
+  # the list of the stage it was copied from. The copy used to release that list: a collection
+  # during the run freed it, R gave its memory to another object, and the run failed or returned
+  # wrong values. The error was raised inside a critical section of exec() and its lock stayed held:
+  # the next exec() of the session hung. A child R process runs the pipelines, so that a hang fails
+  # this test after a minute instead of stalling the suite.
+  skip_on_cran()
+
+  lib <- dirname(find.package("lasR"))
+  skip_if_not(file.exists(file.path(lib, "lasR", "Meta", "package.rds")), "lasR is not installed")
+
+  f <- list.files(system.file("extdata", "bcts", package = "lasR"), pattern = "(?i)\\.la(s|z)$", full.names = TRUE)[1:2]
+  script <- tempfile(fileext = ".R")
+  out <- tempfile(fileext = ".rds")
+  on.exit(unlink(c(script, out)), add = TRUE)
+
+  writeLines(c(
+    sprintf(".libPaths(c(%s, .libPaths()))", deparse(lib)),
+    "suppressMessages(library(lasR))",
+    sprintf("f <- %s", paste(deparse(f), collapse = "")),
+    "# A collection, then enough allocations to give the memory it freed to other objects",
+    "collect <- function(data) { gc(); invisible(lapply(1:3e5, function(i) i)); mean(data$Z) }",
+    "run <- function(fun) tryCatch(exec(reader_las() + callback(fun, expose = 'xyz'), on = f, progress = FALSE), error = conditionMessage)",
+    "ans <- list(run(collect), run(collect), run(function(data) mean(data$Z)))",
+    sprintf("saveRDS(ans, %s)", deparse(out))), script)
+
+  rscript <- file.path(R.home("bin"), "Rscript")
+  status <- suppressWarnings(system2(rscript, c("--vanilla", shQuote(script)), stdout = FALSE, stderr = FALSE, timeout = 60))
+
+  expect_equal(status, 0L) # 124: the child hung and was killed
+  expect_true(file.exists(out))
+  skip_if_not(file.exists(out))
+  for (ans in readRDS(out))
+    expect_equal(ans, list(332.58, 335.15), tolerance = 0.01)
+})
+
+test_that("callback lets R free its results once they are no longer used",
+{
+  # The copy of the pipeline that processed the file kept its list of results preserved forever,
+  # with every object the function returned
+  f <- system.file("extdata", "Example.las", package = "lasR")
+
+  freed <- FALSE
+  fun <- function(data)
+  {
+    result <- new.env()
+    reg.finalizer(result, function(e) freed <<- TRUE)
+    result
+  }
+
+  ans <- exec(reader_las() + callback(fun, expose = "xyz"), on = f)
+  expect_true(is.environment(ans))
+
+  rm(ans)
+  gc()
+  expect_true(freed)
+})
+
+test_that("callback gives the function the names of the columns when R collects at every allocation",
+{
+  # The names were set on the data.frame after allocations that could collect them: the function got
+  # another object as names (the bbox) or the run failed ("'names' attribute [4] must be the same
+  # length as the vector [3]"). gctorture() makes R collect at every allocation: tiny input only
+  skip_on_cran()
+
+  f <- system.file("extdata", "Example.las", package = "lasR")
+  p <- reader_las() + callback(function(d) names(d), expose = "xyz")
+
+  # A first run without gctorture(): the first exec() of a session loads packages, which takes
+  # minutes when R collects at every allocation
+  expect_equal(exec(p, on = f, progress = FALSE), c("X", "Y", "Z"))
+
+  on.exit(gctorture(FALSE), add = TRUE)
+  gctorture(TRUE)
+  ans <- tryCatch(exec(p, on = f, progress = FALSE), error = conditionMessage)
+  gctorture(FALSE)
+
+  expect_equal(ans, c("X", "Y", "Z"))
+})
