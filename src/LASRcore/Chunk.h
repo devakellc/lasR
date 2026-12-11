@@ -82,11 +82,19 @@ struct Chunk
     if (!move(cx, cy) || !move(ux, uy) || !move(vx, vy)) return;
 
     // A linear map turns the circle into an ellipse, and what the stages rebuild from the region is
-    // a circle: centred on the box, of radius half its width. That circle has to cover the ellipse,
-    // so the region is the box of the ellipse, widened when the ellipse is taller than wide
-    double hwidth = radius * std::hypot(ux - cx, vx - cx) / step;
-    double hheight = radius * std::hypot(uy - cy, vy - cy) / step;
-    if (hwidth < hheight) hwidth = hheight;
+    // a circle: centred on the box, of radius half its width, cut to the height of the box. That
+    // circle has to cover the ellipse, so its radius is the semi-major axis of the ellipse and not
+    // half the width of its box: a tilted ellipse reaches further along its own axis than along x
+    // or y. The semi-major axis is the radius times the largest singular value of the map
+    // [a b; c d]. That map is the sum of a scaled rotation and of a scaled reflection, and its
+    // largest singular value is the sum of their two scales, whether it flips the orientation or
+    // not. The height of the box is the height of the ellipse itself
+    double a = (ux - cx) / step;
+    double b = (vx - cx) / step;
+    double c = (uy - cy) / step;
+    double d = (vy - cy) / step;
+    double hwidth = radius * (std::hypot((a + d) / 2, (c - b) / 2) + std::hypot((a - d) / 2, (c + b) / 2));
+    double hheight = radius * std::hypot(c, d);
     if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(hwidth) || !std::isfinite(hheight)) return;
 
     qxmin = cx - hwidth;
