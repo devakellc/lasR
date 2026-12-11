@@ -30,6 +30,8 @@
   mode, and so are inputs that would write the same `*` output.
 - Fix: `edit_attribute()` consistently reports missing edit targets in loaded
   pipelines and rechecks the target for each input chunk (#243).
+- Fix: summaries retain rows for loaded chunks emptied by preceding stages.
+  Empty metrics are missing values, with zero counts, instead of raster nodata.
 - New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection, rebuilt on a larger box if a stage moved the points out of it. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`. The memory budgets bound the points, not the bookkeeping of the octree, which takes roughly 0.1 to 0.5 byte per point: above half a billion points raise `LASR_COPC_RESIDENT_BUDGET` as `?write_copc` explains
 - New: `write_vpc()` writes a 3D `proj:bbox` and reads `pc:count` as a 64-bit integer
 
