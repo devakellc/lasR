@@ -10,6 +10,9 @@ class LASRcallback : public Stage
 {
 public:
   LASRcallback();
+  LASRcallback(const LASRcallback& other);
+  LASRcallback& operator=(const LASRcallback&) = delete;
+  ~LASRcallback() override;
   bool process(PointCloud*& las) override;
   SEXP to_R() override;
   bool set_parameters(const nlohmann::json&) override;
@@ -22,12 +25,17 @@ public:
   void sort(const std::vector<int>& order) override;
 
 private:
+  void set_ans(SEXP list);
+
   bool modify;
   bool drop_buffer;
   std::string select;
   std::vector<std::string> filenames;
   SEXP fun;
   SEXP args;
+
+  // The results of the chunks this stage processed: a list of its own, never shared with a copy,
+  // preserved from the garbage collector of R until the stage is destroyed. Replaced by set_ans() only
   SEXP ans;
 
   enum attributes{X, Y, Z, I, T, RN, NOR, SDF, EoF, CLASS, SYNT, KEYP, WITH, OVER, UD, SA, PSID, R, G, B, NIR, CHAN, BUFF};

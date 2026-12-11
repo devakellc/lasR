@@ -935,6 +935,17 @@ Rcpp::CharacterVector cpp_ept_staged_tiles()
   return out;
 }
 
+// Removes the directory the EPT readers stage their tiles in, as it is before the first read of a
+// process. Call it when no reader is open. FALSE when there was none to remove.
+bool cpp_ept_remove_staging_dir()
+{
+#ifdef USING_GDAL
+  return VSIRmdir("/vsimem/lasR_ept") == 0;
+#else
+  return false;
+#endif
+}
+
 // Reads `endpoint` with a reader of its own, up to `max_points` points (all of them when
 // negative), and closes it with whatever it was still fetching. Returns the number of points read
 // and the number of threads the reader started to fetch its tiles.
@@ -1117,6 +1128,7 @@ RCPP_MODULE(tests)
            "Run a pipeline on a partitioned EPT endpoint");
   function("cpp_pipeline_chunk_agnostic", &cpp_pipeline_chunk_agnostic, "The engine may cut the chunks of a pipeline");
   function("cpp_ept_staged_tiles", &cpp_ept_staged_tiles, "EPT tiles staged in /vsimem/");
+  function("cpp_ept_remove_staging_dir", &cpp_ept_remove_staging_dir, "Remove the directory EPT tiles are staged in");
   function("cpp_ept_read", &cpp_ept_read, "Read an EPT endpoint with a reader of its own");
   function("cpp_ept_failed_fetch", &cpp_ept_failed_fetch, "Outcome of an EPT tile fetch that threw");
   function("cpp_test_checkpoint_memory", &cpp_test_checkpoint_memory, "Checkpointed run sized on a given amount of memory");

@@ -466,6 +466,12 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
 
           catalog = std::make_shared<FileCollection>();
           catalog->add_xptr(*las->header);
+          // The header of the cloud carries the CRS of its points, the one an earlier run set with set_crs()
+          // or transform_crs(). Execution takes it from the copy add_xptr() keeps (the CRS of the chunk, which
+          // transform_crs() reprojects from). The stages are given it now, as they are given the CRS of a file
+          // or of a data.frame, so that what they derive from it while the pipeline is parsed (the extent
+          // after transform_crs(), the CRS of the outputs) is what the run gives
+          catalog->set_crs(las->header->crs);
         }
         #endif
         else
