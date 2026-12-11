@@ -12,6 +12,8 @@
 - Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
 - Fix: #270 reusing a triangulation after modifying or deleting points no longer crashes or changes the original surface.
 - Change: a triangulation can no longer be used by a stage placed after `transform_crs()`, where its surface would stay in the source CRS. The pipeline is rejected with an error: add the `triangulate()` stage after the reprojection.
+- Fix: queries outside the data extent no longer crash rasterization when
+  only their buffer overlaps the input.
 - Fix: `edit_attribute()` consistently reports missing edit targets in loaded
   pipelines and rechecks the target for each input chunk (#243).
 
