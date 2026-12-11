@@ -30,6 +30,8 @@
   mode, and so are inputs that would write the same `*` output.
 - Fix: `edit_attribute()` consistently reports missing edit targets in loaded
   pipelines and rechecks the target for each input chunk (#243).
+- Fix: summaries retain rows for loaded chunks emptied by preceding stages.
+  Empty metrics are missing values, with zero counts, instead of raster nodata.
 - New: opt-in checkpoint and resume for supported local pipelines with separate
   chunk outputs. R accepts `checkpoint` and `resume` execution options; Python
   and C++ expose `Pipeline.set_checkpoint()`. Resume verifies inputs, settings,
