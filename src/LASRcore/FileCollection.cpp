@@ -1378,12 +1378,11 @@ bool FileCollection::partition_ept(int target_partitions)
   // chunk reads all those it overlaps, and they keep the chunks of their queries or of the
   // memory budget (set_auto_chunk)
   if (files.size() != 1 || get_format() != EPTFILE) return true;
-  if (chunk_size > 0) return true;
   if (target_partitions <= 0) return true;
 
-  // An independent endpoint is one job, like an independent file: it is never split, neither on
-  // the memory (set_auto_chunk) nor into cells
-  if (independent_files) return true;
+  // A chunk size cuts the endpoint as the user asked. An independent endpoint is one job, like an
+  // independent file: it is never split, neither on the memory (set_auto_chunk) nor into cells
+  if (keeps_ept_chunks(chunk_size, independent_files)) return true;
 
   auto found = ept_indexes.find(files[0].string());
   if (found == ept_indexes.end() || !found->second) return true;

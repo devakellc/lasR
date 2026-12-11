@@ -68,6 +68,9 @@ public:
   bool set_chunk_size(double size);
   bool set_chunk_size(double size, bool strict_clip);
   bool partition_ept(int target_partitions);
+  // What keeps partition_ept() from cutting an endpoint into cells, whatever the pipeline: a chunk
+  // size, which cuts it the way the user asked, or independent files, where an endpoint is one job
+  static bool keeps_ept_chunks(double chunk_size, bool independent_files) { return chunk_size > 0 || independent_files; };
   bool set_auto_chunk(double budget_bytes, double bytes_per_point, double bytes_per_area);
   size_t estimate_points(double xmin, double ymin, double xmax, double ymax);
   size_t get_point_size() const;

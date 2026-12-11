@@ -3,6 +3,7 @@
 #include "PCDio.h"
 
 #include "api.h"
+#include "ept_partition_gate.h"
 #include "Engine.h"
 #include "FileCollection.h"
 #include "GDALdataset.h"
@@ -989,6 +990,20 @@ json make_plan(const json& config, Report& report)
   if (strategy == "concurrent-points") points = ncores[0];
   if (strategy == "concurrent-files") files = ncores[0];
   if (strategy == "nested") { files = ncores[0]; points = ncores[1]; }
+
+  // Execution cuts a collection made of one EPT endpoint into octree cells read concurrently when
+  // the gate of execute() lets it: no stage can tell the cells from the chunks asked for. The cells
+  // come from the hierarchy of the endpoint, which planning does not read, so the chunks of such a
+  // run cannot be described: planning never opens an EPT endpoint and lists no chunk for one
+  if (deferred_catalog)
+  {
+    const auto paths = values<std::string>(stages[0].at("files"));
+    const bool one_endpoint = paths.size() == 1 && is_ept_endpoint(paths[0]);
+    if (one_endpoint && !FileCollection::keeps_ept_chunks(run_options::catalog<double>(parse_stages[0], "chunk"), independent) &&
+        api_internal::should_auto_partition_ept(EPTFILE, engine.is_parallelizable(), engine.use_rcapi(), files, engine.is_chunk_agnostic()))
+      report.add("deferred", "ept_partitioned_chunks", "Execution may read the EPT endpoint as octree cells cut from its chunks, read concurrently (LASR_EPT_PARTITIONS cells, " +
+                 std::to_string(api_internal::default_ept_auto_partitions) + " by default): no stage of the pipeline depends on the chunks it is given. The cells come from the hierarchy of the endpoint, which planning does not read", 0, "", paths[0]);
+  }
 
   std::vector<Chunk> chunks;
   std::set<std::string> participating;

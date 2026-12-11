@@ -253,7 +253,9 @@ requested.
 - Remote inputs and EPT datasets are not downloaded or traversed for planning.
   Their uninspected schemas and bounds remain deferred. A collection that
   contains an EPT endpoint, alone or mixed with LAS files, is deferred as a
-  whole.
+  whole. Under `concurrent_files()` execution may read a single endpoint as
+  octree cells cut from its chunks, when no stage depends on the chunks; the
+  plan then adds a deferred `ept_partitioned_chunks` diagnostic.
 - VPC catalogs do not by themselves establish the schemas of all referenced
   files. Schema-dependent checks remain deferred in this version.
 - PCD headers may lack bounds. Planning does not scan the payload to create a

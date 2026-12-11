@@ -560,6 +560,11 @@ bool Engine::is_chunk_agnostic()
 {
   for (auto&& stage : pipeline)
   {
+    // The plan of a pipeline parses it without a collection when it does not open its inputs, and
+    // parse() then puts a LAS reader where execution builds the reader of the inputs. The gate of
+    // execute() asks this of one EPT endpoint only, whose reader (LASRmultireader) is agnostic
+    if (inspection && catalog == nullptr && stage->get_name() == "reader_las") continue;
+
     if (!stage->is_chunk_agnostic())
       return false;
   }

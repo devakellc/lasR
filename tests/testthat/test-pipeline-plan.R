@@ -590,6 +590,49 @@ test_that("collections with an EPT endpoint are deferred as a whole",
   }
 })
 
+test_that("an EPT endpoint execution may cut into cells is planned without its chunks",
+{
+  skip_if_not(has_omp_support())
+  ept <- system.file("extdata", "ept-test-seam", "ept.json", package = "lasR")
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+
+  cut <- function(pipeline, strategy = concurrent_files(2), ...)
+  {
+    before <- list.files(directory)
+    report <- with_strategy(strategy, pipeline_plan(pipeline, on = ept, ...))
+    expect_identical(list.files(directory), before)
+    expect_identical(report$status, "incomplete")
+    expect_null(report$chunks)
+    length(plan_diagnostics(report, "ept_partitioned_chunks", "deferred")) > 0L
+  }
+  # What the engine execution parses says of the pipeline, which the gate of execute() asks. It
+  # opens the endpoint and creates the outputs
+  agnostic <- function(pipeline, ...)
+  {
+    json <- lasR:::.APIOPERATIONS$generate_json(pipeline, ept, lasR:::parse_options(ept, NULL, ...))
+    on.exit(unlink(json))
+    lasR:::.APITEST$cpp_pipeline_chunk_agnostic(json)
+  }
+
+  # The plan says execution may cut the endpoint exactly when the engine may
+  pipelines <- list(summarise(), summarise(metrics = "z_max"), sort_points() + summarise(),
+                    rasterize(1, "max", ofile = file.path(directory, "max.tif")),
+                    write_las(file.path(directory, "*.las")), write_las(file.path(directory, "all.las")))
+  for (pipeline in pipelines) expect_identical(cut(pipeline), agnostic(pipeline))
+  # Given the buffer its pixels need, a streamed raster may be cut too
+  raster <- rasterize(1, "max", ofile = file.path(directory, "max.tif"))
+  expect_false(cut(raster))
+  expect_true(cut(raster, buffer = 1))
+  expect_identical(cut(raster, buffer = 1), agnostic(raster, buffer = 1))
+
+  # Neither one chunk at a time, nor with a chunk size or independent files
+  expect_true(cut(summarise()))
+  expect_false(cut(summarise(), sequential()))
+  expect_false(cut(summarise(), chunk = 50))
+  expect_false(cut(summarise(), independent_files = TRUE))
+})
+
 test_that("every stage the engine registers is modeled by the planner or planned as unassessed",
 {
   # The stages the planner has a model for. A stage registered in Engine::parse() later is not on

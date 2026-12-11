@@ -634,6 +634,39 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertFalse(self.diagnostics(report, "independent_output_names"))
         self.assertEqual(list(output.iterdir()), [])
 
+    @unittest.skipUnless(pylasr is not None and pylasr.has_omp_support(), "requires OpenMP")
+    def test_an_ept_endpoint_execution_may_cut_is_planned_without_its_chunks(self):
+        ept = str(self.fixture.parent / "ept-test-seam" / "ept.json")
+
+        def cut(pipeline, concurrent=True):
+            if concurrent:
+                pipeline.set_concurrent_files_strategy(2)
+            else:
+                pipeline.set_sequential_strategy()
+            report = pipeline.plan(ept)
+            self.assertEqual(report["status"], "incomplete")
+            self.assertIsNone(report["chunks"])
+            return bool(self.diagnostics(report, "ept_partitioned_chunks", "deferred"))
+
+        # No stage can tell the cells from the chunks: execution may cut the endpoint
+        self.assertTrue(cut(pylasr.summarise()))
+        self.assertFalse(cut(pylasr.summarise(), concurrent=False))
+        # A row of metrics per chunk, a file per chunk or a raster without the buffer its pixels
+        # need keep the chunks, and so do a chunk size and independent files
+        self.assertFalse(cut(pylasr.summarise(metrics=["z_max"])))
+        self.assertFalse(cut(pylasr.write_las(str(self.root / "*.las"))))
+        raster = pylasr.rasterize(1, 1, ["max"], ofile=str(self.root / "max.tif"))
+        self.assertFalse(cut(raster))
+        raster.set_buffer(1)
+        self.assertTrue(cut(raster))
+        chunked = pylasr.summarise()
+        chunked.set_chunk(50)
+        self.assertFalse(cut(chunked))
+        independent = pylasr.summarise()
+        independent.set_independent_files(True)
+        self.assertFalse(cut(independent))
+        self.assertEqual(list(self.root.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()
