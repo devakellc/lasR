@@ -328,7 +328,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
         // with lidR to process LAS objects
         else if (type == "files")
         {
-          std::vector<std::string> files = get_vector<std::string>(stage["files"]);
+          std::vector<std::string> files = get_vector<std::string>(stage.at("files"));
 
           catalog = std::make_shared<FileCollection>();
           if (!catalog->read(files, progress, inspection))

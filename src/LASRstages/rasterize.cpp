@@ -9,7 +9,7 @@ bool LASRrasterize::set_parameters(const nlohmann::json& stage)
 
   if (connections.size() == 0)
   {
-    methods = get_vector<std::string>(stage["method"]);
+    methods = get_vector<std::string>(stage.at("method"));
 
     window = stage.value("window", res);
     window = (window > res) ? (window-res)/2 : 0;

@@ -638,6 +638,18 @@ test_that("stages and options the planner does not know keep a plan from being v
   expect_identical(validate_pipeline(unknown, on = plan_fixture(), stop_on_error = TRUE)$status,
                    "incomplete")
 
+  # A stage without an option its parser needs is refused, where it used to be read without it
+  incomplete <- list(matrix = make("load_matrix", stats::setNames(list(), character())),
+                     method = make("rasterize", list(res = 1)))
+  for (option in names(incomplete))
+  {
+    missing <- paste0("key '", option, "' not found")
+    report <- pipeline_plan(incomplete[[option]], on = plan_fixture())
+    expect_plan_error(report, "invalid_configuration")
+    expect_match(plan_diagnostics(report, "invalid_configuration")[[1]]$message, missing, fixed = TRUE)
+    expect_error(exec(incomplete[[option]], on = plan_fixture()), missing, fixed = TRUE)
+  }
+
   # A stage the planner does not know is named even when the engine refuses it too
   report <- pipeline_plan(make("later_stage", list(a = 1)), on = plan_fixture())
   expect_identical(report$status, "invalid")

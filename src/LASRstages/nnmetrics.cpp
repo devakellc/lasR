@@ -10,7 +10,7 @@ bool LASRnnmetrics::set_parameters(const nlohmann::json& stage)
 {
   k = stage.at("k");
   r = stage.at("r");
-  std::vector<std::string> methods = ::get_vector<std::string>(stage["metrics"]);
+  std::vector<std::string> methods = ::get_vector<std::string>(stage.at("metrics"));
 
   if (k == 0 && r > 0) mode = PURERADIUS;
   else if (k > 0 && r == 0) mode = PUREKNN;
