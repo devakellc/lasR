@@ -4,6 +4,8 @@
 
 LASRlaswriter::LASRlaswriter()
 {
+  keep_buffer = false;
+  keep_all = false;
   lasio = nullptr;
 }
 
@@ -94,7 +96,7 @@ bool LASRlaswriter::process(Point*& p)
   }
 
   //  If the point in not in the buffer we can write it
-  if (keep_buffer || (!in_buffer(p) && aoi_contains(p->get_x(), p->get_y())))
+  if (keep_all || (!p->get_buffered() && !in_buffer(p) && aoi_contains(p->get_x(), p->get_y())))
   {
     if (!pointfilter.filter(p))
     {
@@ -195,7 +197,13 @@ bool LASRlaswriter::set_chunk(Chunk& chunk)
 {
   // The whole chunk and not only its bounds: in_buffer() needs the region the chunk was asked for
   Stage::set_chunk(chunk);
-  if (chunk.buffer == 0) keep_buffer = true;
+
+  // Without a buffer every point the reader returns is written. Strict-clip
+  // chunks (EPT partitions) are the exception: the reader flags a point lying
+  // on a seam shared by two chunks as buffered in all chunks but one, and
+  // writing it anyway would duplicate it. This is decided per chunk so the
+  // user's keep_buffer is not overwritten.
+  keep_all = keep_buffer || (chunk.buffer == 0 && !chunk.strict_clip);
   circular = chunk.shape == ShapeType::CIRCLE;
   aoi = chunk.aoi;
   return true;

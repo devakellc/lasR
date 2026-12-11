@@ -15,6 +15,7 @@ public:
   std::string get_name() const override { return "set_crs"; }
   bool need_points() const override { return false; }
   bool is_streamable() const override { return true; }
+  bool is_chunk_agnostic() const override { return true; } // tags the header
 
   // Need a clone method to clone a pipeline but anyway this stage is called
   // in pre-run before actually processing the pipeline. This stage does not process

@@ -15,6 +15,15 @@ public:
   double need_buffer() const override { return MAX(raster.get_xres(), window); };
   bool is_streamable() const override { return streamable; };
   bool is_parallelized() const override { return !streamable; };
+  // A pixel is computed from the points it contains. A chunk writes the pixels it touches, at
+  // most one pixel beyond its edge, and the buffer need_buffer() asks for completes them on both
+  // sides of that edge. The lowest line of its grid, where a point joins the row above
+  // (Grid::cell_from_xy), lies in the margin the raster keeps for the buffer, which is not
+  // written. Not with a window: its pixels reach further than that buffer. Not from a
+  // triangulation, which is not agnostic itself. Not at a resolution whose pixels depend on the
+  // chunk, see Grid::has_exact_lattice()
+  bool is_chunk_agnostic() const override { return !writes_per_chunk_files() && connections.empty() && window == 0 && Grid::has_exact_lattice(raster.get_xres()); };
+  bool leaves_points_unchanged() const override { return true; };
   bool set_parameters(const nlohmann::json&) override;
   bool connect(const std::list<std::unique_ptr<Stage>>&, const std::string& uuid) override;
   std::string get_name() const override { return "rasterize"; };

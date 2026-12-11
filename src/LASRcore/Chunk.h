@@ -38,6 +38,11 @@ struct Chunk
     qymax = 0;
     qrounding = 0;
     qcarried = 0;
+    strict_clip = false;
+    catalog_xmax = 0;
+    catalog_ymax = 0;
+    part_of = -1;
+    part_of_area = 0;
     name.clear();
     main_files.clear();
     neighbour_files.clear();
@@ -160,6 +165,22 @@ struct Chunk
   // keeps the unit, and so does transform_crs() between projected CRS with integer coordinates.
   double qrounding;
   double qcarried;
+  bool strict_clip;
+  // Outer boundary at/beyond which strict_clip_decide treats
+  // px == xmax as CORE (the "rightmost cell carve-out"). For
+  // catalog-wide reads this equals the catalog's xmax/ymax; for
+  // AOI-derived sub-queries it's the clamped AOI bbox (so
+  // partitioned and un-partitioned AOI reads agree on
+  // boundary-coincident points).
+  double catalog_xmax;
+  double catalog_ymax;
+  // A chunk the engine cut from a chunk the user asked for (FileCollection::partition_ept) is a
+  // part of it: part_of is the rank of that chunk, -1 for a chunk that is nobody's part, and
+  // part_of_area the area of its extent. A stage that accounts for the extent of the chunks
+  // counts the whole, once, instead of the parts it happens to be given: some are never made
+  // (a cell without a point, or that misses the area of interest).
+  int part_of;
+  double part_of_area;
   std::string name;
   std::vector<std::string> main_files;
   std::vector<std::string> neighbour_files;

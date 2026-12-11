@@ -7,6 +7,12 @@
 #include "GridPartition.h"
 #include "PointSchema.h"
 
+#ifdef USING_GDAL
+#include <cpl_conv.h>
+#include <cpl_vsi.h>
+#include <gdal_version.h>
+#endif
+
 // To read the header of files
 #include "PCDio.h"
 #include "LASio.h"
@@ -18,7 +24,12 @@
 #include <iomanip>
 #include <algorithm>
 #include <set>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <unordered_set>
 
 // To parse JSON VPC
 #include <nlohmann/json.hpp>
@@ -70,6 +81,100 @@ static std::string filename_from_url(const std::string& url)
   if (name.size() > 5 && name.substr(name.size() - 5) == ".copc")
     name = name.substr(0, name.size() - 5);
   return name;
+}
+
+// Tunes GDAL's virtual file system for reading one remote EPT endpoint and
+// undoes the tuning when destroyed. FileCollection holds it, so it lasts for
+// one exec(). Without it, every /vsicurl/ open lists the parent "directory"
+// first (about 10x more HTTP requests than the range fetch itself), and
+// overlapping AOI sub-queries re-fetch the same bytes. Measured on
+// autzen-classified with concurrent_files(4): warm-cache reads 42 s -> 0.9 s,
+// cold-cache reads 43 s -> 13 s.
+//
+// - GDAL_DISABLE_READDIR_ON_OPEN is read per path by /vsicurl/ since GDAL 3.6,
+//   so it is scoped to the endpoint prefix with VSISetPathSpecificOption and
+//   other datasets keep their sidecar-file discovery. Older GDAL only reads it
+//   globally.
+// - GDAL_HTTP_MULTIPLEX, VSI_CACHE and VSI_CACHE_SIZE are only read with
+//   CPLGetConfigOption, so they are set process-wide while this object lives.
+//
+// A value the user already set (environment variable, CPLSetConfigOption or
+// path-specific option) is never overridden, and on destruction an option is
+// removed only if it still holds the value set here.
+class EptGdalTuning
+{
+public:
+  explicit EptGdalTuning(const std::string& prefix) : prefix(prefix)
+  {
+#ifdef USING_GDAL
+    set_path_option("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR");
+    set_global_option("GDAL_HTTP_MULTIPLEX", "YES");
+    set_global_option("VSI_CACHE", "TRUE");
+    set_global_option("VSI_CACHE_SIZE", "67108864");  // 64 MiB
+#endif
+  }
+
+  ~EptGdalTuning()
+  {
+#ifdef USING_GDAL
+#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,6,0)
+    for (const auto& kv : path_options)
+    {
+      const char* current = VSIGetPathSpecificOption(prefix.c_str(), kv.first.c_str(), nullptr);
+      if (current != nullptr && kv.second == current)
+        VSISetPathSpecificOption(prefix.c_str(), kv.first.c_str(), nullptr);
+    }
+#endif
+    for (const auto& kv : global_options)
+    {
+      const char* current = CPLGetConfigOption(kv.first.c_str(), nullptr);
+      if (current != nullptr && kv.second == current)
+        CPLSetConfigOption(kv.first.c_str(), nullptr);
+    }
+#endif
+  }
+
+  EptGdalTuning(const EptGdalTuning&) = delete;
+  EptGdalTuning& operator=(const EptGdalTuning&) = delete;
+
+private:
+#ifdef USING_GDAL
+  void set_path_option(const char* key, const char* value)
+  {
+#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,6,0)
+    // Falls back to CPLGetConfigOption(), so this also sees global and environment values
+    if (VSIGetPathSpecificOption(prefix.c_str(), key, nullptr) != nullptr) return;
+    VSISetPathSpecificOption(prefix.c_str(), key, value);
+    path_options.emplace_back(key, value);
+#else
+    set_global_option(key, value);
+#endif
+  }
+
+  void set_global_option(const char* key, const char* value)
+  {
+    if (CPLGetConfigOption(key, nullptr) != nullptr) return;
+    CPLSetConfigOption(key, value);
+    global_options.emplace_back(key, value);
+  }
+#endif
+
+  std::string prefix;
+  std::vector<std::pair<std::string, std::string>> path_options;
+  std::vector<std::pair<std::string, std::string>> global_options;
+};
+
+// VSI path prefix under which GDAL sees every file of an EPT endpoint: the
+// directory holding ept.json, with http(s) URLs mapped to /vsicurl/ as EPTio
+// and LASio do when they open them.
+static std::string ept_vsi_prefix(const std::string& endpoint)
+{
+  std::string dir = endpoint.substr(0, endpoint.find('?'));
+  size_t pos = dir.rfind('/');
+  dir = (pos == std::string::npos) ? std::string() : dir.substr(0, pos + 1);
+  if (dir.compare(0, 7, "http://") == 0 || dir.compare(0, 8, "https://") == 0)
+    dir = "/vsicurl/" + dir;
+  return dir;
 }
 
 // A group of the spatial index: a node of its map and the heap block of its intervals
@@ -611,14 +716,39 @@ bool FileCollection::write_vpc(const std::string& vpcfile, const CRS& crs, bool 
 
 void FileCollection::add_query(double xmin, double ymin, double xmax, double ymax)
 {
-  Rectangle* rect = new Rectangle(xmin, ymin, xmax, ymax);
-  queries.push_back(rect);
+  add_query(xmin, ymin, xmax, ymax, false);
+}
+
+void FileCollection::add_query(double xmin, double ymin, double xmax, double ymax, bool strict_clip)
+{
+  add_query(xmin, ymin, xmax, ymax, strict_clip, std::nan(""), std::nan(""));
+}
+
+void FileCollection::add_query(double xmin, double ymin, double xmax, double ymax,
+                               bool strict_clip,
+                               double owner_xmax, double owner_ymax)
+{
+  QueryRecord q;
+  q.shape       = std::unique_ptr<Shape>(new Rectangle(xmin, ymin, xmax, ymax));
+  q.strict_clip = strict_clip;
+  q.owner_xmax  = owner_xmax;
+  q.owner_ymax  = owner_ymax;
+  queries.push_back(std::move(q));
 }
 
 void FileCollection::add_query(double xcenter, double ycenter, double radius)
 {
-  Circle* circ = new Circle(xcenter, ycenter, radius);
-  queries.push_back(circ);
+  add_query(xcenter, ycenter, radius, false);
+}
+
+void FileCollection::add_query(double xcenter, double ycenter, double radius, bool strict_clip)
+{
+  QueryRecord q;
+  q.shape       = std::unique_ptr<Shape>(new Circle(xcenter, ycenter, radius));
+  q.strict_clip = strict_clip;
+  // owner_xmax / owner_ymax default to NaN; circles never carry an
+  // owner override (partition_ept passes circles through unchanged).
+  queries.push_back(std::move(q));
 }
 
 bool FileCollection::set_aoi(const std::string& wkt)
@@ -706,6 +836,11 @@ bool FileCollection::add_ept_endpoint(std::string path, bool noprocess)
 {
   std::replace(path.begin(), path.end(), '\\', '/');
 
+  // Tune GDAL/VSI for a remote endpoint until this collection is destroyed. A local ept.json is
+  // read without touching any GDAL option.
+  if (is_remote_path(path))
+    ept_gdal_tunings.emplace_back(new EptGdalTuning(ept_vsi_prefix(path)));
+
   Header header;
   auto reader = std::make_unique<EPTio>();
 
@@ -719,6 +854,10 @@ bool FileCollection::add_ept_endpoint(std::string path, bool noprocess)
     last_error = e.what();
     return false;
   }
+
+  // The metadata the reader just parsed, shared with the readers of the chunks so they do not parse
+  // ept.json again, and with partition_ept, which walks the hierarchy into it once
+  ept_indexes[path] = reader->make_index();
 
   // Left open: estimate_points() queries it directly instead of re-parsing ept.json each time
   ept_readers[path] = std::move(reader);
@@ -818,6 +957,11 @@ void FileCollection::tile_extent(double exmin, double eymin, double exmax, doubl
 
 bool FileCollection::set_chunk_size(double size)
 {
+  return set_chunk_size(size, false);
+}
+
+bool FileCollection::set_chunk_size(double size, bool strict_clip)
+{
   chunk_size = 0;
 
   // Tiles are queries, and a query reads every file it overlaps. The parser refuses a chunk size
@@ -847,13 +991,20 @@ bool FileCollection::set_chunk_size(double size)
     if (aoi == nullptr)
       tile_extent(xmin, ymin, xmax, ymax, size, tiles);
     else
-      for (const auto q : queries) tile_extent(q->xmin(), q->ymin(), q->xmax(), q->ymax(), size, tiles);
+      for (const auto& q : queries) tile_extent(q.shape->xmin(), q.shape->ymin(), q.shape->xmax(), q.shape->ymax(), size, tiles);
 
     // An area of interest outside the collection keeps its own empty chunk
     if (tiles.empty()) return true;
 
-    for (auto p : queries) delete p;
-    queries = tiles;
+    std::vector<QueryRecord> replacement;
+    for (auto p : tiles)
+    {
+      QueryRecord r;
+      r.shape.reset(p);
+      r.strict_clip = strict_clip;
+      replacement.push_back(std::move(r));
+    }
+    queries.swap(replacement);
   }
 
   return true;
@@ -875,7 +1026,21 @@ size_t FileCollection::estimate_points(double qxmin, double qymin, double qxmax,
     if (h.max_x < qxmin - buffer || h.min_x > qxmax + buffer || h.max_y < qymin - buffer || h.min_y > qymax + buffer)
       continue;
 
-    // An EPT header counts no point. Its hierarchy knows exactly how many the nodes of a query hold
+    // An EPT header counts no point. Its hierarchy knows exactly how many the nodes of a query hold.
+    // The tiles partition_ept walked answer without reading the hierarchy again
+    auto index = ept_indexes.find(files[i].string());
+    if (h.signature == "EPTF" && index != ept_indexes.end() && index->second &&
+        index->second->covers(qxmin - buffer, qymin - buffer, qxmax + buffer, qymax + buffer))
+    {
+      for (const auto& t : index->second->tiles)
+      {
+        if (t.xmax < qxmin - buffer || t.xmin > qxmax + buffer || t.ymax < qymin - buffer || t.ymin > qymax + buffer) continue;
+        density_nodes.push_back({t.xmin, t.ymin, t.xmax, t.ymax, (size_t)t.point_count});
+        npoints += (double)t.point_count;
+      }
+      continue;
+    }
+
     auto ept = ept_readers.find(files[i].string());
     if (h.signature == "EPTF" && ept != ept_readers.end())
     {
@@ -961,15 +1126,31 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
 
   if (chunk_size > 0 || budget_bytes <= 0 || queries.empty()) return true;
 
-  std::vector<Shape*> tiles;
+  std::vector<QueryRecord> replacement;
   bool tiled = false;
 
-  for (const auto q : queries)
+  // The tiles of a query keep its ownership: those of an octree cell of partition_ept own their
+  // points on a seam once, like the cell itself
+  auto push = [&replacement](Shape* shape, const QueryRecord& from)
   {
+    QueryRecord r;
+    r.shape.reset(shape);
+    r.strict_clip = from.strict_clip;
+    r.owner_xmax = from.owner_xmax;
+    r.owner_ymax = from.owner_ymax;
+    r.part_of = from.part_of;
+    r.part_of_area = from.part_of_area;
+    replacement.push_back(std::move(r));
+  };
+
+  for (const auto& rec : queries)
+  {
+    const Shape* q = rec.shape.get();
+
     // A circle carries its shape to the point filter. Rectangles would read the corners it excludes
     if (q->type() != ShapeType::RECTANGLE)
     {
-      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      push(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()), rec);
       continue;
     }
 
@@ -978,7 +1159,7 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
     // tile fits outside the collection. It is kept whole for get_chunk_with_query() to report it
     if (q->xmin() > xmax || q->xmax() < xmin || q->ymin() > ymax || q->ymax() < ymin)
     {
-      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      push(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()), rec);
       continue;
     }
 
@@ -989,7 +1170,7 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
 
     if (area <= 0 || npoints == 0)
     {
-      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      push(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()), rec);
       continue;
     }
 
@@ -998,14 +1179,14 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
 
     if (cost <= 0)
     {
-      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      push(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()), rec);
       continue;
     }
 
     // A chunk is measured on what it reads, its own extent plus the buffer
     if ((width + 2*buffer)*(height + 2*buffer) <= budget_bytes/cost)
     {
-      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      push(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()), rec);
       continue;
     }
 
@@ -1034,21 +1215,408 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
       warning("Chunks of %.0lf m hold %.0lf MB, more than the %.0lf MB they can afford. Reduce the buffer, the number of concurrent files, or the resolution.\n", side, held/1e6, budget_bytes/1e6);
     }
 
-    size_t before = tiles.size();
+    std::vector<Shape*> tiles;
     tile_extent(q->xmin(), q->ymin(), q->xmax(), q->ymax(), side, tiles);
+    for (auto t : tiles) push(t, rec);
 
-    if (tiles.size() > before + 1) tiled = true;
+    if (tiles.size() > 1) tiled = true;
   }
 
-  if (!tiled)
-  {
-    for (auto p : tiles) delete p;
+  if (!tiled) return true;
+
+  queries.swap(replacement);
+
+  return true;
+}
+
+// Deep-copies a Shape* by dispatching on its type. Used by the
+// exception-safe rebuild in partition_ept. Returns unique_ptr so the
+// clone is freed if any push_back throws bad_alloc at the call site.
+static std::unique_ptr<Shape> clone_shape(const Shape* s)
+{
+  switch (s->type()) {
+    case ShapeType::RECTANGLE:
+      return std::unique_ptr<Shape>(
+          new Rectangle(s->xmin(), s->ymin(), s->xmax(), s->ymax()));
+    case ShapeType::CIRCLE: {
+      const Circle* c = static_cast<const Circle*>(s);
+      return std::unique_ptr<Shape>(new Circle(c->center.x, c->center.y, c->radius));
+    }
+    default:
+      throw std::runtime_error("clone_shape: unsupported Shape type");
+  }
+}
+
+int FileCollection::ept_pick_depth_for_aois(
+    double cube_xmin, double cube_ymin, double cube_size,
+    int max_tile_depth, int target_partitions,
+    const std::vector<std::array<double, 4>>& aoi_bboxes)
+{
+  // Iterate octree depth `d` upward; at each `d` count the integer
+  // cells covered by the union of AOI bboxes. Stop at the smallest
+  // `d` whose total cell count meets target_partitions, capped at
+  // min(16, max_tile_depth). Monotone in `d` so at most 17 steps.
+  //
+  // The previous heuristic used an area ratio
+  //   d = ceil(0.5 * log2(target * cube_area / aoi_area))
+  // which was correct for square AOIs but undercounted long-thin
+  // ones: a 280 m × 5 m strip in a 285 m cube has tiny area but
+  // already spans the cube in x.
+  const int cap = (max_tile_depth < 16 ? max_tile_depth : 16);
+  if (cap <= 0 || target_partitions <= 0) return 0;
+
+  auto cells_at = [&](int dd) -> int64_t {
+    const double cell = cube_size / (double)(int64_t{1} << dd);
+    int64_t total = 0;
+    for (const auto& a : aoi_bboxes) {
+      int64_t cx_lo = (int64_t)std::floor((a[0] - cube_xmin) / cell);
+      int64_t cx_hi = (int64_t)std::ceil ((a[2] - cube_xmin) / cell);
+      int64_t cy_lo = (int64_t)std::floor((a[1] - cube_ymin) / cell);
+      int64_t cy_hi = (int64_t)std::ceil ((a[3] - cube_ymin) / cell);
+      total += (cx_hi - cx_lo) * (cy_hi - cy_lo);
+    }
+    return total;
+  };
+
+  int d = 0;
+  while (d < cap && cells_at(d) < (int64_t)target_partitions) d++;
+  return d;
+}
+
+bool FileCollection::partition_ept(int target_partitions)
+{
+  // The cells come from the octree of one endpoint. Several endpoints have no common octree: a
+  // chunk reads all those it overlaps, and they keep the chunks of their queries or of the
+  // memory budget (set_auto_chunk)
+  if (files.size() != 1 || get_format() != EPTFILE) return true;
+  if (chunk_size > 0) return true;
+  if (target_partitions <= 0) return true;
+
+  // An independent endpoint is one job, like an independent file: it is never split, neither on
+  // the memory (set_auto_chunk) nor into cells
+  if (independent_files) return true;
+
+  auto found = ept_indexes.find(files[0].string());
+  if (found == ept_indexes.end() || !found->second) return true;
+  EPTio::HierarchyIndex* ept_index = found->second.get();
+
+  const bool had_queries = !queries.empty();
+
+  // Pre-extract AOI rectangles so the hierarchy walk can prune subtrees that
+  // sit entirely outside the AOI. Without this, a continent-scale EPT (e.g.
+  // 80B-point USGS Sierra Nevada) does a full breadth-first hierarchy
+  // enumeration before partitioning, which dominates startup. The same
+  // bboxes are recomputed inside the with-queries path below for the
+  // AoiBbox struct used by partition logic — kept local to avoid churning
+  // that block.
+  std::vector<std::array<double, 4>> walk_aoi_bboxes;
+  std::vector<std::array<double, 4>> aoi_tiles_bboxes;
+  if (had_queries) {
+    const double cxmin0 = ept_index->conf_bounds[0];
+    const double cymin0 = ept_index->conf_bounds[1];
+    const double cxmax0 = ept_index->conf_bounds[3];
+    const double cymax0 = ept_index->conf_bounds[4];
+    walk_aoi_bboxes.reserve(queries.size());
+    for (const auto& qr : queries) {
+      const Shape* q = qr.shape.get();
+      if (q->type() != ShapeType::RECTANGLE) continue;
+      const double bxmin = std::max(q->xmin(), cxmin0);
+      const double bymin = std::max(q->ymin(), cymin0);
+      const double bxmax = std::min(q->xmax(), cxmax0);
+      const double bymax = std::min(q->ymax(), cymax0);
+      if (bxmin >= bxmax || bymin >= bymax) continue;
+      walk_aoi_bboxes.push_back({bxmin, bymin, bxmax, bymax});
+    }
+
+    // The tiles kept for the AOI also serve the memory estimate of each sub-query and the readers,
+    // which read the sub-query grown by the buffer: the walk covers the buffer too. The cells are
+    // still chosen from the tiles inside the AOI itself (see the occupancy below)
+    aoi_tiles_bboxes = walk_aoi_bboxes;
+    const double grow = buffer + 1e-6 * (ept_index->cube_bounds[3] - ept_index->cube_bounds[0]);
+    for (auto& a : walk_aoi_bboxes) { a[0] -= grow; a[1] -= grow; a[2] += grow; a[3] += grow; }
+
+    // No rectangle overlaps the data (circles only, or disjoint rectangles):
+    // there is nothing to partition. Return before ensure_tiles(), which
+    // would otherwise walk the whole hierarchy unpruned. The readers then
+    // run their own per-chunk walks, pruned by each query's bbox.
+    if (walk_aoi_bboxes.empty()) return true;
+  }
+
+  // Hierarchy walk; with-queries fallback diverges from no-queries fallback.
+  // The AOI filter is empty for the no-queries path (full walk, cacheable).
+  try { ept_index->ensure_tiles(walk_aoi_bboxes); }
+  catch (const std::exception& e) {
+    if (had_queries) {
+      warning("EPT hierarchy unavailable (%s); AOI partitioning skipped\n", e.what());
+      return true;
+    }
+    warning("EPT hierarchy walk failed (%s); falling back to grid chunking\n", e.what());
+    double dx = ept_index->conf_bounds[3] - ept_index->conf_bounds[0];
+    double dy = ept_index->conf_bounds[4] - ept_index->conf_bounds[1];
+    double size = std::sqrt((dx * dy) / (double)target_partitions);
+    return set_chunk_size(size, true);
+  }
+
+  if (ept_index->tiles.empty()) {
+    if (had_queries) {
+      warning("EPT hierarchy yielded no tiles; AOI partitioning skipped\n");
+      return true;
+    }
+    warning("EPT hierarchy yielded no tiles; falling back to grid chunking\n");
+    double dx = ept_index->conf_bounds[3] - ept_index->conf_bounds[0];
+    double dy = ept_index->conf_bounds[4] - ept_index->conf_bounds[1];
+    double size = std::sqrt((dx * dy) / (double)target_partitions);
+    return set_chunk_size(size, true);
+  }
+
+  // ---- No-queries path: today's behavior, byte-for-byte ----
+  if (!had_queries) {
+    // Cap d at 16 (EPT hard depth limit) before evaluating the shift
+    // so huge target_partitions values cannot trigger UB.
+    int d = 0;
+    while (d < 16 && (1 << (2 * d)) < target_partitions) d++;
+    int max_tile_depth = 0;
+    for (const auto& t : ept_index->tiles)
+      if (t.key.d > max_tile_depth) max_tile_depth = t.key.d;
+    if (d > max_tile_depth) d = max_tile_depth;
+
+    const double cube_size = ept_index->cube_bounds[3] - ept_index->cube_bounds[0];
+    const double cell_size = cube_size / (double)(1 << d);
+    const int grid_n = 1 << d;
+
+    std::vector<int64_t> cell_points((size_t)grid_n * grid_n, 0);
+    for (const auto& t : ept_index->tiles) {
+      if (t.key.d >= d) {
+        int shift = t.key.d - d;
+        int cx = t.key.x >> shift;
+        int cy = t.key.y >> shift;
+        if (cx < 0 || cx >= grid_n || cy < 0 || cy >= grid_n) continue;
+        cell_points[(size_t)cy * grid_n + cx] += t.point_count;
+      } else {
+        int span = 1 << (d - t.key.d);
+        int cx0 = t.key.x * span;
+        int cy0 = t.key.y * span;
+        for (int iy = 0; iy < span; ++iy)
+          for (int ix = 0; ix < span; ++ix) {
+            int cx = cx0 + ix;
+            int cy = cy0 + iy;
+            if (cx < 0 || cx >= grid_n || cy < 0 || cy >= grid_n) continue;
+            cell_points[(size_t)cy * grid_n + cx] += t.point_count;
+          }
+      }
+    }
+
+    const double cxmin = ept_index->conf_bounds[0];
+    const double cymin = ept_index->conf_bounds[1];
+    const double cxmax = ept_index->conf_bounds[3];
+    const double cymax = ept_index->conf_bounds[4];
+
+    int emitted = 0;
+    for (int cy = 0; cy < grid_n; ++cy) {
+      for (int cx = 0; cx < grid_n; ++cx) {
+        if (cell_points[(size_t)cy * grid_n + cx] == 0) continue;
+        double cxmin_c = ept_index->cube_bounds[0] + cx * cell_size;
+        double cymin_c = ept_index->cube_bounds[1] + cy * cell_size;
+        double cxmax_c = cxmin_c + cell_size;
+        double cymax_c = cymin_c + cell_size;
+        if (cxmin_c < cxmin) cxmin_c = cxmin;
+        if (cymin_c < cymin) cymin_c = cymin;
+        if (cxmax_c > cxmax) cxmax_c = cxmax;
+        if (cymax_c > cymax) cymax_c = cymax;
+        if (cxmin_c >= cxmax_c || cymin_c >= cymax_c) continue;
+        if (aoi != nullptr && !aoi->intersects(cxmin_c, cymin_c, cxmax_c, cymax_c)) continue;
+        add_query(cxmin_c, cymin_c, cxmax_c, cymax_c, true);
+        // A part of the one chunk the endpoint would have been, see get_chunk_regular()
+        queries.back().part_of = 0;
+        queries.back().part_of_area = (cxmax - cxmin) * (cymax - cymin);
+        emitted++;
+      }
+    }
+    if (emitted == 0) {
+      warning("EPT partitioning produced no chunks after conforming clamp; falling back to grid chunking\n");
+      double dx = ept_index->conf_bounds[3] - ept_index->conf_bounds[0];
+      double dy = ept_index->conf_bounds[4] - ept_index->conf_bounds[1];
+      double size = std::sqrt((dx * dy) / (double)target_partitions);
+      return set_chunk_size(size, true);
+    }
     return true;
   }
 
-  for (auto p : queries) delete p;
-  queries = tiles;
+  // ---- With-queries path ----
 
+  // Compute clamped AOI bbox per rect query and aggregate area.
+  struct AoiBbox { double xmin, ymin, xmax, ymax; bool partitionable; };
+  std::vector<AoiBbox> aoi_bboxes(queries.size(),
+      AoiBbox{0, 0, 0, 0, false});
+
+  const double cxmin = ept_index->conf_bounds[0];
+  const double cymin = ept_index->conf_bounds[1];
+  const double cxmax = ept_index->conf_bounds[3];
+  const double cymax = ept_index->conf_bounds[4];
+
+  bool any_partitionable = false;
+  for (size_t i = 0; i < queries.size(); ++i) {
+    const Shape* q = queries[i].shape.get();
+    if (q->type() != ShapeType::RECTANGLE) continue;
+    double bxmin = std::max(q->xmin(), cxmin);
+    double bymin = std::max(q->ymin(), cymin);
+    double bxmax = std::min(q->xmax(), cxmax);
+    double bymax = std::min(q->ymax(), cymax);
+    if (bxmin >= bxmax || bymin >= bymax) continue;  // disjoint → passthrough
+    aoi_bboxes[i] = {bxmin, bymin, bxmax, bymax, true};
+    any_partitionable = true;
+  }
+
+  if (!any_partitionable) return true;  // nothing partitionable; leave queries unchanged
+
+  // Depth selection — see ept_pick_depth_for_aois for the rationale.
+  // The previous area-ratio heuristic undercounted long-thin AOIs;
+  // the cell-count iteration is what we want.
+  const double cube_size = ept_index->cube_bounds[3] - ept_index->cube_bounds[0];
+  int max_tile_depth = 0;
+  for (const auto& t : ept_index->tiles)
+    if (t.key.d > max_tile_depth) max_tile_depth = t.key.d;
+
+  std::vector<std::array<double, 4>> aoi_arrays;
+  aoi_arrays.reserve(aoi_bboxes.size());
+  for (const auto& a : aoi_bboxes) {
+    if (!a.partitionable) continue;
+    aoi_arrays.push_back({a.xmin, a.ymin, a.xmax, a.ymax});
+  }
+  const int d = ept_pick_depth_for_aois(
+      ept_index->cube_bounds[0], ept_index->cube_bounds[1], cube_size,
+      max_tile_depth, target_partitions, aoi_arrays);
+
+  const double cell_size = cube_size / (double)(1 << d);
+  const int grid_n = 1 << d;
+
+  // Per-AOI cell range and union range. The cell-occupancy map is
+  // restricted to the union — memory and walk time scale with the AOI
+  // footprint, not with grid_n^2. (A naive 2^d × 2^d int64_t map would
+  // be ~32 GiB at d=16; here it's bounded by the union of AOI cell
+  // ranges, which is at most O(target_partitions) cells for a
+  // well-chosen depth.)
+  struct AoiCellRange { int cx_lo, cx_hi, cy_lo, cy_hi; };
+  std::vector<AoiCellRange> aoi_ranges(queries.size(),
+      AoiCellRange{0, 0, 0, 0});
+  int u_cx_lo = grid_n, u_cy_lo = grid_n;
+  int u_cx_hi = 0,      u_cy_hi = 0;
+  for (size_t i = 0; i < queries.size(); ++i) {
+    if (!aoi_bboxes[i].partitionable) continue;
+    const AoiBbox& a = aoi_bboxes[i];
+    int cx_lo = (int)std::floor((a.xmin - ept_index->cube_bounds[0]) / cell_size);
+    int cx_hi = (int)std::ceil ((a.xmax - ept_index->cube_bounds[0]) / cell_size);
+    int cy_lo = (int)std::floor((a.ymin - ept_index->cube_bounds[1]) / cell_size);
+    int cy_hi = (int)std::ceil ((a.ymax - ept_index->cube_bounds[1]) / cell_size);
+    if (cx_lo < 0) cx_lo = 0;
+    if (cy_lo < 0) cy_lo = 0;
+    if (cx_hi > grid_n) cx_hi = grid_n;
+    if (cy_hi > grid_n) cy_hi = grid_n;
+    aoi_ranges[i] = {cx_lo, cx_hi, cy_lo, cy_hi};
+    if (cx_lo < u_cx_lo) u_cx_lo = cx_lo;
+    if (cy_lo < u_cy_lo) u_cy_lo = cy_lo;
+    if (cx_hi > u_cx_hi) u_cx_hi = cx_hi;
+    if (cy_hi > u_cy_hi) u_cy_hi = cy_hi;
+  }
+
+  // Sparse occupancy keyed by cy * grid_n + cx. Storing the cell as a
+  // single uint64 keeps memory proportional to the number of occupied
+  // cells inside the AOI union, never to grid_n^2.
+  const uint64_t G = (uint64_t)grid_n;
+  std::unordered_set<uint64_t> occupied;
+  auto tile_in_aoi = [&](const EPTio::TileEntry& t) {
+    for (const auto& a : aoi_tiles_bboxes) {
+      if (t.xmax <= a[0] || t.xmin >= a[2]) continue;
+      if (t.ymax <= a[1] || t.ymin >= a[3]) continue;
+      return true;
+    }
+    return false;
+  };
+  for (const auto& t : ept_index->tiles) {
+    if (!tile_in_aoi(t)) continue;
+    if (t.key.d >= d) {
+      int shift = t.key.d - d;
+      int cx = t.key.x >> shift;
+      int cy = t.key.y >> shift;
+      if (cx < u_cx_lo || cx >= u_cx_hi || cy < u_cy_lo || cy >= u_cy_hi) continue;
+      occupied.insert((uint64_t)cy * G + (uint64_t)cx);
+    } else {
+      int span = 1 << (d - t.key.d);
+      int cx0 = t.key.x * span;
+      int cy0 = t.key.y * span;
+      // Pre-clip the splat range to the AOI union. Without this, a
+      // shallow tile at depth 0 in a deep grid would iterate up to
+      // 4^d cells per tile.
+      int ix0 = std::max(0, u_cx_lo - cx0);
+      int iy0 = std::max(0, u_cy_lo - cy0);
+      int ix1 = std::min(span, u_cx_hi - cx0);
+      int iy1 = std::min(span, u_cy_hi - cy0);
+      for (int iy = iy0; iy < iy1; ++iy) {
+        for (int ix = ix0; ix < ix1; ++ix) {
+          int cx = cx0 + ix;
+          int cy = cy0 + iy;
+          if (cx < 0 || cx >= grid_n || cy < 0 || cy >= grid_n) continue;
+          occupied.insert((uint64_t)cy * G + (uint64_t)cx);
+        }
+      }
+    }
+  }
+
+  // Build replacement off-side. Each QueryRecord owns its shape via
+  // unique_ptr, so if any push_back throws bad_alloc the in-flight
+  // records are freed cleanly and the live queries vector is untouched.
+  std::vector<QueryRecord> replacement;
+
+  auto push_passthrough = [&](size_t i) {
+    QueryRecord r;
+    r.shape       = clone_shape(queries[i].shape.get());
+    r.strict_clip = queries[i].strict_clip;
+    r.owner_xmax  = queries[i].owner_xmax;
+    r.owner_ymax  = queries[i].owner_ymax;
+    r.part_of      = queries[i].part_of;
+    r.part_of_area = queries[i].part_of_area;
+    replacement.push_back(std::move(r));
+  };
+
+  for (size_t i = 0; i < queries.size(); ++i) {
+    if (!aoi_bboxes[i].partitionable) { push_passthrough(i); continue; }
+
+    const AoiBbox&     a = aoi_bboxes[i];
+    const AoiCellRange r = aoi_ranges[i];
+
+    int emitted_for_this = 0;
+    for (int cy = r.cy_lo; cy < r.cy_hi; ++cy) {
+      for (int cx = r.cx_lo; cx < r.cx_hi; ++cx) {
+        if (occupied.count((uint64_t)cy * G + (uint64_t)cx) == 0) continue;
+        double cell_xmin = ept_index->cube_bounds[0] + cx * cell_size;
+        double cell_ymin = ept_index->cube_bounds[1] + cy * cell_size;
+        double cell_xmax = cell_xmin + cell_size;
+        double cell_ymax = cell_ymin + cell_size;
+        double sxmin = std::max(cell_xmin, a.xmin);
+        double symin = std::max(cell_ymin, a.ymin);
+        double sxmax = std::min(cell_xmax, a.xmax);
+        double symax = std::min(cell_ymax, a.ymax);
+        if (sxmin >= sxmax || symin >= symax) continue;
+        // A cell of the polygons' bounding box that misses the polygons would be an empty chunk
+        if (aoi != nullptr && !aoi->intersects(sxmin, symin, sxmax, symax)) continue;
+        QueryRecord sub;
+        sub.shape       = std::unique_ptr<Shape>(new Rectangle(sxmin, symin, sxmax, symax));
+        sub.strict_clip = true;
+        sub.owner_xmax  = a.xmax;  // CLAMPED AOI xmax, NOT query.xmax()
+        sub.owner_ymax  = a.ymax;
+        // A part of query i, whose chunk has the clamped extent, see get_chunk_with_query()
+        sub.part_of      = (int)i;
+        sub.part_of_area = (a.xmax - a.xmin) * (a.ymax - a.ymin);
+        replacement.push_back(std::move(sub));
+        emitted_for_this++;
+      }
+    }
+    if (emitted_for_this == 0) push_passthrough(i);
+  }
+
+  // Atomic commit: vector::swap is noexcept; the old QueryRecords (and
+  // their unique_ptr shapes) are destroyed when `replacement` exits scope.
+  queries.swap(replacement);
   return true;
 }
 
@@ -1116,6 +1684,9 @@ bool FileCollection::get_chunk_regular(int i, Chunk& chunk) const
 {
   chunk.clear();
 
+  chunk.catalog_xmax = xmax;
+  chunk.catalog_ymax = ymax;
+
   const Header& h = headers[i];
 
   chunk.xmin = h.min_x;
@@ -1177,7 +1748,8 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
   chunk.clear();
 
   // Some shape are provided. We are performing queries i.e not processing the entire collection file by file
-  Shape* q = queries[i];
+  const QueryRecord& rec = queries[i];
+  const Shape* q = rec.shape.get();
   double minx = q->xmin();
   double miny = q->ymin();
   double maxx = q->xmax();
@@ -1215,7 +1787,14 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
   if (chunk.ymax > ymax) chunk.ymax = ymax;
   chunk.is_query = true;
   chunk.buffer = buffer;
+  chunk.catalog_xmax = xmax;
+  chunk.catalog_ymax = ymax;
+  if (!std::isnan(rec.owner_xmax)) chunk.catalog_xmax = rec.owner_xmax;
+  if (!std::isnan(rec.owner_ymax)) chunk.catalog_ymax = rec.owner_ymax;
   chunk.shape = q->type();
+  chunk.strict_clip = rec.strict_clip;
+  chunk.part_of = rec.part_of;
+  chunk.part_of_area = rec.part_of_area;
 
   // The query's own rectangle, taken before the clamp above: a circle or a polygon reaching past the
   // files would otherwise be read and clipped as a smaller, shifted one
@@ -1368,8 +1947,7 @@ void FileCollection::clear()
   files.clear();
   unreadable.clear();
 
-  for (auto p : queries) delete p;
-  queries.clear();
+  queries.clear();  // unique_ptr in QueryRecord frees the shapes
 }
 
 bool FileCollection::file_exists(std::string& file)
@@ -1441,7 +2019,7 @@ FileCollection::FileCollection()
 
 FileCollection::~FileCollection()
 {
-  for (auto p : queries) delete p;
+  // QueryRecord owns its shape
 }
 
 void FileCollectionIndex::add(double xmin, double ymin, double xmax, double ymax)

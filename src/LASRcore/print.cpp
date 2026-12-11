@@ -7,6 +7,7 @@
 #include <R_ext/Print.h>
 #include <R_ext/Error.h>
 
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -18,6 +19,12 @@
 
 // Global vector to store messages
 std::vector<std::pair<int, std::string>> message_queue;
+
+// Guards message_queue. A standard mutex rather than an OpenMP critical section: a critical
+// section is compiled out of a build without OpenMP (the default toolchain on macOS), and lasR
+// has threads in every build that are not OpenMP threads (the std::thread workers of the EPT
+// reader, see EPTio.cpp). Never held across a call into R: see print_batch().
+static std::mutex queue_mutex;
 
 // Thread id captured at library load = the main R thread. Used to decide who
 // may touch R's C API (Rprintf/REprintf). omp_get_thread_num() is unsafe for
@@ -35,8 +42,8 @@ static std::vector<std::pair<int, std::string>> main_thread_batch;
 static size_t main_thread_batch_printed = 0;
 
 // Move the queue to the batch of the main thread, behind what an interrupted
-// drain may have left there. Called by the main thread only, under the
-// queue_mutex critical. Does not call into R.
+// drain may have left there. Called by the main thread only, with queue_mutex
+// held. Does not call into R.
 static void take_queue()
 {
   if (main_thread_batch.empty())
@@ -54,8 +61,8 @@ static void take_queue()
 // Hand the batch to R. Called by the main R thread only and with NO lock held:
 // Rprintf runs R_CheckUserInterrupt() every 100 calls, which longjmps to the
 // top level on Ctrl-C or on an expired setTimeLimit(), and writing to a sink()
-// connection can raise an R error. A jump out of the queue_mutex critical
-// would leave the lock held: the next message from any thread would block
+// connection can raise an R error. A jump with queue_mutex held
+// would leave it locked: the next message from any thread would block
 // forever. Nothing that is live across the calls into R owns memory, so a jump
 // leaks nothing.
 static void print_batch()
@@ -102,8 +109,8 @@ void thread_safe_print(int level, const char *buffer)
   // lock is released.
   const bool is_main = std::this_thread::get_id() == g_main_thread_id;
 
-  #pragma omp critical (queue_mutex)
   {
+    std::lock_guard<std::mutex> lock(queue_mutex);
     message_queue.push_back({level, buffer});
     if (is_main) take_queue();
   }
@@ -116,8 +123,8 @@ void flush_messages()
 {
   if (std::this_thread::get_id() != g_main_thread_id) return;
 
-  #pragma omp critical (queue_mutex)
   {
+    std::lock_guard<std::mutex> lock(queue_mutex);
     take_queue();
   }
 
