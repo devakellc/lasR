@@ -2,6 +2,8 @@
 #include "triangulate.h"
 #include "NA.h"
 
+#include <cmath>
+
 bool LASRtransformwith::set_parameters(const nlohmann::json& stage)
 {
   std::string op = stage.value("operator", "-");
@@ -76,6 +78,12 @@ bool LASRtransformwith::set_chunk(Chunk& chunk)
   StageMatrix* mat = dynamic_cast<StageMatrix*>(it->second);
   if (mat != nullptr)
   {
+    // A matrix that moves x or y moves the points away from the region the chunk was asked for:
+    // from now on the buffer points are told by the flag their reader set (Chunk::start_move()). A
+    // circle stays one if the matrix keeps circles, otherwise it is outlined before it is moved
+    const bool moves = mat->moves_xy();
+    if (moves) chunk.start_move(mat->keeps_circles());
+
     double x1 = xmin;
     double y1 = ymin;
     double z1 = 0;
@@ -103,6 +111,25 @@ bool LASRtransformwith::set_chunk(Chunk& chunk)
     chunk.ymin = this->ymin;
     chunk.xmax = this->xmax;
     chunk.ymax = this->ymax;
+
+    if (moves)
+    {
+      // A circle the matrix keeps a circle moves with the points. A matrix is linear, so any step
+      // measures it: the radius of the circle is a step of the size of what is moved
+      double step = (chunk.qxmax - chunk.qxmin) / 2;
+      chunk.move_query([mat](double& x, double& y) { double z = 0; mat->transform(x, y, z); return true; }, step);
+      qxmin = chunk.qxmin;
+      qymin = chunk.qymin;
+      qxmax = chunk.qxmax;
+      qymax = chunk.qymax;
+
+      // The outline of a circle that a move made something else moves with the points
+      for (PointXY& p : chunk.footprint.coordinates)
+      {
+        double z = 0;
+        mat->transform(p.x, p.y, z);
+      }
+    }
   }
 
   return true;
@@ -243,9 +270,11 @@ bool LASRtransformwith::process(PointCloud*& las)
 
       mat->transform(x,y,z);
 
-      las->point.set_X((x-new_xoffset)/las->header->schema.attributes[AttributeCore::X].scale_factor);
-      las->point.set_Y((y-new_yoffset)/las->header->schema.attributes[AttributeCore::Y].scale_factor);
-      las->point.set_Z((z-new_zoffset)/las->header->schema.attributes[AttributeCore::Z].scale_factor);
+      // Rounded to the nearest storage unit, like write_las() and transform_crs() store coordinates.
+      // Converted as they are, they were truncated toward the offset, by up to a whole unit
+      las->point.set_X((int)std::round((x-new_xoffset)/las->header->schema.attributes[AttributeCore::X].scale_factor));
+      las->point.set_Y((int)std::round((y-new_yoffset)/las->header->schema.attributes[AttributeCore::Y].scale_factor));
+      las->point.set_Z((int)std::round((z-new_zoffset)/las->header->schema.attributes[AttributeCore::Z].scale_factor));
     }
 
     las->header->schema.attributes[AttributeCore::X].value_offset = new_xoffset;

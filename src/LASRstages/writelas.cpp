@@ -187,6 +187,14 @@ bool LASRlaswriter::set_parameters(const nlohmann::json& stage)
 }
 
 
+// The version and the point data format set_header() forces on the header it hands to
+// LASio::init(), 0xFF for the ones the writer derives. The plan asks LASio::resolve_format()
+// whether the attributes that reach this stage can be written with them
+void LASRlaswriter::inspect(nlohmann::json& entry) const
+{
+  entry["las_format"] = {{"version", static_cast<int>(version_minor)}, {"pdrf", static_cast<int>(point_format)}};
+}
+
 bool LASRlaswriter::set_input_file_name(const std::string& file)
 {
   ofile = template_filename;
@@ -237,7 +245,7 @@ bool LASRlaswriter::process(Point*& p)
   }
 
   //  If the point in not in the buffer we can write it
-  if (keep_all || (!p->get_buffered() && !p->inside_buffer(xmin, ymin, xmax, ymax, circular) && aoi_contains(p->get_x(), p->get_y())))
+  if (keep_all || !is_buffer_point(p))
   {
     if (!pointfilter.filter(p))
     {
@@ -426,7 +434,9 @@ bool LASRlaswriter::set_header(Header*& header)
 
 bool LASRlaswriter::set_chunk(Chunk& chunk)
 {
-  Stage::set_chunk(chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax);
+  // The whole chunk and not only its bounds: is_buffer_point() needs the region the chunk was asked
+  // for, and whether a stage moved the points
+  Stage::set_chunk(chunk);
 
   // Without a buffer every point the reader returns is written. Strict-clip
   // chunks (EPT partitions) are the exception: the reader flags a point lying

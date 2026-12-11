@@ -609,6 +609,59 @@ print("UNEXPECTED_WRITE_SUCCESS", flush=True)
         self.assertEqual((self.state / "manifest.json").read_bytes(), manifest)
         self.assertEqual(self.written_files(self.independent_pipeline(resume=True).execute(files)), first)
 
+    def make_empty_input(self, name="empty.las"):
+        """The header of a tile without its points: the collection leaves it out with a warning."""
+        data = (self.data / "Example.las").read_bytes()
+        header = bytearray(data[:struct.unpack_from("<I", data, 96)[0]])
+        header[107:131] = bytes(24)
+        if header[25] >= 4:
+            header[235:375] = bytes(140)
+        path = self.inputs / name
+        path.write_bytes(bytes(header))
+        return str(path)
+
+    def test_an_input_without_a_point_is_left_out_as_without_a_checkpoint(self):
+        files = self.make_inputs(2) + [self.make_empty_input()]
+        expected = [self.outputs / f"tile_{i:02d}.las" for i in range(2)]
+        # The warning is written to the C stream of the process: the run is made in a child
+        module = Path(pylasr.__file__).resolve()
+        child_code = """
+import json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import pylasr
+assert pathlib.Path(pylasr.__file__).resolve() == pathlib.Path(sys.argv[2])
+sys.path.insert(0, sys.argv[3])
+from test_checkpoint import checkpoint_pipeline
+pipeline = checkpoint_pipeline(sys.argv[4], sys.argv[5], resume=sys.argv[6] == "1", extension="las")
+result = pipeline.execute(json.loads(sys.argv[7]))
+print("WRITTEN " + json.dumps([stage["write_las"] for stage in result["data"] if "write_las" in stage]), flush=True)
+"""
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                child = subprocess.run(
+                    [sys.executable, "-c", child_code, str(module.parent), str(module),
+                     str(Path(__file__).resolve().parent), str(self.outputs), str(self.state),
+                     "1" if resume else "0", json.dumps(files)],
+                    capture_output=True, text=True, timeout=60,
+                )
+                diagnostic = child.stdout + child.stderr
+                self.assertEqual(child.returncode, 0, diagnostic)
+                self.assertEqual(child.stderr.count("empty.las containing 0 point was discarded"), 1, diagnostic)
+                written = [line for line in child.stdout.splitlines() if line.startswith("WRITTEN ")]
+                self.assertEqual(len(written), 1, diagnostic)
+                self.assert_same_files(json.loads(written[0][len("WRITTEN "):])[0], expected)
+        self.assertEqual(sorted(path.name for path in self.outputs.iterdir()), ["tile_00.las", "tile_01.las"])
+        self.assertEqual(len(list((self.state / "completed").glob("*.json"))), 2)
+
+    def test_an_input_that_cannot_be_read_fails_the_job(self):
+        broken = self.inputs / "broken.las"
+        broken.write_bytes(bytes(range(1, 51)) * 20)
+        files = self.make_inputs(2) + [str(broken)]
+        with self.assertRaisesRegex(ValueError, "input cannot be read: .*broken.las"):
+            checkpoint_pipeline(self.outputs, self.state, extension="las").execute(files)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(list(self.outputs.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

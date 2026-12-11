@@ -13,7 +13,7 @@ public:
   Raster(const Raster& raster);
   Raster(const Raster& raster, const Chunk& chunk);
   bool is_na(float x) const { return std::isnan(x) || x == nodata; }
-  bool read_file();
+  bool read_file(bool inspection = false, int band_index = 1);
   void set_value(double x, double y, float value, int layer = 1);
   void set_value(int cell, float value, int layer = 1);
   bool set_nbands(int nbands);
@@ -40,7 +40,12 @@ public:
 private:
   int buffer;
   bool circular;
+  // The circular mask of a buffered circular chunk, in pixels of the grid without its buffer
+  double circle_center_col = 0;
+  double circle_center_row = 0;
+  double circle_hwidth = 0;
   std::shared_ptr<const PolygonShape> aoi;
+  std::shared_ptr<const PolygonShape> footprint; // outline of a circular chunk that a move made something else, see Chunk::footprint
   double extent[4]; // The actual full bbox of the underlying raster which is constant contrary to the grid bbox that correspond to the current chunk
   std::vector<float> data;
 };

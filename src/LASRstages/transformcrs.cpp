@@ -9,6 +9,14 @@
 #include <iterator>
 #include <mutex>
 
+// What the stage refuses. Named once: the read-only plan reports the same refusals from inspect()
+static const char* SOURCE_UNKNOWN = "transform_crs: the source CRS is unknown. Add set_crs() upstream or read files that carry a CRS.";
+static const char* HEIGHTS_UNDESCRIBED = "transform_crs: the target describes the heights but the source does not. Assign the vertical CRS of the data with set_crs() so the heights are not shifted on a guess.";
+static const char* VERTICAL_NOT_SHARED = "transform_crs: the files do not share a vertical CRS and the output cannot describe them all. Give the target a vertical CRS.";
+static const char* NO_VERTICAL_TRANSFORMATION = "transform_crs: no vertical transformation is available between the source and target CRS. A geoid grid is likely missing, see https://cdn.proj.org";
+static const char* NO_TRANSFORMATION = "transform_crs: failed to create a coordinate transformation between the source and target CRS.";
+static const char* UNSUPPORTED_STORAGE = "transform_crs: unsupported X/Y/Z storage type (expected int, float or double).";
+
 void LASRtransformcrs::Deleter::operator()(OGRCoordinateTransformation* t) const
 {
   OGRCoordinateTransformation::DestroyCT(t);
@@ -80,6 +88,14 @@ bool LASRtransformcrs::set_parameters(const nlohmann::json& stage)
     return false;
   }
 
+  // The transformations are built while the pipeline is parsed (set_crs(), get_extent()) and PROJ
+  // may fetch the grids it misses for them. An inspection must not download: it stops here
+  if (inspection && proj_network_enabled())
+  {
+    last_error = PROJ_NETWORK_REFUSAL;
+    return false;
+  }
+
   return true;
 }
 
@@ -118,33 +134,87 @@ static int vertical_id(const CRS& crs)
   return (crs.get_epsg() > 0) ? -crs.get_epsg() : -1;
 }
 
-// A target that describes Z drives Z through the transformation. One that does not leaves Z
-// untouched and keeps the vertical CRS of the source, which still describes the heights.
+// A target that describes Z drives Z through the transformation
+static bool reprojects_heights(const CRS& source, const CRS& target)
+{
+  int target_vertical = vertical_id(target);
+  return (target_vertical != 0) && (target_vertical != vertical_id(source));
+}
+
+// The heights cannot be driven to a target that describes them from a source that does not
+static bool heights_undescribed(const CRS& source, const CRS& target)
+{
+  return vertical_id(target) != 0 && vertical_id(source) == 0 && source.is_valid();
+}
+
+// The CRS of the points once reprojected. A target that does not describe Z leaves Z untouched
+// and keeps the vertical CRS of the source, which still describes the heights.
+static CRS reprojected_crs(const CRS& source, const CRS& target)
+{
+  if (vertical_id(target) != 0) return target;
+
+  int vertical_epsg = source.get_vertical_epsg();
+  CRS crs = (vertical_epsg != 0) ? make_compound(target, CRS(vertical_epsg)) : target;
+  return crs.is_valid() ? crs : target;
+}
+
+// get_x()/get_y() and the writers only decode INT32, FLOAT and DOUBLE; anything else reads as 0
+static bool is_supported_storage(AttributeType t)
+{
+  return t == AttributeType::INT32 || t == AttributeType::FLOAT || t == AttributeType::DOUBLE;
+}
+
 bool LASRtransformcrs::resolve_vertical()
 {
-  int source_vertical = vertical_id(source_crs);
-  int target_vertical = vertical_id(target_crs);
+  transform_z = reprojects_heights(source_crs, target_crs);
+  this->crs = reprojected_crs(source_crs, target_crs);
 
-  transform_z = (target_vertical != 0) && (target_vertical != source_vertical);
-
-  if (target_vertical != 0)
+  if (heights_undescribed(source_crs, target_crs))
   {
-    this->crs = target_crs;
-
-    if (source_vertical == 0 && source_crs.is_valid())
-    {
-      last_error = "transform_crs: the target describes the heights but the source does not. Assign the vertical CRS of the data with set_crs() so the heights are not shifted on a guess.";
-      return false;
-    }
-
-    return true;
+    last_error = HEIGHTS_UNDESCRIBED;
+    return false;
   }
 
-  int vertical_epsg = source_crs.get_vertical_epsg();
-  this->crs = (vertical_epsg != 0) ? make_compound(target_crs, CRS(vertical_epsg)) : target_crs;
-  if (!this->crs.is_valid()) this->crs = target_crs;
-
   return true;
+}
+
+// What set_chunk() and process() will refuse, found without reading a point. `sources` holds every
+// CRS the chunks may come in, each with the transformation set_crs() built for it.
+void LASRtransformcrs::inspect(nlohmann::json& entry) const
+{
+  // Without files the CRS the points come in is not known yet
+  if (file_collection == nullptr) return;
+
+  if (!source_crs.is_valid())
+  {
+    plan_diagnostic(entry, "error", "unknown_source_crs", SOURCE_UNKNOWN);
+    return;
+  }
+
+  const CRS expected = reprojected_crs(source_crs, target_crs);
+  for (const Source& s : sources)
+  {
+    if (heights_undescribed(s.crs, target_crs))
+      plan_diagnostic(entry, "error", "vertical_crs_missing", HEIGHTS_UNDESCRIBED);
+    else if (!(reprojected_crs(s.crs, target_crs) == expected))
+      plan_diagnostic(entry, "error", "vertical_crs_not_shared", VERTICAL_NOT_SHARED);
+    else if (s.transform == nullptr)
+      plan_diagnostic(entry, "error", "transformation_unavailable", reprojects_heights(s.crs, target_crs) ? NO_VERTICAL_TRANSFORMATION : NO_TRANSFORMATION);
+  }
+
+  // The schema of a file is unknown when its header does not carry it (a virtual point cloud)
+  for (const Header& h : file_collection->get_headers())
+  {
+    const std::vector<Attribute>& attributes = h.schema.attributes;
+    if (attributes.size() <= AttributeCore::Z) continue;
+
+    if (!is_supported_storage(attributes[AttributeCore::X].type) || !is_supported_storage(attributes[AttributeCore::Y].type) ||
+        (transform_z && !is_supported_storage(attributes[AttributeCore::Z].type)))
+    {
+      plan_diagnostic(entry, "error", "unsupported_coordinates", UNSUPPORTED_STORAGE);
+      break;
+    }
+  }
 }
 
 // The transformation from a source CRS to the target CRS. Null if the target describes the heights
@@ -192,7 +262,7 @@ bool LASRtransformcrs::build_transform()
 
   if (!source_crs.is_valid())
   {
-    last_error = "transform_crs: the source CRS is unknown. Add set_crs() upstream or read files that carry a CRS.";
+    last_error = SOURCE_UNKNOWN;
     return false;
   }
 
@@ -215,10 +285,7 @@ bool LASRtransformcrs::build_transform()
 
   if (transform == nullptr)
   {
-    if (transform_z)
-      last_error = "transform_crs: no vertical transformation is available between the source and target CRS. A geoid grid is likely missing, see https://cdn.proj.org";
-    else
-      last_error = "transform_crs: failed to create a coordinate transformation between the source and target CRS.";
+    last_error = transform_z ? NO_VERTICAL_TRANSFORMATION : NO_TRANSFORMATION;
     return false;
   }
 
@@ -265,6 +332,30 @@ double LASRtransformcrs::translate_buffer_to_input(double downstream_buffer) con
   return downstream_buffer * target_to_source_buffer_scale;
 }
 
+// Moves the vertices of an outline to the target CRS. False if one of them cannot be
+static bool reproject_outline(OGRCoordinateTransformation* ct, PolygonXY& outline)
+{
+  const size_t n = outline.coordinates.size();
+  std::vector<double> xs(n), ys(n);
+  std::vector<int> ok(n, 0);
+
+  for (size_t i = 0; i < n; ++i)
+  {
+    xs[i] = outline.coordinates[i].x;
+    ys[i] = outline.coordinates[i].y;
+  }
+
+  ct->Transform((int)n, xs.data(), ys.data(), nullptr, ok.data());
+
+  for (size_t i = 0; i < n; ++i)
+  {
+    if (!ok[i]) return false;
+    outline.coordinates[i] = PointXY(xs[i], ys[i]);
+  }
+
+  return true;
+}
+
 bool LASRtransformcrs::set_chunk(Chunk& chunk)
 {
   Stage::set_chunk(chunk);
@@ -280,7 +371,7 @@ bool LASRtransformcrs::set_chunk(Chunk& chunk)
 
     if (!(this->crs == previous))
     {
-      last_error = "transform_crs: the files do not share a vertical CRS and the output cannot describe them all. Give the target a vertical CRS.";
+      last_error = VERTICAL_NOT_SHARED;
       return false;
     }
   }
@@ -289,6 +380,16 @@ bool LASRtransformcrs::set_chunk(Chunk& chunk)
   {
     // Built here rather than lazily in process() so an unbuildable pair fails at this chunk
     if (!build_transform()) return false;
+
+    // The points move but the region of the chunk does not reproject into the box below: a circle
+    // or a polygon in metres is neither in degrees, and a point rounded to the new scale can land a
+    // hair outside the box. The next stages tell the buffer points by the flag the reader set when
+    // it read them, and the rasters mask a circular chunk with the reprojected outline of its
+    // circle (Chunk::start_move()). A second transform_crs reprojects that outline again.
+    chunk.start_move(false);
+
+    if (!chunk.footprint.coordinates.empty() && !reproject_outline(transform, chunk.footprint))
+      chunk.footprint.coordinates.clear(); // outside the transformation domain: process() drops the points there
 
     const double sxmin = chunk.xmin, symin = chunk.ymin, sxmax = chunk.xmax, symax = chunk.ymax;
     double x0 = sxmin, y0 = symin, x1 = sxmax, y1 = symax;
@@ -339,12 +440,9 @@ bool LASRtransformcrs::process(PointCloud*& las)
   Attribute& attr_y = schema.attributes[AttributeCore::Y];
   Attribute& attr_z = schema.attributes[AttributeCore::Z];
 
-  // get_x()/get_y() and the writers only decode INT32, FLOAT and DOUBLE; anything else reads as 0
-  auto is_supported = [](AttributeType t)
-  { return t == AttributeType::INT32 || t == AttributeType::FLOAT || t == AttributeType::DOUBLE; };
-  if (!is_supported(attr_x.type) || !is_supported(attr_y.type) || (transform_z && !is_supported(attr_z.type)))
+  if (!is_supported_storage(attr_x.type) || !is_supported_storage(attr_y.type) || (transform_z && !is_supported_storage(attr_z.type)))
   {
-    last_error = "transform_crs: unsupported X/Y/Z storage type (expected int, float or double).";
+    last_error = UNSUPPORTED_STORAGE;
     return false;
   }
 

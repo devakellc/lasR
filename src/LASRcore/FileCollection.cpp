@@ -198,8 +198,9 @@ static double bytes_per_m2(double density, double bytes_per_point, double bytes_
   return bytes;
 }
 
-bool FileCollection::read(const std::vector<std::string>& files, bool progress)
+bool FileCollection::read(const std::vector<std::string>& files, bool progress, bool inspection)
 {
+  this->inspection = inspection;
   if (files.size() == 0)
   {
     last_error = "There is no file to read";
@@ -213,7 +214,12 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress)
 
   // A local file that cannot be read is discarded like an empty one. A remote one may be a network failure
   int discarded = 0;
-  auto discard = [&discarded, this](const std::string& f) { warning("File %s cannot be read and was discarded: %s\n", f.c_str(), last_error.c_str()); discarded++; unreadable.push_back(f); };
+  auto discard = [&discarded, this](const std::string& f)
+  {
+    warning("File %s cannot be read and was discarded: %s\n", f.c_str(), last_error.c_str());
+    discarded_files.push_back({f, last_error, true});
+    discarded++;
+  };
 
   for (auto& file : files)
   {
@@ -269,6 +275,11 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress)
             success = add_las_file(f);
           else if (type == PCDFILE)
             success = add_pcd_file(f);
+          else if (inspection && type == EPTFILE)
+          {
+            last_error = "Inspection metadata unavailable: EPT directory metadata is not opened: " + f;
+            return false;
+          }
 
           if (!success) discard(f);
         }
@@ -315,6 +326,14 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress)
   crs = referenceCRS;
   if (!allSameCRS)
   {
+    // The extents are reprojected with PROJ, which may fetch the grids it misses. An inspection
+    // must not download: it stops here
+    if (inspection && proj_network_enabled())
+    {
+      last_error = PROJ_NETWORK_REFUSAL;
+      return false;
+    }
+
     warning("mix CRS found. The extents are expressed in the CRS of the first file\n");
     if (!harmonize_extents()) return false;
   }
@@ -847,13 +866,19 @@ bool FileCollection::add_las_file(std::string file, bool noprocess)
 {
   std::replace(file.begin(), file.end(), '\\', '/' );
 
+  if (inspection && is_remote_path(file))
+  {
+    last_error = "Inspection metadata unavailable: remote LAS metadata is not opened: " + file;
+    return false;
+  }
+
   Header header;
   LASio reader;
 
   try
   {
     reader.open(file);
-    reader.populate_header(&header, true);
+    reader.populate_header(&header, !inspection);
     reader.close();
   }
   catch (const std::exception& e)
@@ -865,6 +890,7 @@ bool FileCollection::add_las_file(std::string file, bool noprocess)
   if (header.number_of_point_records == 0)
   {
     warning("File %s containing 0 point was discarded.\n", file.c_str());
+    discarded_files.push_back({file, "the file contains 0 point", false});
     return true;
   }
 
@@ -881,7 +907,7 @@ bool FileCollection::add_pcd_file(std::string file, bool noprocess)
 
   Header header;
   PCDio reader;
-  reader.preread_bbox = true;
+  reader.preread_bbox = !inspection;
 
   try
   {
@@ -904,6 +930,12 @@ bool FileCollection::add_pcd_file(std::string file, bool noprocess)
 
 bool FileCollection::add_ept_endpoint(std::string path, bool noprocess)
 {
+  if (inspection)
+  {
+    last_error = "Inspection metadata unavailable: EPT metadata is not opened: " + path;
+    return false;
+  }
+
   std::replace(path.begin(), path.end(), '\\', '/');
 
   // Tune GDAL/VSI for a remote endpoint until this collection is destroyed. A local ept.json is
@@ -1027,6 +1059,31 @@ void FileCollection::tile_extent(double exmin, double eymin, double exmax, doubl
   }
 }
 
+// Adds the number of cells tile_extent() walks for an extent, computed in doubles. False when the
+// grid cannot be counted
+bool FileCollection::tile_cells(double exmin, double eymin, double exmax, double eymax, double size, double& cells) const
+{
+  double gxmin = MAX(xmin, exmin);
+  double gymin = MAX(ymin, eymin);
+  double gxmax = MIN(xmax, exmax);
+  double gymax = MIN(ymax, eymax);
+
+  // tile_extent() tiles nothing outside the collection
+  if (gxmin > gxmax || gymin > gymax) return true;
+
+  double left = std::round((gxmin - 0.5 * size) / size) * size;
+  double right = std::round((gxmax - 0.5 * size) / size) * size + size;
+  double bottom = std::round((gymin - 0.5 * size) / size) * size;
+  double top = std::round((gymax - 0.5 * size) / size) * size + size;
+  double ncols = std::round((right - left) / size);
+  double nrows = std::round((top - bottom) / size);
+
+  if (!std::isfinite(ncols) || !std::isfinite(nrows) || ncols < 1 || nrows < 1) return false;
+
+  cells += ncols * nrows;
+  return std::isfinite(cells);
+}
+
 bool FileCollection::set_chunk_size(double size)
 {
   return set_chunk_size(size, false);
@@ -1034,6 +1091,18 @@ bool FileCollection::set_chunk_size(double size)
 
 bool FileCollection::set_chunk_size(double size, bool strict_clip)
 {
+  if (inspection && !has_complete_bounds())
+  {
+    last_error = "Cannot plan chunks without complete input bounds";
+    return false;
+  }
+
+  if (inspection && (!std::isfinite(size) || size < 0))
+  {
+    last_error = "Inspection chunk size must be finite and nonnegative";
+    return false;
+  }
+
   chunk_size = 0;
 
   // Tiles are queries, and a query reads every file it overlaps. The parser refuses a chunk size
@@ -1052,6 +1121,26 @@ bool FileCollection::set_chunk_size(double size, bool strict_clip)
     {
       last_error = "Impossible to set chunk size with queries";
       return false;
+    }
+
+    if (inspection)
+    {
+      // Check the same rounded grids as Grid without unsafe int conversions or
+      // constructing an unbounded number of inspection queries. The extents are
+      // the ones tiled below: the collection, or each polygon of an area of interest.
+      double cells = 0;
+      bool valid = true;
+
+      if (aoi == nullptr)
+        valid = tile_cells(xmin, ymin, xmax, ymax, size, cells);
+      else
+        for (const auto& q : queries) valid = valid && tile_cells(q.shape->xmin(), q.shape->ymin(), q.shape->xmax(), q.shape->ymax(), size, cells);
+
+      if (!valid || cells > 100000)
+      {
+        last_error = "Inspection chunk limit: the grid must contain between 1 and 100000 cells";
+        return false;
+      }
     }
 
     chunk_size = size;
@@ -1361,12 +1450,11 @@ bool FileCollection::partition_ept(int target_partitions)
   // chunk reads all those it overlaps, and they keep the chunks of their queries or of the
   // memory budget (set_auto_chunk)
   if (files.size() != 1 || get_format() != EPTFILE) return true;
-  if (chunk_size > 0) return true;
   if (target_partitions <= 0) return true;
 
-  // An independent endpoint is one job, like an independent file: it is never split, neither on
-  // the memory (set_auto_chunk) nor into cells
-  if (independent_files) return true;
+  // A chunk size cuts the endpoint as the user asked. An independent endpoint is one job, like an
+  // independent file: it is never split, neither on the memory (set_auto_chunk) nor into cells
+  if (keeps_ept_chunks(chunk_size, independent_files)) return true;
 
   auto found = ept_indexes.find(files[0].string());
   if (found == ept_indexes.end() || !found->second) return true;
@@ -1694,10 +1782,34 @@ bool FileCollection::partition_ept(int target_partitions)
 
 bool FileCollection::get_chunk(int i, Chunk& chunk) const
 {
-  if (i < 0 || i > get_number_chunks())
+  if (inspection && !has_complete_bounds())
+  {
+    last_error = "Cannot plan chunks without complete input bounds";
+    return false;
+  }
+
+  if (i < 0 || i > get_number_chunks() || (inspection && i == get_number_chunks()))
   {
     last_error = "chunk request out of bounds"; // # nocov
     return false; // # nocov
+  }
+
+  if (inspection)
+  {
+    const Shape* query = queries.empty() ? nullptr : queries[i].shape.get();
+    const double minx = query ? query->xmin() : headers[i].min_x;
+    const double miny = query ? query->ymin() : headers[i].min_y;
+    const double maxx = query ? query->xmax() : headers[i].max_x;
+    const double maxy = query ? query->ymax() : headers[i].max_y;
+    if (!std::isfinite(buffer) || buffer < 0 ||
+        !std::isfinite(minx - buffer) || !std::isfinite(miny - buffer) ||
+        !std::isfinite(maxx + buffer) || !std::isfinite(maxy + buffer) ||
+        (query && (!std::isfinite(query->centroid().x) ||
+                   !std::isfinite(query->centroid().y))))
+    {
+      last_error = "Invalid inspection chunk: buffer and expanded query bounds must be finite";
+      return false;
+    }
   }
 
   bool success = false;
@@ -1731,6 +1843,19 @@ const std::vector<std::filesystem::path>& FileCollection::get_files() const
   return files;
 }
 
+bool FileCollection::has_complete_bounds() const
+{
+  if (headers.empty()) return false;
+  for (const Header& header : headers)
+  {
+    if (!std::isfinite(header.min_x) || !std::isfinite(header.min_y) ||
+        !std::isfinite(header.max_x) || !std::isfinite(header.max_y) ||
+        header.min_x > header.max_x || header.min_y > header.max_y)
+      return false;
+  }
+  return true;
+}
+
 PathType FileCollection::get_format() const
 {
   const std::string& signature = headers[0].signature;
@@ -1752,6 +1877,12 @@ PathType FileCollection::get_format() const
     return UNKNOWNFILE;
 }
 
+std::string FileCollection::chunk_name(const std::string& file)
+{
+  if (is_remote_path(file)) return filename_from_url(file);
+  return std::filesystem::path(file).stem().string();
+}
+
 bool FileCollection::get_chunk_regular(int i, Chunk& chunk) const
 {
   chunk.clear();
@@ -1770,10 +1901,7 @@ bool FileCollection::get_chunk_regular(int i, Chunk& chunk) const
   {
     std::string filepath = files[i].string();
     chunk.main_files.push_back(filepath);
-    if (is_remote_path(filepath))
-      chunk.name = filename_from_url(filepath);
-    else
-      chunk.name = files[i].stem().string();
+    chunk.name = chunk_name(filepath);
   }
   else
   {
@@ -1878,7 +2006,7 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
   // With an R data.frame there is no file and thus no neighboring files. We can exit.
   if (use_dataframe)
   {
-    chunk.main_files.push_back("dataframe");
+    chunk.main_files.push_back("data.frame");
     chunk.name = "data.frame";
     return true;
   }
@@ -2019,7 +2147,7 @@ void FileCollection::clear()
   headers.clear();
   noprocess.clear();
   files.clear();
-  unreadable.clear();
+  discarded_files.clear();
 
   queries.clear();  // unique_ptr in QueryRecord frees the shapes
 }

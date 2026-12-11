@@ -203,7 +203,7 @@ bool LASRmultireader::process(Point*& point)
       else if (in_chunk(point->get_x(), point->get_y()))
       {
         position = aoi_position(point->get_x(), point->get_y());
-        if (position != AOI_INSIDE || point->inside_buffer(xmin, ymin, xmax, ymax, circular))
+        if (position != AOI_INSIDE || in_buffer(point))
           point->set_buffered();
       }
       else
@@ -268,7 +268,7 @@ bool LASRmultireader::process(PointCloud*& las)
         AOIposition position = aoi_position(p.get_x(), p.get_y());
         if (position == AOI_OUTSIDE) continue;
 
-        if (position == AOI_BUFFER || p.inside_buffer(xmin, ymin, xmax, ymax, circular)) p.set_buffered();
+        if (position == AOI_BUFFER || in_buffer(&p)) p.set_buffered();
       }
       if (!las->add_point(p)) return false;
 

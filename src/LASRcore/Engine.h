@@ -16,6 +16,9 @@
 #include <chrono>
 #include <memory>
 #include <list>
+#include <string>
+#include <utility>
+#include <vector>
 
 // JSON parser
 #include "nlohmann/json.hpp"
@@ -31,7 +34,12 @@ public:
   Engine();
   Engine(const Engine& other);
   ~Engine() noexcept;
-  bool parse(const nlohmann::json&, bool progress = false); // implemented in parser.cpp
+  bool parse(const nlohmann::json&, bool progress = false, bool inspection = false); // implemented in parser.cpp
+  static std::vector<std::string> stage_names(); // every 'algoname' parse() accepts, implemented in parser.cpp
+  // What parse() refuses of independent files that would write the same '*' output, empty when no
+  // two of them do. `jobs` holds the name and the file of each job. Implemented in parser.cpp
+  static std::string same_output_refusal(const nlohmann::json& stages, const std::vector<std::pair<std::string, std::string>>& jobs);
+  nlohmann::json inspection_stages() const;
   bool pre_run();
   bool run();
   bool finish();
@@ -43,6 +51,7 @@ public:
   bool use_rcapi() const;
   bool is_chunk_agnostic();
   double need_buffer();
+  double stages_buffer() const; // the buffer the stages ask for, read unless the files are independent
   double memory_per_point() const;
   double memory_per_area() const;
   bool need_points() const;
@@ -77,12 +86,14 @@ private:
 private:
   int ncpu;
   bool parsed;
+  bool inspection;
   bool verbose;
   bool streamable;
   bool parallelizable;
   bool read_payload;
   double buffer;
   double chunk_size;
+  bool independent_files;                    // each file is a job read alone: no neighbour, no buffer
   std::vector<int> order;
 
   PointCloud* las;                           // owned by this

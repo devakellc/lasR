@@ -15,11 +15,13 @@ Engine::Engine()
 {
   ncpu = 1;
   parsed = false;
+  inspection = false;
   verbose = false;
   streamable = true;
   read_payload = false;
   buffer = 0;
   chunk_size = 0;
+  independent_files = false;
 
   header = nullptr;
   point = nullptr;
@@ -36,11 +38,13 @@ Engine::Engine(const Engine& other)
 {
   ncpu = other.ncpu;
   parsed = other.parsed;
+  inspection = other.inspection;
   verbose = other.verbose;
   streamable = other.streamable;
   read_payload = other.read_payload;
   buffer = other.buffer;
   chunk_size = other.chunk_size;
+  independent_files = other.independent_files;
   profiler = other.profiler;
 
   header = nullptr;
@@ -83,6 +87,9 @@ Engine::~Engine() noexcept
 
 void Engine::checkpoint_redirect(const std::map<std::string, std::string>& outputs)
 {
+  // Like pre_run() and run(): the pipeline of a read-only plan is never given outputs to write
+  if (inspection) throw std::runtime_error("An inspected pipeline cannot be executed");
+
   for (auto& stage : pipeline)
   {
     auto it = outputs.find(stage->get_uid());
@@ -130,6 +137,12 @@ void Engine::checkpoint_restore(const std::map<std::string, std::vector<std::str
 
 bool Engine::pre_run()
 {
+  if (inspection)
+  {
+    last_error = "An inspected pipeline cannot be executed";
+    return false;
+  }
+
   FileCollection* ctg = catalog.get();
   for (auto&& stage : pipeline)
   {
@@ -146,6 +159,12 @@ bool Engine::pre_run()
 
 bool Engine::run()
 {
+  if (inspection)
+  {
+    last_error = "An inspected pipeline cannot be executed";
+    return false;
+  }
+
   bool success;
 
   if (streamable)
@@ -424,6 +443,12 @@ void Engine::merge(const Engine& other)
 
 bool Engine::set_chunk(Chunk& chunk)
 {
+  if (inspection)
+  {
+    last_error = "An inspected pipeline cannot initialize execution chunks";
+    return false;
+  }
+
   order.push_back(chunk.id);
 
   profiler.tic();
@@ -482,6 +507,40 @@ void Engine::set_verbose(bool verbose)
 {
   this->verbose = verbose;
   for (auto&& stage : pipeline) stage->set_verbose(verbose);
+}
+
+nlohmann::json Engine::inspection_stages() const
+{
+  nlohmann::json stages = nlohmann::json::array();
+  for (const auto& stage : pipeline)
+  {
+    nlohmann::json entry = {
+      {"uid", stage->get_uid()},
+      {"name", stage->get_name()},
+      {"streamable", stage->is_streamable()},
+      {"read_points", stage->need_points()},
+      {"parallelizable", stage->is_parallelizable()},
+      {"parallelized", stage->is_parallelized()},
+      {"use_rcapi", stage->use_rcapi()},
+      {"required_buffer", stage->need_buffer()}
+    };
+    if (dynamic_cast<const StageRaster*>(stage.get())) entry["output_type"] = "raster";
+    else if (dynamic_cast<const StageVector*>(stage.get())) entry["output_type"] = "vector";
+
+    // Tree tops, whatever the stage that finds them: what the segmentation stages connect to
+    entry["maxima"] = dynamic_cast<const StageMaxima*>(stage.get()) != nullptr;
+
+    // The CRS of the points once the stage ran, as the second pass of parse() resolved it. It
+    // follows set_crs and transform_crs without the caller knowing which stages change the CRS
+    const CRS crs = stage->get_crs();
+    entry["crs_wkt"] = crs.is_valid() ? crs.get_wkt() : "";
+
+    // What only the stage knows about itself
+    stage->inspect(entry);
+
+    stages.push_back(std::move(entry));
+  }
+  return stages;
 }
 
 bool Engine::is_streamable() const
@@ -548,6 +607,11 @@ bool Engine::is_chunk_agnostic()
 {
   for (auto&& stage : pipeline)
   {
+    // The plan of a pipeline parses it without a collection when it does not open its inputs, and
+    // parse() then puts a LAS reader where execution builds the reader of the inputs. The gate of
+    // execute() asks this of one EPT endpoint only, whose reader (LASRmultireader) is agnostic
+    if (inspection && catalog == nullptr && stage->get_name() == "reader_las") continue;
+
     if (!stage->is_chunk_agnostic())
       return false;
   }
@@ -625,8 +689,15 @@ bool Engine::need_points() const
 
 double Engine::need_buffer()
 {
-  if (catalog && catalog->get_independent_files()) return 0;
+  // An independent file is read alone, whatever the stages ask for. The mode is the one parse()
+  // read on the catalog, also when it was parsed without its files (the plan of remote inputs)
+  if (independent_files) return 0;
 
+  return MAX(buffer, stages_buffer());
+}
+
+double Engine::stages_buffer() const
+{
   double required = 0;
 
   for (auto it = pipeline.rbegin(); it != pipeline.rend(); ++it)
@@ -640,7 +711,7 @@ double Engine::need_buffer()
     required = stage->translate_buffer_to_input(required);
   }
 
-  return MAX(buffer, required);
+  return required;
 }
 
 double Engine::memory_per_point() const

@@ -25,6 +25,15 @@ bool is_ept_endpoint(const std::string& path);
 class Header;
 class EptGdalTuning;
 
+// A file read() left out of the collection, with a warning. `unreadable` tells a file that could not
+// be read from one that was read and holds no point
+struct DiscardedFile
+{
+  std::string path;
+  std::string reason;
+  bool unreadable;
+};
+
 class FileCollectionIndex
 {
 private:
@@ -44,9 +53,10 @@ class FileCollection
 public:
   FileCollection();
   ~FileCollection();
-  bool read(const std::vector<std::string>& files, bool progress = false);
+  bool read(const std::vector<std::string>& files, bool progress = false, bool inspection = false);
   bool write_vpc(const std::string& file, const CRS& crs, bool absolute_path, bool use_gpstime);
   bool is_source_vpc() { return use_vpc; };
+  void set_inspection(bool inspection) { this->inspection = inspection; };
   void set_buffer(double buffer) { this->buffer = buffer; };
   void set_independent_files(bool value) { independent_files = value; };
   bool get_independent_files() const { return independent_files; };
@@ -58,6 +68,9 @@ public:
   bool set_chunk_size(double size);
   bool set_chunk_size(double size, bool strict_clip);
   bool partition_ept(int target_partitions);
+  // What keeps partition_ept() from cutting an endpoint into cells, whatever the pipeline: a chunk
+  // size, which cuts it the way the user asked, or independent files, where an endpoint is one job
+  static bool keeps_ept_chunks(double chunk_size, bool independent_files) { return chunk_size > 0 || independent_files; };
   bool set_auto_chunk(double budget_bytes, double bytes_per_point, double bytes_per_area);
   size_t estimate_points(double xmin, double ymin, double xmax, double ymax);
   size_t get_point_size() const;
@@ -82,7 +95,13 @@ public:
   CRS get_crs() const { return crs; };
   std::vector<CRS> get_crs_list() const; // the distinct CRS of the files, in the order of the files
   const std::vector<std::filesystem::path>& get_files() const;
-  const std::vector<std::string>& get_unreadable_files() const { return unreadable; }; // discarded by read() with a warning
+  const std::vector<Header>& get_headers() const { return headers; };
+  // The files read() left out of the collection (unreadable, empty) with a warning, each with the
+  // reason. The plan of a pipeline names them all and a checkpointed run refuses the unreadable ones
+  const std::vector<DiscardedFile>& get_discarded_files() const { return discarded_files; };
+  bool has_complete_bounds() const;
+  // The name of the chunk of a file read whole, which replaces the '*' of an output path
+  static std::string chunk_name(const std::string& file);
   bool check_spatial_index();
   void set_all_indexed();
   void clear();
@@ -145,6 +164,7 @@ private:
   // reader mode to support R data.frame
   bool use_dataframe;
   bool use_vpc;
+  bool inspection = false;
 
   // overall parameter to process
   double buffer;
@@ -155,7 +175,7 @@ private:
   std::vector<Header> headers;
   std::vector<std::filesystem::path> files; // path to files
   std::vector<bool> noprocess;              // the file is not processed and is used only for buffering
-  std::vector<std::string> unreadable;      // local files that could not be read and were left out
+  std::vector<DiscardedFile> discarded_files; // files left out by read(), with the reason
 
   // queries, partial read
   FileCollectionIndex file_index;
@@ -190,6 +210,7 @@ private:
   std::vector<std::unique_ptr<EptGdalTuning>> ept_gdal_tunings;
 
   void tile_extent(double xmin, double ymin, double xmax, double ymax, double size, std::vector<Shape*>& tiles) const;
+  bool tile_cells(double xmin, double ymin, double xmax, double ymax, double size, double& cells) const;
   size_t count_points(double xmin, double ymin, double xmax, double ymax) const;
   double peak_density(const Shape* query, double side) const;
 

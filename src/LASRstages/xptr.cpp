@@ -16,6 +16,24 @@ extern "C" void las_finalizer(SEXP extPtr)
   }
 }
 
+// The point cloud is already in memory and is handed over as it is: nothing is read and nothing is
+// clipped. Its points are flagged like the other readers flag theirs, against the chunk and the area
+// of interest of this run. The flag is all the next stages have once the points are moved
+// (transform_with(), transform_crs()), and the one an earlier run left on this cloud must not
+// outlive that run.
+bool LASRreaderxptr::process(PointCloud*& las)
+{
+  las = this->las;
+
+  while (las->read_point(true))
+  {
+    Point& p = las->point;
+    p.set_buffered(in_buffer(&p) || !aoi_contains(p.get_x(), p.get_y()));
+  }
+
+  return true;
+}
+
 bool LASRxptr::process(PointCloud*& las)
 {
   this->las = las;

@@ -57,10 +57,12 @@ def run_all_tests():
     test_modules = [
         'test_basic_import',
         'test_pipeline', 
+        'test_plan',
         'test_functions',
         'test_integration',
         'test_aoi_chunks',
         'test_independent_files',
+        'test_circle_queries',
         'test_checkpoint'
     ]
     
