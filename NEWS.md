@@ -17,6 +17,12 @@
 - Fix: summary metrics remain ordered and safe when a later stage removes
   all points from a chunk, including height normalization without ground points.
 - Fix: `summarise()` no longer crashes when a metric is named twice: the metric makes one column
+- Fix: skip unsupported extra-byte fields while preserving subsequent scalar
+  attribute values, preventing reader crashes and invalid raw-byte values.
+- Fix: the scale and the offset of an extra-byte attribute are applied only
+  when the options of its descriptor declare them. An undeclared scale of 0,
+  as several writers leave it, made the attribute read as 0 and written back
+  as NaN.
 - New: `independent_files` processing option isolates overlapping acquisitions
   while retaining parallel file processing. Available through R execution
   options, the C++/Python pipeline setter, and JSON processing options (#234).
