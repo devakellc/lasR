@@ -9,6 +9,7 @@
 
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #define MESSAGELVL 0
@@ -24,12 +25,45 @@ std::vector<std::pair<int, std::string>> message_queue;
 // any OpenMP team, which would let them call into R off the main thread.
 static const std::thread::id g_main_thread_id = std::this_thread::get_id();
 
-// Function to print and clear the queue (only called by the main thread, under
-// the queue_mutex critical)
-void print_queue()
+// The messages the main thread took out of message_queue to hand them to R, and
+// how many of them R has printed. Only the main R thread touches these two, so
+// they need no lock. They are globals rather than locals of the drain because
+// the calls into R can longjmp (see print_batch()): a longjmp runs no
+// destructor, so a local vector would be leaked together with the messages R
+// had not printed yet. Left here, those are printed first by the next drain.
+static std::vector<std::pair<int, std::string>> main_thread_batch;
+static size_t main_thread_batch_printed = 0;
+
+// Move the queue to the batch of the main thread, behind what an interrupted
+// drain may have left there. Called by the main thread only, under the
+// queue_mutex critical. Does not call into R.
+static void take_queue()
 {
-  for (const auto &message : message_queue)
+  if (main_thread_batch.empty())
   {
+    main_thread_batch.swap(message_queue);
+  }
+  else
+  {
+    for (auto &message : message_queue)
+      main_thread_batch.push_back(std::move(message));
+    message_queue.clear();
+  }
+}
+
+// Hand the batch to R. Called by the main R thread only and with NO lock held:
+// Rprintf runs R_CheckUserInterrupt() every 100 calls, which longjmps to the
+// top level on Ctrl-C or on an expired setTimeLimit(), and writing to a sink()
+// connection can raise an R error. A jump out of the queue_mutex critical
+// would leave the lock held: the next message from any thread would block
+// forever. Nothing that is live across the calls into R owns memory, so a jump
+// leaks nothing.
+static void print_batch()
+{
+  while (main_thread_batch_printed < main_thread_batch.size())
+  {
+    const std::pair<int, std::string> &message = main_thread_batch[main_thread_batch_printed];
+
     switch (message.first)
     {
     case MESSAGELVL:
@@ -45,27 +79,49 @@ void print_queue()
       REprintf("%s", message.second.c_str());
     break;
     }
+
+    // Counted once R returned: a message R jumped out of is printed again by
+    // the next drain instead of being lost
+    main_thread_batch_printed++;
   }
 
-  message_queue.clear();
+  main_thread_batch.clear();
+  main_thread_batch_printed = 0;
 }
 
 // Function to add a message to the queue
 void thread_safe_print(int level, const char *buffer)
 {
-  // A SINGLE lock guards both the push and the drain, so the global queue is
-  // never mutated concurrently. Only the main R thread drains it (i.e. touches
-  // R's C API). Previously push used critical(queue_mutex) and drain used
-  // critical(Rprint) -- two different locks on the same std::vector -- so a
-  // worker's push_back could run concurrently with the main thread's
-  // clear()/iterate, corrupting the heap under load (segfault / double free
-  // observed on large concurrent EPT reads).
+  // A SINGLE lock guards the queue, so it is never mutated concurrently.
+  // Previously push used critical(queue_mutex) and drain used critical(Rprint)
+  // -- two different locks on the same std::vector -- so a worker's push_back
+  // could run concurrently with the main thread's clear()/iterate, corrupting
+  // the heap under load (segfault / double free observed on large concurrent
+  // EPT reads). Only the main R thread drains the queue (i.e. touches R's C
+  // API): it takes the queued messages under the lock and prints them once the
+  // lock is released.
+  const bool is_main = std::this_thread::get_id() == g_main_thread_id;
+
   #pragma omp critical (queue_mutex)
   {
     message_queue.push_back({level, buffer});
-    if (std::this_thread::get_id() == g_main_thread_id)
-      print_queue();
+    if (is_main) take_queue();
   }
+
+  if (is_main) print_batch();
+}
+
+// Print what the other threads queued. Does nothing off the main R thread.
+void flush_messages()
+{
+  if (std::this_thread::get_id() != g_main_thread_id) return;
+
+  #pragma omp critical (queue_mutex)
+  {
+    take_queue();
+  }
+
+  print_batch();
 }
 
 // Print function that multiple threads can call
@@ -138,6 +194,11 @@ void warning(const char *format, ...)
   va_end(args);
 
   fprintf(stderr, "\033[38;5;208mWARNING: %s\033[0m", buffer); // Print formatted string
+}
+
+// Nothing is queued without R: print(), eprint() and warning() write directly
+void flush_messages()
+{
 }
 
 #endif
