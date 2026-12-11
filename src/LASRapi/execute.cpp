@@ -28,6 +28,7 @@
 
 #include "Engine.h"
 #include "FileCollection.h"
+#include "RunOptions.h"
 
 #include "DrawflowParser.h"
 
@@ -68,18 +69,19 @@ ReturnType execute(const std::string& config_file)
   nlohmann::json processing_options = json["processing"];
   nlohmann::json json_pipeline = json["pipeline"];
 
-  // Parse the processing options
+  // Parse the processing options. Their defaults are declared in RunOptions.h, where the plan
+  // of a pipeline finds them too
   std::vector<int> ncpu = get_vector<int>(processing_options["ncores"]);
   if (ncpu.size() == 0) ncpu.push_back(std::ceil((float)omp_get_num_threads()/2));
-  std::string strategy = processing_options.value("strategy", "concurrent-points");
-  bool progrss = processing_options.value("progress", true);
-  bool verbose = processing_options.value("verbose", false);
-  double chunk_size = processing_options.value("chunk", 0.0);
+  std::string strategy = run_options::processing<std::string>(processing_options, "strategy");
+  bool progrss = run_options::processing<bool>(processing_options, "progress");
+  bool verbose = run_options::processing<bool>(processing_options, "verbose");
+  double chunk_size = run_options::processing<double>(processing_options, "chunk");
 
   // Optional log files
-  std::string progress_file = processing_options.value("progress_file", "");
-  std::string log_file = processing_options.value("log_file", "");
-  std::string profile_file = processing_options.value("profile_file", "");
+  std::string progress_file = run_options::processing<std::string>(processing_options, "progress_file");
+  std::string log_file = run_options::processing<std::string>(processing_options, "log_file");
+  std::string profile_file = run_options::processing<std::string>(processing_options, "profile_file");
 
   // Log file: is opened once for the time of the processing and we append content to log
   // informations
@@ -111,8 +113,8 @@ ReturnType execute(const std::string& config_file)
   {
     nlohmann::json build_catalog = {
       {"algoname", "build_catalog"},
-      {"files", processing_options["files"]},
-      {"buffer", processing_options.value("buffer", 0)},
+      {"files", run_options::processing<nlohmann::json>(processing_options, "files")},
+      {"buffer", run_options::processing<double>(processing_options, "buffer")},
       {"uid", "6275696c645f636174616c6f67"},
       {"output", ""},
       {"filter", ""}
@@ -121,8 +123,8 @@ ReturnType execute(const std::string& config_file)
   }
 
   bool independent_files = processing_options.value("independent_files",
-      json_pipeline[0].value("independent_files", false));
-  if (independent_files && (processing_options.value("buffer", 0.0) != 0 || chunk_size != 0))
+      run_options::catalog<bool>(json_pipeline[0], "independent_files"));
+  if (independent_files && (run_options::processing<double>(processing_options, "buffer") != 0 || chunk_size != 0))
   {
     if (flog) fclose(flog);
     throw std::invalid_argument("independent_files requires buffer = 0 and chunk = 0");

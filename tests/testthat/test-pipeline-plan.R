@@ -630,13 +630,19 @@ test_that("stages and options the planner does not know keep a plan from being v
 
 test_that("processing and catalog options of a later version are planned as unassessed",
 {
-  # The configuration execution receives, with options the R API of this version cannot set
+  # The configuration execution receives, with options the R API of this version cannot set or
+  # with other values than the ones it writes
   configuration <- function(processing = "", catalog = "")
   {
     path <- lasR:::.APIOPERATIONS$generate_json(summarise(), plan_fixture(),
                                                lasR:::parse_options(plan_fixture(), list()))
     on.exit(unlink(path), add = TRUE)
-    json <- paste(readLines(path, warn = FALSE), collapse = "\n")
+    json <- readLines(path, warn = FALSE)
+    # An option given here replaces the one this version wrote, which would otherwise come last
+    given <- paste(processing, catalog)
+    for (key in unlist(regmatches(given, gregexpr('"[a-z_]+"(?=\\s*:)', given, perl = TRUE))))
+      json <- json[!grepl(paste0("^\\s*", key, '\\s*:\\s*(true|false|null|[-0-9.e+]+|"[^"]*"),?\\s*$'), json)]
+    json <- paste(json, collapse = "\n")
     json <- sub('("processing"\\s*:\\s*\\{)', paste0("\\1", processing), json)
     sub('(\\{)(\\s*"algoname"\\s*:\\s*"build_catalog")', paste0("\\1", catalog, "\\2"), json)
   }
@@ -646,8 +652,33 @@ test_that("processing and catalog options of a later version are planned as unas
 
   expect_identical(plan()$status, "valid")
 
-  # What the independent files mode adds: one processing option, mirrored on the catalog
+  # An option execution does not know is unassessed whatever it is set to
+  for (report in list(plan(processing = '"later_option": false,'), plan(catalog = '"later_option": false,')))
+  {
+    expect_identical(report$status, "incomplete")
+    options <- plan_diagnostics(report, "unmodeled_option", "deferred")
+    expect_length(options, 1L)
+    expect_identical(options[[1]]$option, "later_option")
+  }
+
+  # An option execution knows and the planner has no model for is unassessed when it is used, not
+  # when it is written: the R and Python API write every option of a run in every configuration.
+  # At the value execution takes when the option is absent it changes nothing. 'files' is one:
+  # execution reads it for a configuration without catalog, and takes none when it is absent
+  report <- plan(processing = '"files": null,')
+  expect_identical(report$status, "valid")
+  expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
+  report <- plan(processing = '"files": ["tile.las"],')
+  expect_identical(report$status, "incomplete")
+  options <- plan_diagnostics(report, "unmodeled_option", "deferred")
+  expect_length(options, 1L)
+  expect_identical(options[[1]]$option, "files")
+
+  # The independent files mode is such an option too, mirrored on the catalog
   report <- plan(processing = '"independent_files": false,', catalog = '"independent_files": false,')
+  expect_identical(report$status, "valid")
+  expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
+  report <- plan(processing = '"independent_files": true,', catalog = '"independent_files": true,')
   expect_identical(report$status, "incomplete")
   options <- plan_diagnostics(report, "unmodeled_option", "deferred")
   expect_length(options, 2L)

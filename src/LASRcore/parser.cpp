@@ -8,6 +8,7 @@
 
 #include "Engine.h"
 #include "FileCollection.h"
+#include "RunOptions.h"
 
 #include "addattribute.h"
 #include "addrgb.h"
@@ -285,10 +286,11 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
         // This is the buffer provided by the user. The actual buffer may be larger
         // depending on the stages in the pipeline. User may provide 0 or 5 but the triangulation
         // stage tells us 50.
-        buffer = stage.value("buffer", 0.0);
-        chunk_size = stage.value("chunk", 0.0);
-        independent_files = stage.value("independent_files", false);
-        std::string type = stage.value("type", "files");
+        // What an option is worth when the stage does not give it is declared in RunOptions.h
+        buffer = run_options::catalog<double>(stage, "buffer");
+        chunk_size = run_options::catalog<double>(stage, "chunk");
+        independent_files = run_options::catalog<bool>(stage, "independent_files");
+        std::string type = run_options::catalog<std::string>(stage, "type");
 
         if (independent_files && (buffer != 0 || chunk_size != 0))
         {

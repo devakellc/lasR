@@ -8,6 +8,7 @@
 #include "GDALdataset.h"
 #include "Parallelism.h"
 #include "PointFilter.h"
+#include "RunOptions.h"
 #include "Shape.h"
 #include "openmp.h"
 
@@ -185,6 +186,11 @@ void nonnegative(const json& obj, const std::string& key, bool positive = false)
 // what the planner does not know makes a plan `incomplete`, never `valid`. The same holds for the
 // processing options. tests/testthat/test-pipeline-plan.R walks Engine::stage_names() against
 // this list, so that a stage registered later cannot be planned `valid` by omission.
+//
+// An option of the run (a processing option, an option of build_catalog) is written in every
+// configuration the R and Python API produce, used or not. One the planner has no model for is
+// therefore only reported when it is used: left at the value execution takes when the option is
+// absent (run_options, where execution reads its defaults) it changes nothing of what is planned.
 const std::map<std::string, std::set<std::string>>& stage_models()
 {
   static const std::set<std::string> removal = {"name", "names", "keep"};
@@ -262,7 +268,12 @@ json model_gaps(const json& s)
   json gaps = {{"modeled", model != stage_models().end()}, {"unmodeled_options", json::array()}};
   if (model != stage_models().end())
     for (const auto& option : s.items())
-      if (!common.count(option.key()) && !model->second.count(option.key())) gaps["unmodeled_options"].push_back(option.key());
+    {
+      if (common.count(option.key()) || model->second.count(option.key())) continue;
+      // An option of the run that is not used
+      if (name == "build_catalog" && run_options::is_default(run_options::catalog_defaults(), option.key(), option.value())) continue;
+      gaps["unmodeled_options"].push_back(option.key());
+    }
   return gaps;
 }
 
@@ -775,7 +786,7 @@ void inspect_outputs(const json& stages, const json& processing, FileCollection*
     if (!paths.empty()) add(0, "automatic_spatial_index", "", "sidecar", paths);
   }
   for (const auto& key : {"log_file", "profile_file", "progress_file"})
-    if (!processing.value(key, "").empty()) add(0, key, processing.at(key), "merged", {processing.at(key)});
+    if (!run_options::processing<std::string>(processing, key).empty()) add(0, key, processing.at(key), "merged", {processing.at(key)});
 }
 
 json make_plan(const json& config, Report& report)
@@ -787,9 +798,15 @@ json make_plan(const json& config, Report& report)
   finite_numbers(processing);
   nonnegative(processing, "buffer"); nonnegative(processing, "chunk");
   for (const auto& option : processing.items())
-    if (!processing_models().count(option.key()))
-      report.add("deferred", "unmodeled_option", "Processing option '" + option.key() + "' is not modeled by the planner; its effect on execution is not assessed", 0, "", "", "", option.key());
-  const std::string strategy = processing.value("strategy", "concurrent-points");
+  {
+    if (processing_models().count(option.key())) continue;
+    // An option of the run that is not used
+    if (run_options::is_default(run_options::processing_defaults(), option.key(), option.value())) continue;
+    report.add("deferred", "unmodeled_option", "Processing option '" + option.key() + "' is not modeled by the planner; its effect on execution is not assessed", 0, "", "", "", option.key());
+  }
+  const std::string strategy = run_options::processing<std::string>(processing, "strategy");
+  const double requested_buffer = run_options::processing<double>(processing, "buffer");
+  const double requested_chunk = run_options::processing<double>(processing, "chunk");
   std::vector<int> ncores;
   if (processing.contains("ncores"))
   {
@@ -806,7 +823,7 @@ json make_plan(const json& config, Report& report)
     throw std::invalid_argument("Unknown parallel strategy: " + strategy);
   if (strategy == "nested" && ncores.size() != 2) throw std::invalid_argument("Nested strategy requires two ncores values");
   report.data["processing"]["requested"] = {{"strategy", strategy}, {"ncores", ncores},
-    {"buffer", processing.value("buffer", 0.0)}, {"chunk", processing.value("chunk", 0.0)},
+    {"buffer", requested_buffer}, {"chunk", requested_chunk},
     {"concurrent_files", (strategy == "concurrent-files" || strategy == "nested") ? ncores[0] : 1},
     {"concurrent_points", strategy == "nested" ? ncores[1] : strategy == "concurrent-points" ? ncores[0] : 1}};
   // Checkpoint/resume is an optional companion feature. Inspect the whole
@@ -825,7 +842,7 @@ json make_plan(const json& config, Report& report)
     if (s.at("algoname") != "build_catalog") continue;
     had_catalog = true;
     report.data["scope"] = "inputs";
-    if (s.value("type", "files") == "files")
+    if (run_options::catalog<std::string>(s, "type") == "files")
       for (const auto& file : values<std::string>(s.at("files")))
         if (remote(file) || is_ept_endpoint(file)) deferred_catalog = true;
   }
@@ -1037,8 +1054,8 @@ json make_plan(const json& config, Report& report)
     indices[uid] = index;
     inspect_schema(s, detail, inputs, report);
     report.data["stages"].push_back(detail);
-    if (name == "write_pcd" && std::max(processing.value("buffer", 0.0), engine.need_buffer()) > 0)
-      report.add("error", "pcd_buffer", "PCD output does not support a buffered pipeline; effective buffer is " + std::to_string(std::max(processing.value("buffer", 0.0), engine.need_buffer())), index, name);
+    if (name == "write_pcd" && std::max(requested_buffer, engine.need_buffer()) > 0)
+      report.add("error", "pcd_buffer", "PCD output does not support a buffered pipeline; effective buffer is " + std::to_string(std::max(requested_buffer, engine.need_buffer())), index, name);
     if ((name == "svd" || name == "neighborhood_metrics" || name == "classify_with_sor") && s.value("r", 0.0) == 0)
       report.add("warning", "data_dependent_neighborhood", "A finite buffer cannot guarantee complete k-nearest neighborhoods without inspecting point density", index, name);
   }
@@ -1046,10 +1063,9 @@ json make_plan(const json& config, Report& report)
     {"parallelizable", engine.is_parallelizable()}, {"parallelized", engine.is_parallelized()}, {"use_rcapi", engine.use_rcapi()}, {"required_buffer", engine.need_buffer()},
     {"memory_per_point", engine.memory_per_point()}, {"memory_per_area", engine.memory_per_area()}};
   if (bounds_known) adjust_parallelism(files, points, chunks.size(), engine.is_parallelized(), engine.is_parallelizable(), engine.use_rcapi());
-  double requested_buffer = processing.value("buffer", 0.0);
   const double effective_buffer = std::max(requested_buffer, engine.need_buffer());
   report.data["processing"]["effective"] = {{"strategy", strategy}, {"ncores", ncores}, {"buffer", effective_buffer},
-    {"chunk", processing.value("chunk", 0.0)}, {"concurrent_files", bounds_known ? json(files) : json(nullptr)},
+    {"chunk", requested_chunk}, {"concurrent_files", bounds_known ? json(files) : json(nullptr)},
     {"concurrent_points", bounds_known ? json(points) : json(nullptr)}};
   if (requested_cores > ncores[0]) report.add("warning", "cores_limited", "Requested cores exceed available threads and are clamped during execution");
   if (effective_buffer > requested_buffer)
