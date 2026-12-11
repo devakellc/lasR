@@ -890,3 +890,34 @@ test_that("write_copc fails and removes the output when a chunk does not fit a h
   expect_equal(exec(reader() + summarise(), on = o)$npoints,
                exec(reader() + summarise(), on = f)$npoints)
 })
+
+test_that("write_copc sizes a merged octree on the points moved by transform_crs or transform_with",
+{
+  # The octree of a merged output is sized on the bounding box of the collection, which is in the
+  # coordinates the files were read in. A stage that moves the points before the writer used to
+  # put every point outside the octree, and the writer refused the output at close.
+  f1 = system.file("extdata", "bcts", "bcts_1.laz", package = "lasR")
+  f2 = system.file("extdata", "bcts", "bcts_2.laz", package = "lasR")
+  skip_if(f1 == "" || f2 == "", "bcts tiles not available")
+  n = exec(reader() + summarise(), on = c(f1, f2))$npoints
+
+  shift = matrix(c(1,0,0,100, 0,1,0,-50, 0,0,1,0, 0,0,0,1), 4, byrow = TRUE)
+  moves = list(
+    reproject = transform_crs(4326),
+    translate = transform_with(shift))
+
+  for (name in names(moves))
+  {
+    o = tempfile(fileext = ".copc.laz")
+    expect_error(exec(reader() + moves[[name]] + write_copc(o, experimental_writer = TRUE), on = c(f1, f2)), NA, info = name)
+    s = exec(reader() + summarise(), on = o)
+    expect_equal(s$npoints, n, info = name)
+    unlink(o)
+  }
+
+  # A single file written to a single output goes through the same path
+  o = tempfile(fileext = ".copc.laz")
+  on.exit(unlink(o), add = TRUE)
+  expect_error(exec(reader() + transform_with(shift) + write_copc(o, experimental_writer = TRUE), on = f1), NA)
+  expect_equal(exec(reader() + summarise(), on = o)$npoints, exec(reader() + summarise(), on = f1)$npoints)
+})

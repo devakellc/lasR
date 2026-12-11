@@ -31,6 +31,8 @@ LASRlaswriter::LASRlaswriter()
   catalog_xmax = catalog_ymax = catalog_zmax = 0.0;
   catalog_total_points = 0;
   catalog_bbox_valid = false;
+  pipeline_xmin = pipeline_ymin = pipeline_xmax = pipeline_ymax = 0.0;
+  pipeline_extent_valid = false;
 }
 
 bool LASRlaswriter::process(FileCollection*& ctg)
@@ -54,6 +56,17 @@ bool LASRlaswriter::process(FileCollection*& ctg)
                          (catalog_ymin <= catalog_ymax) &&
                          (catalog_zmin <= catalog_zmax);
   }
+
+  // The extent the parser handed to this stage: the catalog's, narrowed to the queries and the
+  // area of interest, then moved by the stages that move the points (transform_crs,
+  // transform_with with a matrix). Captured here because set_chunk() overwrites it per chunk.
+  pipeline_xmin = xmin;
+  pipeline_ymin = ymin;
+  pipeline_xmax = xmax;
+  pipeline_ymax = ymax;
+  pipeline_extent_valid = std::isfinite(xmin) && std::isfinite(ymin) &&
+                          std::isfinite(xmax) && std::isfinite(ymax) &&
+                          xmin <= xmax && ymin <= ymax;
   return true;
 }
 
@@ -332,6 +345,31 @@ bool LASRlaswriter::set_header(Header*& header)
     h.max_y = catalog_ymax;
     h.max_z = catalog_zmax;
     h.number_of_point_records = catalog_total_points;
+
+    // A stage upstream moved the points out of the catalog's bounding box (transform_crs,
+    // transform_with with a matrix): the catalog's box is in the coordinates the files were
+    // read in, and every point would fall outside the octree. Size it on the extent the stages
+    // reported instead. Without a move that extent is the catalog's, or a part of it narrowed
+    // to the queries, and the catalog's box is kept.
+    const bool moved = pipeline_extent_valid &&
+      (pipeline_xmin < catalog_xmin || pipeline_ymin < catalog_ymin ||
+       pipeline_xmax > catalog_xmax || pipeline_ymax > catalog_ymax);
+    if (moved)
+    {
+      // The extent of a moved coverage is computed from its outline and the moved points are
+      // rounded to the scale factor: a margin keeps the points on its edges inside the octree
+      const double padx = std::max(0.001 * (pipeline_xmax - pipeline_xmin), header->x_scale_factor);
+      const double pady = std::max(0.001 * (pipeline_ymax - pipeline_ymin), header->y_scale_factor);
+      h.min_x = pipeline_xmin - padx;
+      h.min_y = pipeline_ymin - pady;
+      h.max_x = pipeline_xmax + padx;
+      h.max_y = pipeline_ymax + pady;
+
+      // The extent carries no Z. The header received here is the one of the first chunk, already
+      // processed by the stages upstream when the pipeline is not streamed
+      h.min_z = std::min(catalog_zmin, header->min_z);
+      h.max_z = std::max(catalog_zmax, header->max_z);
+    }
   }
 
   try

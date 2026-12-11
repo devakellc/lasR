@@ -66,6 +66,15 @@ private:
   uint64_t catalog_total_points;
   bool catalog_bbox_valid;
 
+  // The extent given to this stage when the pipeline was parsed, after the stages upstream that
+  // move the points. A merged COPC is sized on it when those stages moved the points out of the
+  // catalog's bounding box.
+  double pipeline_xmin;
+  double pipeline_ymin;
+  double pipeline_xmax;
+  double pipeline_ymax;
+  bool pipeline_extent_valid;
+
   LASio* lasio;
 };
 
