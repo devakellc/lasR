@@ -467,3 +467,60 @@ test_that("transform_crs keeps the buffer points of a point cloud held in memory
     }
   }
 })
+
+test_that("transform_crs masks the raster of a circular query with the reprojected circle",
+{
+  # A raster computed with a buffer is stripped of it when it is written and, for a circular query,
+  # the cells outside the circle are emptied too. A reprojected circle is not a circle: the mask is
+  # its reprojected outline, neither the circle inscribed in the reprojected box nor the whole box.
+  skip_if_not_installed("terra")
+
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+  xc <- 684830
+  yc <- 5017880
+  r <- 20
+
+  circle <- reader_circles(xc, yc, r)
+  expose <- callback(function(d) d, expose = "xy", no_las_update = TRUE)
+  move <- matrix(c(1, 0, 0, 1000,
+                   0, 1, 0, -2000,
+                   0, 0, 1, 0,
+                   0, 0, 0, 1), 4, 4, byrow = TRUE)
+
+  cases <- list(
+    list(transform_crs(32618), 2),
+    list(transform_crs(4326), 2e-5),
+    list(transform_crs(32618) + transform_with(move), 2))
+
+  for (case in cases)
+  {
+    tif <- tempfile(fileext = ".tif")
+    src <- exec(circle + expose, on = f, buffer = 10)
+    ans <- exec(circle + case[[1]] + rasterize(case[[2]], "count", ofile = tif) + expose, on = f, buffer = 10, noread = TRUE)
+    tgt <- ans$callback
+    count <- terra::rast(tif)
+
+    # The same points before and after. At the scale of a plot the reprojection is affine: fitted
+    # on them, it brings the centre of each cell back to the CRS of the file, where the circle is
+    ox <- mean(tgt$X)
+    oy <- mean(tgt$Y)
+    back <- lm(cbind(src$X, src$Y) ~ I(tgt$X - ox) + I(tgt$Y - oy))
+    expect_lt(max(abs(residuals(back))), 0.05)
+
+    xy <- terra::xyFromCell(count, seq_len(terra::ncell(count)))
+    xy <- cbind(1, xy[, 1] - ox, xy[, 2] - oy) %*% coef(back)
+    d <- sqrt((xy[, 1] - xc)^2 + (xy[, 2] - yc)^2)
+    inside <- d < r - 0.25
+    outside <- d > r + 0.25
+
+    # What the cells would hold without a mask: the points of the run, those of the buffer included
+    cells <- terra::cellFromXY(count, cbind(tgt$X, tgt$Y))
+    n <- as.numeric(tabulate(cells[!is.na(cells)], terra::ncell(count)))
+    n[n == 0] <- NA
+    v <- terra::values(count)[, 1]
+
+    expect_gt(sum(!is.na(n[outside])), 0)
+    expect_true(all(is.na(v[outside])))
+    expect_equal(v[inside], n[inside])
+  }
+})

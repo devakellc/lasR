@@ -41,6 +41,7 @@ private:
   int buffer;
   bool circular;
   std::shared_ptr<const PolygonShape> aoi;
+  std::shared_ptr<const PolygonShape> footprint; // outline of a circular chunk that was reprojected, see Chunk::footprint
   double extent[4]; // The actual full bbox of the underlying raster which is constant contrary to the grid bbox that correspond to the current chunk
   std::vector<float> data;
 };

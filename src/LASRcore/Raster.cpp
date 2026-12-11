@@ -53,6 +53,7 @@ Raster::Raster(const Raster& raster) : Grid(raster), GDALdataset()
   buffer = raster.buffer;
   circular = raster.circular;
   aoi = raster.aoi;
+  footprint = raster.footprint;
   set_nbands(raster.nBands);
   band_names = raster.band_names;
   nodata = raster.nodata;
@@ -257,6 +258,17 @@ void Raster::set_chunk(const Chunk& chunk)
   circular = chunk.shape == ShapeType::CIRCLE;
   aoi = chunk.aoi;
 
+  // A circular chunk that was reprojected (transform_crs) is no longer circular: it comes as a
+  // rectangle with the outline of its circle, which write() masks the raster with
+  footprint = nullptr;
+  if (!chunk.footprint.coordinates.empty())
+  {
+    PolygonShape* outline = new PolygonShape();
+    outline->add_ring(chunk.footprint);
+    outline->build();
+    footprint.reset(outline);
+  }
+
   //print("Chunk %.1lf %.1lf %.1lf %.1lf (+%.1lf m)\n", chunk.xmin, chunk.xmax, chunk.ymin, chunk.ymax, chunk.buffer);
 
   // Adjust the grid to the chunk
@@ -453,6 +465,22 @@ bool Raster::write()
     }
   }
 
+  // Likewise for the outline of a circular chunk that was reprojected. The centre of the cell is
+  // not rounded like x_from_col() rounds it: a ten-thousandth of a degree is several metres
+  std::vector<bool> footprint_mask;
+  if (buffer != 0 && footprint != nullptr)
+  {
+    footprint_mask.resize((size_t)ncols_no_buffer*nrows_no_buffer);
+    for (int row = buffer ; row < nrows - buffer ; ++row)
+    {
+      for (int col = buffer ; col < ncols - buffer ; ++col)
+      {
+        size_t idx = (size_t)(row-buffer)*ncols_no_buffer + (col-buffer);
+        footprint_mask[idx] = footprint->contains(xmin + (col+0.5)*xres, ymax - (row+0.5)*yres);
+      }
+    }
+  }
+
   for (auto i = 1 ; i <= nBands ; ++i)
   {
     if (buffer == 0)
@@ -502,6 +530,10 @@ bool Raster::write()
           // Stripping the buffer only cuts a rectangular frame. The pixels the buffer points fed
           // outside the area of interest are still there and must be discarded as well
           if (aoi != nullptr && !aoi_mask[(size_t)new_row*ncols_no_buffer + new_col]) val = NA_F32_RASTER;
+
+          // The same goes for the pixels outside a circle that was reprojected: the test above on
+          // the shape is for a circle that still is one
+          if (footprint != nullptr && !footprint_mask[(size_t)new_row*ncols_no_buffer + new_col]) val = NA_F32_RASTER;
 
           data_no_buffer[modifiedIndex] = val;
         }
