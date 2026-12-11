@@ -1064,6 +1064,38 @@ test_that("write_copc rebuilds the octree when a later chunk falls outside it",
   expect_equal(unname(tools::md5sum(o)), unname(tools::md5sum(o2)))
 })
 
+test_that("write_copc streams a spilled chunk larger than a mebibyte in pieces",
+{
+  # A cell spilled from RAM is written to the spill file as one extent as large as the cell was.
+  # The streamed emit (forced here by a 1-byte sort cap) and the octree rebuild read such an extent
+  # in pieces of at most 1 MiB, each a whole number of points. A single chunk (max_depth = 0)
+  # under an 8 MiB RAM budget spills extents of several MiB: every point must come back once and
+  # unchanged.
+  f = system.file("extdata", "bcts", "bcts_1.laz", package = "lasR")
+  skip_if(f == "", "bcts tiles not available")
+
+  vars = c("LASR_COPC_RAM_BUDGET", "LASR_COPC_MAX_SORT_MEMORY")
+  old = Sys.getenv(vars, unset = NA)
+  on.exit({
+    for (v in vars) if (is.na(old[[v]])) Sys.unsetenv(v) else do.call(Sys.setenv, as.list(old[v]))
+  }, add = TRUE)
+  Sys.setenv(LASR_COPC_RAM_BUDGET = as.character(8L * 1024L * 1024L), LASR_COPC_MAX_SORT_MEMORY = "1")
+
+  o = tempfile(fileext = ".copc.laz")
+  on.exit(unlink(o), add = TRUE)
+  out = copc_debug_output(exec(reader() + write_copc(o, experimental_writer = TRUE, max_depth = 0), on = f))
+  expect_length(grep("exceeding the sort-buffer cap", out), 1L)
+
+  points = function(file)
+  {
+    d = exec(callback(function(data) data, expose = "xyzi", no_las_update = TRUE), on = file)
+    d = d[order(d$X, d$Y, d$Z, d$Intensity), c("X", "Y", "Z", "Intensity")]
+    rownames(d) = NULL
+    d
+  }
+  expect_equal(points(o), points(f))
+})
+
 test_that("write_copc merges files that do not share a scale or an offset",
 {
   # A merged output stores every point on the scale and offset of the first file. A point of a

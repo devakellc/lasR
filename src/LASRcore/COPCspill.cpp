@@ -664,10 +664,11 @@ bool COPCspill::stream_octant(const std::vector<EPTkey>& leaves,
 {
   if (poisoned) return false;
 
-  // Stack-stable scratch buffer reused across spilled extents. Sized to
-  // typical extent (write_buf_size, ~64 KB) and grown only if a single
-  // extent exceeds it. Avoids per-extent malloc.
+  // Scratch buffer reused across spilled extents, grown to the largest piece
+  // read: an extent is read in pieces of at most STREAM_PIECE_BYTES, each a
+  // whole number of points. Avoids per-extent malloc.
   std::vector<U8> extent_buf;
+  const std::size_t piece_max = std::max<std::size_t>(1, STREAM_PIECE_BYTES / point_size) * point_size;
 
   // Mirror of read_octant's byte_count guard: track emitted points and
   // verify each spilled extent is a whole multiple of point_size. A
@@ -729,27 +730,34 @@ bool COPCspill::stream_octant(const std::vector<EPTkey>& leaves,
                + spill_log_path);
           return false;
         }
-        if (e.byte_size > extent_buf.size()) extent_buf.resize(e.byte_size);
-        if (spill_seek64(spill_log_handle, (std::int64_t)e.offset, SEEK_SET) != 0)
+        for (std::size_t done = 0; done < e.byte_size; )
         {
-          fail("stream_octant: fseek failed in spill log " + spill_log_path);
-          return false;
-        }
-        std::size_t got = std::fread(extent_buf.data(), 1, e.byte_size, spill_log_handle);
-        if (got != e.byte_size)
-        {
-          fail("stream_octant: short read from spill log " + spill_log_path);
-          return false;
-        }
-        const U64 n_in_extent = e.byte_size / point_size;
-        for (U64 i = 0; i < n_in_extent; ++i)
-        {
-          if (!fn(extent_buf.data() + i * point_size))
+          const std::size_t n = std::min(piece_max, (std::size_t)e.byte_size - done);
+          if (n > extent_buf.size()) extent_buf.resize(n);
+          // Seek for every piece: `fn` may write to another spill, never to
+          // this one, but the position is not ours to assume across calls.
+          if (spill_seek64(spill_log_handle, (std::int64_t)(e.offset + done), SEEK_SET) != 0)
           {
-            fail("stream_octant: callback aborted");
+            fail("stream_octant: fseek failed in spill log " + spill_log_path);
             return false;
           }
-          ++emitted;
+          std::size_t got = std::fread(extent_buf.data(), 1, n, spill_log_handle);
+          if (got != n)
+          {
+            fail("stream_octant: short read from spill log " + spill_log_path);
+            return false;
+          }
+          const U64 n_in_piece = n / point_size;
+          for (U64 i = 0; i < n_in_piece; ++i)
+          {
+            if (!fn(extent_buf.data() + i * point_size))
+            {
+              fail("stream_octant: callback aborted");
+              return false;
+            }
+            ++emitted;
+          }
+          done += n;
         }
       }
     }

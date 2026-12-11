@@ -43,6 +43,11 @@ public:
   static constexpr U64 DEFAULT_WRITE_BUF_BUDGET = 128ULL * 1024 * 1024;
   static constexpr U32 DEFAULT_WRITE_BUF_SIZE   = 64u * 1024u;
   static constexpr U32 DEFAULT_CHECK_CADENCE    = 4096u;
+  // stream_octant() reads a spilled extent in pieces of at most this many
+  // bytes: a cell spilled from RAM is one extent as large as the cell was,
+  // up to the whole RAM budget, and reading it at once would allocate as
+  // much again.
+  static constexpr U32 STREAM_PIECE_BYTES       = 1024u * 1024u;
 
   COPCspill(const std::string& output_path,
             U32 point_record_size,
@@ -75,9 +80,9 @@ public:
   // leaf order as read_octant(). Avoids buffering the whole octant in RAM —
   // used by the writer's skip-sort fallback when a chunk would exceed the
   // sort-buffer cap. The pointer passed to `fn` is valid only for the
-  // duration of the call (it points into a per-extent scratch buffer or
-  // directly into the cell's RAM). Return false from `fn` to abort; the
-  // method then fails and returns false.
+  // duration of the call (it points into a scratch buffer of at most
+  // STREAM_PIECE_BYTES or directly into the cell's RAM). Return false from
+  // `fn` to abort; the method then fails and returns false.
   // expected_points must equal sum(cell.point_count) over `leaves` —
   // mirrors read_octant's byte_count guard. Catches spill/extents
   // bookkeeping drift that would otherwise produce a chunk with fewer
