@@ -364,3 +364,99 @@ test_that("the messages of the worker threads are printed before a checkpointed 
   expect_length(files, 6L)
   expect_equal(sum(grepl("keep_latest: GPS week time", printed)), 6L)
 })
+
+# Three copies of one file overlap completely: read as a spatial collection every chunk holds the
+# points of the three; read as independent files a chunk holds the points of its own file only.
+checkpoint_exec_independent <- function(pipeline, f, independent_files = TRUE, resume = FALSE)
+{
+  ncores <- if (has_omp_support()) concurrent_files(2) else sequential()
+  exec(pipeline, on = f$files, with = list(independent_files = independent_files,
+       checkpoint = f$state, resume = resume, ncores = ncores, noread = TRUE))
+}
+
+test_that("independent files are one checkpointed chunk each and resume identically", {
+  f <- checkpoint_fixture()
+  on.exit(unlink(f$root, recursive = TRUE))
+  count <- function(path) exec(summarise(), on = path, ncores = sequential())$npoints
+  reference <- file.path(f$root, "reference")
+  dir.create(reference)
+  expected <- exec(write_las(file.path(reference, "*.las")), on = f$files, independent_files = TRUE,
+                   ncores = sequential(), noread = TRUE)
+  first <- checkpoint_exec_independent(write_las(f$output), f)
+  expect_equal(basename(first), paste0("tile", 1:3, ".las"))
+  expect_equal(unname(tools::md5sum(first)), unname(tools::md5sum(expected)))
+  expect_equal(vapply(first, count, numeric(1), USE.NAMES = FALSE), rep(count(f$files[1]), 3))
+
+  # The mode is part of the recorded plan, nothing is sized on the memory, no chunk has neighbours
+  manifest <- paste(readLines(file.path(f$state, "manifest.json")), collapse = "\n")
+  expect_match(manifest, "\"independent_files\": true", fixed = TRUE)
+  expect_match(manifest, "\"auto_chunk\": null", fixed = TRUE)
+  neighbourless <- gregexpr("\"neighbour_files\": []", manifest, fixed = TRUE)[[1]]
+  expect_length(neighbourless[neighbourless > 0], 3L)
+
+  # A resume plans the same chunks: it reuses the intact outputs and recomputes the missing one
+  stamps <- file.info(first)$mtime
+  unlink(first[2])
+  resumed <- checkpoint_exec_independent(write_las(f$output), f, resume = TRUE)
+  expect_identical(resumed, first)
+  expect_equal(unname(tools::md5sum(resumed)), unname(tools::md5sum(expected)))
+  expect_identical(file.info(first[-2])$mtime, stamps[-2])
+  expect_length(list.files(file.path(f$state, "completed")), 3L)
+})
+
+test_that("a resume in the other independent_files mode is refused before it touches the job", {
+  f <- checkpoint_fixture()
+  on.exit(unlink(f$root, recursive = TRUE))
+  for (independent_files in c(TRUE, FALSE))
+  {
+    f$state <- file.path(f$root, paste0("state-", independent_files))
+    output <- file.path(f$root, paste0("output-", independent_files))
+    dir.create(output)
+    make_pipeline <- function() write_las(file.path(output, "*.las"))
+    first <- checkpoint_exec_independent(make_pipeline(), f, independent_files)
+    unlink(first[2])
+    checksums <- tools::md5sum(first[-2])
+    stamps <- file.info(first[-2])$mtime
+    receipts <- list.files(file.path(f$state, "completed"))
+    expect_error(checkpoint_exec_independent(make_pipeline(), f, !independent_files, resume = TRUE),
+                 "inputs, pipeline, chunk plan or processing settings changed", fixed = TRUE)
+    expect_false(file.exists(first[2]))
+    expect_identical(tools::md5sum(first[-2]), checksums)
+    expect_identical(file.info(first[-2])$mtime, stamps)
+    expect_identical(list.files(file.path(f$state, "completed")), receipts)
+    # In the recorded mode it resumes
+    expect_identical(checkpoint_exec_independent(make_pipeline(), f, independent_files, resume = TRUE), first)
+  }
+})
+
+test_that("independent_files refusals come before a checkpoint is created or locked", {
+  f <- checkpoint_fixture(2L)
+  on.exit(unlink(f$root, recursive = TRUE))
+  refused <- function(pipeline, message, on = f$files, resume = FALSE, ...)
+    expect_error(exec(pipeline, on = on, with = list(independent_files = TRUE, checkpoint = f$state,
+                      resume = resume, ncores = sequential(), noread = TRUE, ...)), message, fixed = TRUE)
+  refused(keep_latest(res = 2) + write_las(f$output), "keep_latest compares the acquisitions that share a chunk")
+  aoi <- "POLYGON((0 0, 1e7 0, 1e7 1e7, 0 1e7, 0 0))"
+  refused(reader_polygons(aoi) + write_las(f$output), "independent_files cannot be combined with spatial-query readers")
+  same <- file.path(f$root, c("2023", "2024"), "tile.las")
+  for (i in seq_along(same))
+  {
+    dir.create(dirname(same[i]))
+    file.copy(f$files[i], same[i])
+  }
+  refused(write_las(f$output), "would both write", on = same)
+  refused(write_las(f$output), "independent_files requires buffer = 0 and chunk = 0", buffer = 1)
+  expect_false(dir.exists(f$state))
+  expect_length(list.files(dirname(f$output)), 0L)
+
+  # A resume is refused before it takes the lock: the lock file is not even created again
+  first <- checkpoint_exec_independent(write_las(f$output), f)
+  lock <- file.path(f$state, "lock")
+  expect_true(file.exists(lock))
+  unlink(lock)
+  manifest <- tools::md5sum(file.path(f$state, "manifest.json"))
+  refused(keep_latest(res = 2) + write_las(f$output), "keep_latest compares", resume = TRUE)
+  expect_false(file.exists(lock))
+  expect_identical(tools::md5sum(file.path(f$state, "manifest.json")), manifest)
+  expect_identical(checkpoint_exec_independent(write_las(f$output), f, resume = TRUE), first)
+})

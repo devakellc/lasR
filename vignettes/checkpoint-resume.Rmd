@@ -156,6 +156,11 @@ Supported operations include the following:
 
 - Reading by file, or through spatial queries with `reader_circles()`,
   `reader_rectangles()`, and `reader_polygons()` and its area of interest.
+- Independent files (`independent_files = TRUE` in R, `set_independent_files(True)`
+  in Python): each input file is one chunk, read without its neighbours and never
+  sized on the memory. What that mode refuses (spatial queries, an area of
+  interest, `keep_latest()`, inputs that would write the same output) is refused
+  before the checkpoint directory is created or locked.
 - Ground classification with CSF, PTD, or IPF, and noise classification with IVF
   or SOR.
 - Deterministic reader and point filters, attribute edits, point sorting,
@@ -232,6 +237,8 @@ A resume must match the original job's:
 - Input paths and complete file contents, including the VPC catalog when used.
 - Ordered pipeline stages, their parameters, connections, and output paths.
 - Chunk plan, spatial queries, buffering, and chunks selected for processing.
+- Whether the input files are processed independently (`independent_files`): a
+  resume in the other mode is refused.
 - Processing strategy and core counts.
 - Loaded engine binary and GDAL version. Matching package version numbers alone
   are insufficient; rebuilding or upgrading the engine can invalidate a job.
@@ -243,7 +250,8 @@ names depend on the memory found at start. The first run records what it sized
 the chunks on, and a resume rebuilds the same chunks from that record, whatever
 memory it finds. A resume on less memory than the first run therefore processes
 chunks planned for more. To choose the chunks yourself, query smaller regions,
-or set `chunk` with an area of interest.
+or set `chunk` with an area of interest. Independent files are one chunk each
+and are never sized on the memory.
 
 All input files are read for checksums on every start. Completed output files
 are also read and checked before they are reused. This catches content changes

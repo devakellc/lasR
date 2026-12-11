@@ -170,7 +170,12 @@ result = make_pipeline(resume=True).execute(inputs)
 Resume returns the complete ordered file results, including files from chunks
 completed earlier. Missing or modified outputs cause the whole chunk to run
 again. Keep input contents, paths, pipeline settings, chunking, buffering,
-processing strategy, core counts, engine binary, and GDAL version unchanged.
+`set_independent_files()`, processing strategy, core counts, engine binary, and
+GDAL version unchanged.
+
+With `set_independent_files(True)` each input file is one chunk, never sized on
+the available memory, and a resume with the other setting is refused. What that
+mode refuses is refused before the checkpoint directory is created or locked.
 
 This initial scope supports local LAS/LAZ/COPC/PCD inputs and local VPC catalogs,
 read by file or through spatial queries, including `reader_polygons()`.

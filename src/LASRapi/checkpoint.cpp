@@ -243,6 +243,11 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   const std::string directory = local_path(options.at("checkpoint"));
   const bool resume = options.value("resume", false);
   normalize_pipeline(stages);
+  // execute() hands a checkpointed run over before it resolves independent_files: it is resolved
+  // here the same way. It then sits in the build_catalog stage, which the engine reads and the
+  // plan a resume compares records, so a resume in the other mode is refused. This check and the
+  // parser's refusals of the mode come before anything is created or locked.
+  if (!resolve_independent_files(options, stages[0])) throw std::invalid_argument(last_error);
 
   Engine pipeline;
   if (!pipeline.parse(stages, options.value("progress", false))) fail(last_error);
@@ -293,9 +298,10 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
     if (!manifest.contains("auto_chunk")) fail("invalid checkpoint manifest");
     sizing = manifest["auto_chunk"];
   }
-  else
+  else if (!catalog->get_independent_files())
   {
-    // The chunks held at once are the concurrent files, as in execute().
+    // The chunks held at once are the concurrent files, as in execute(). An independent file is
+    // one job whatever the memory (see execute()): such a run records that nothing was sized.
     AutoChunk measured = auto_chunk(pipeline, std::min(outer, available_threads()), memory);
     if (measured.sized)
       sizing = {{"budget", measured.budget}, {"bytes_per_point", measured.bytes_per_point},

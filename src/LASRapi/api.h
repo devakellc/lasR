@@ -213,6 +213,12 @@ struct AutoChunk
 
 AutoChunk auto_chunk(const Engine& pipeline, int concurrent_chunks, unsigned long long memory = 0);
 
+// independent_files is a processing option and an option of the build_catalog stage, where the
+// engine reads it: the processing option wins and is written into the stage. Returns false, with
+// last_error set, if it comes with a buffer or a chunk size. execute() and execute_checkpoint()
+// both resolve it here, so a checkpointed run reads it as a run without checkpoint does
+bool resolve_independent_files(const nlohmann::json& processing_options, nlohmann::json& build_catalog);
+
 PipelineInfo pipeline_info(const std::string& config_file);
 
 Pipeline add_attribute(std::string data_type, std::string name, std::string description, double scale = 1, double offset = 0);

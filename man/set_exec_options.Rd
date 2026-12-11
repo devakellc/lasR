@@ -106,6 +106,9 @@ Supported operations include common classification stages, deterministic
 filters, \code{keep_latest()}, triangulation, normalization, raster processing, and
 file writers, read by file or through spatial queries, including the area of
 interest of \code{reader_polygons()}.
+With \code{independent_files = TRUE} each input file is one chunk, which is never
+sized on the memory; what that mode refuses is refused before the checkpoint
+directory is created or locked.
 Unsupported stages are rejected before output files are created. These include
 callbacks, summaries and other in-memory results, external raster or matrix
 loading, stochastic sampling or filters, and tree stages with shared identifiers
@@ -115,8 +118,9 @@ and settings found when a chunk is processed. Remote inputs, EPT endpoints, alon
 or mixed with LAS files, and shared merged outputs or mosaics are unsupported.
 
 Resume requires the same engine binary and GDAL version, input contents and
-paths, pipeline and output paths, chunking, buffering, core counts, and processing
-strategy. Rebuilding an equivalent pipeline is supported. Inputs and completed
+paths, pipeline and output paths, chunking, buffering, \code{independent_files}, core
+counts, and processing strategy: a resume with another \code{independent_files} value
+is refused. Rebuilding an equivalent pipeline is supported. Inputs and completed
 outputs are checksummed on every start; a missing or modified output causes its
 entire chunk to run again. Keep inputs and the runtime unchanged during a job.
 The memory may change: chunks sized on it are rebuilt from the record of the

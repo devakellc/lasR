@@ -29,8 +29,9 @@
 #'
 #' After an interruption, rebuild the same pipeline and use the same checkpoint
 #' with `resume = TRUE`. Input contents and paths, output paths, pipeline settings,
-#' chunking, buffering, processing strategy, core counts, engine binary, and GDAL
-#' version must remain unchanged. Rebuilt stage identifiers do not prevent reuse.
+#' chunking, buffering, `independent_files`, processing strategy, core counts,
+#' engine binary, and GDAL version must remain unchanged. Rebuilt stage identifiers
+#' do not prevent reuse.
 #' Completed chunks are reused only after their output checksums are verified;
 #' unfinished chunks and chunks with missing or modified outputs run again.
 #' Chunks that are sized on the available memory (spatial queries without `chunk`)
@@ -440,6 +441,9 @@ parse_options = function(on, with, ...)
 #' filters, `keep_latest()`, triangulation, normalization, raster processing, and
 #' file writers, read by file or through spatial queries, including the area of
 #' interest of `reader_polygons()`.
+#' With `independent_files = TRUE` each input file is one chunk, which is never
+#' sized on the memory; what that mode refuses is refused before the checkpoint
+#' directory is created or locked.
 #' Unsupported stages are rejected before output files are created. These include
 #' callbacks, summaries and other in-memory results, external raster or matrix
 #' loading, stochastic sampling or filters, and tree stages with shared identifiers
@@ -449,8 +453,9 @@ parse_options = function(on, with, ...)
 #' or mixed with LAS files, and shared merged outputs or mosaics are unsupported.
 #'
 #' Resume requires the same engine binary and GDAL version, input contents and
-#' paths, pipeline and output paths, chunking, buffering, core counts, and processing
-#' strategy. Rebuilding an equivalent pipeline is supported. Inputs and completed
+#' paths, pipeline and output paths, chunking, buffering, `independent_files`, core
+#' counts, and processing strategy: a resume with another `independent_files` value
+#' is refused. Rebuilding an equivalent pipeline is supported. Inputs and completed
 #' outputs are checksummed on every start; a missing or modified output causes its
 #' entire chunk to run again. Keep inputs and the runtime unchanged during a job.
 #' The memory may change: chunks sized on it are rebuilt from the record of the

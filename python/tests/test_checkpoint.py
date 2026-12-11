@@ -397,6 +397,142 @@ print("UNEXPECTED_WRITE_SUCCESS", flush=True)
         self.assertEqual([self.point_count(path) for path in resumed],
                          [expected_count] * len(files))
 
+    def independent_pipeline(self, resume=False, independent=True, state=None, output=None):
+        pipeline = pylasr.write_las(str((output or self.outputs) / "*.laz"))
+        if pylasr.has_omp_support():
+            pipeline.set_concurrent_files_strategy(2)
+        else:
+            pipeline.set_sequential_strategy()
+        pipeline.set_progress(False)
+        pipeline.set_independent_files(independent)
+        pipeline.set_checkpoint(str(state or self.state), resume=resume)
+        return pipeline
+
+    def write_config(self, pipeline, files, name="pipeline.json"):
+        pipeline.set_files(files)
+        path = self.root / name
+        pipeline.write_json(str(path))
+        return path, json.loads(path.read_text())
+
+    def test_independent_files_are_one_chunk_each_and_resume_identically(self):
+        # These copies overlap completely: an independent chunk holds its own file only.
+        files = self.make_inputs()
+        count = self.point_count(files[0])
+        first = self.written_files(self.independent_pipeline().execute(files))
+        self.assert_same_files(first, [self.outputs / f"tile_{i:02d}.laz"
+                                       for i in range(len(files))])
+        self.assertEqual([self.point_count(path) for path in first], [count] * len(files))
+
+        # The mode is part of the recorded plan; nothing is sized on the memory.
+        manifest = json.loads((self.state / "manifest.json").read_text())
+        self.assertIsNone(manifest["auto_chunk"])
+        self.assertIs(manifest["plan"]["pipeline"][0]["independent_files"], True)
+        chunks = manifest["plan"]["chunks"]
+        self.assertEqual([[Path(path).name for path in chunk["main_files"]] for chunk in chunks],
+                         [[Path(path).name] for path in files])
+        self.assertEqual([chunk["neighbour_files"] for chunk in chunks], [[]] * len(files))
+        self.assertEqual([chunk["buffer"] for chunk in chunks], [0] * len(files))
+
+        # A resume plans the same chunks: intact outputs are reused, the missing one recomputed.
+        kept = [first[0], first[2]]
+        original = self.snapshot(kept, age=True)
+        os.remove(first[1])
+        resumed = self.written_files(self.independent_pipeline(resume=True).execute(files))
+        self.assertEqual(resumed, first)
+        self.assertEqual(self.snapshot(kept), original)
+        self.assertEqual([self.point_count(path) for path in resumed], [count] * len(files))
+
+        # The other mode plans other chunks: refused before anything is touched.
+        os.remove(first[1])
+        receipts = sorted(path.name for path in (self.state / "completed").glob("*.json"))
+        with self.assertRaisesRegex(ValueError, "inputs, pipeline.*changed"):
+            self.independent_pipeline(resume=True, independent=False).execute(files)
+        self.assertEqual(self.snapshot(kept), original)
+        self.assertFalse(Path(first[1]).exists())
+        self.assertEqual(sorted(path.name for path in (self.state / "completed").glob("*.json")),
+                         receipts)
+
+        # And so is a resume in independent mode of a job that was not.
+        state = self.root / "spatial-checkpoint"
+        output = self.root / "spatial-output"
+        output.mkdir()
+        spatial = self.written_files(
+            self.independent_pipeline(independent=False, state=state, output=output).execute(files))
+        self.assertEqual([self.point_count(path) for path in spatial], [count * len(files)] * len(files))
+        with self.assertRaisesRegex(ValueError, "inputs, pipeline.*changed"):
+            self.independent_pipeline(resume=True, state=state, output=output).execute(files)
+
+    def test_independent_files_set_in_json_processing_are_checkpointed(self):
+        files = self.make_inputs()
+        count = self.point_count(files[0])
+        path, config = self.write_config(self.independent_pipeline(), files)
+        # A hand-written configuration may set the option in 'processing' only.
+        self.assertIs(config["processing"]["independent_files"], True)
+        del config["pipeline"][0]["independent_files"]
+        path.write_text(json.dumps(config))
+        first = self.written_files(pylasr.execute(str(path)))
+        self.assertEqual([self.point_count(path) for path in first], [count] * len(files))
+        manifest = json.loads((self.state / "manifest.json").read_text())
+        self.assertIs(manifest["plan"]["pipeline"][0]["independent_files"], True)
+
+        # 'processing' wins over the catalog stage, as without a checkpoint: this is the other mode.
+        config["processing"]["resume"] = True
+        config["processing"]["independent_files"] = False
+        config["pipeline"][0]["independent_files"] = True
+        path.write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError, "inputs, pipeline.*changed"):
+            pylasr.execute(str(path))
+
+        # Set in the catalog stage only, it is the recorded mode.
+        del config["processing"]["independent_files"]
+        path.write_text(json.dumps(config))
+        self.assertEqual(self.written_files(pylasr.execute(str(path))), first)
+
+    def test_independent_files_refusals_come_before_the_checkpoint(self):
+        files = self.make_inputs(2)
+        refused = [
+            (pylasr.keep_latest(res=2.0) + pylasr.write_las(str(self.outputs / "*.laz")),
+             "keep_latest compares the acquisitions that share a chunk"),
+            (pylasr.reader_polygons(aoi="POLYGON((0 0, 1e7 0, 1e7 1e7, 0 1e7, 0 0))")
+             + pylasr.write_las(str(self.outputs / "*.laz")),
+             "independent_files cannot be combined with spatial-query readers"),
+        ]
+        for pipeline, message in refused:
+            with self.subTest(message=message):
+                pipeline.set_sequential_strategy()
+                pipeline.set_independent_files(True)
+                pipeline.set_checkpoint(str(self.state))
+                with self.assertRaisesRegex(ValueError, message):
+                    pipeline.execute(files)
+                self.assertFalse(self.state.exists())
+
+        # A buffer or a chunk size given in 'processing' only, as a hand-written configuration can.
+        for option in ["buffer", "chunk"]:
+            with self.subTest(option=option):
+                path, config = self.write_config(self.independent_pipeline(), files, f"{option}.json")
+                config["processing"][option] = 1
+                path.write_text(json.dumps(config))
+                with self.assertRaisesRegex(ValueError, "independent_files requires buffer = 0 and chunk = 0"):
+                    pylasr.execute(str(path))
+                self.assertFalse(self.state.exists())
+        self.assertEqual(list(self.outputs.iterdir()), [])
+
+        # A resume is refused before it takes the lock: the lock file is not even created again.
+        first = self.written_files(self.independent_pipeline().execute(files))
+        lock = self.state / "lock"
+        self.assertTrue(lock.exists())
+        lock.unlink()
+        manifest = (self.state / "manifest.json").read_bytes()
+        pipeline = pylasr.keep_latest(res=2.0) + pylasr.write_las(str(self.outputs / "*.laz"))
+        pipeline.set_sequential_strategy()
+        pipeline.set_independent_files(True)
+        pipeline.set_checkpoint(str(self.state), resume=True)
+        with self.assertRaisesRegex(ValueError, "keep_latest compares"):
+            pipeline.execute(files)
+        self.assertFalse(lock.exists())
+        self.assertEqual((self.state / "manifest.json").read_bytes(), manifest)
+        self.assertEqual(self.written_files(self.independent_pipeline(resume=True).execute(files)), first)
+
 
 if __name__ == "__main__":
     unittest.main()

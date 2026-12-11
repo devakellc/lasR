@@ -71,6 +71,21 @@ AutoChunk auto_chunk(const Engine& pipeline, int concurrent_chunks, unsigned lon
   return sizing;
 }
 
+bool resolve_independent_files(const nlohmann::json& processing_options, nlohmann::json& build_catalog)
+{
+  bool independent_files = processing_options.value("independent_files",
+      build_catalog.value("independent_files", false));
+  build_catalog["independent_files"] = independent_files;
+
+  if (independent_files && (processing_options.value("buffer", 0.0) != 0 || processing_options.value("chunk", 0.0) != 0))
+  {
+    last_error = "independent_files requires buffer = 0 and chunk = 0";
+    return false;
+  }
+
+  return true;
+}
+
 ReturnType execute(const std::string& config_file)
 {
   // Open the JSON file
@@ -114,7 +129,6 @@ ReturnType execute(const std::string& config_file)
   std::string strategy = processing_options.value("strategy", "concurrent-points");
   bool progrss = processing_options.value("progress", true);
   bool verbose = processing_options.value("verbose", false);
-  double chunk_size = processing_options.value("chunk", 0.0);
 
   // Optional log files
   std::string progress_file = processing_options.value("progress_file", "");
@@ -160,14 +174,11 @@ ReturnType execute(const std::string& config_file)
     json_pipeline.insert(json_pipeline.begin(), build_catalog);
   }
 
-  bool independent_files = processing_options.value("independent_files",
-      json_pipeline[0].value("independent_files", false));
-  if (independent_files && (processing_options.value("buffer", 0.0) != 0 || chunk_size != 0))
+  if (!resolve_independent_files(processing_options, json_pipeline[0]))
   {
     if (flog) fclose(flog);
-    throw std::invalid_argument("independent_files requires buffer = 0 and chunk = 0");
+    throw std::invalid_argument(last_error);
   }
-  json_pipeline[0]["independent_files"] = independent_files;
 
   // Check some multithreading stuff
   if (ncpu[0] > available_threads())

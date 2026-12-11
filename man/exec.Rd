@@ -42,8 +42,9 @@ Outputs must be outside the checkpoint directory and directories passed as input
 
 After an interruption, rebuild the same pipeline and use the same checkpoint
 with \code{resume = TRUE}. Input contents and paths, output paths, pipeline settings,
-chunking, buffering, processing strategy, core counts, engine binary, and GDAL
-version must remain unchanged. Rebuilt stage identifiers do not prevent reuse.
+chunking, buffering, \code{independent_files}, processing strategy, core counts,
+engine binary, and GDAL version must remain unchanged. Rebuilt stage identifiers
+do not prevent reuse.
 Completed chunks are reused only after their output checksums are verified;
 unfinished chunks and chunks with missing or modified outputs run again.
 Chunks that are sized on the available memory (spatial queries without \code{chunk})
