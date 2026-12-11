@@ -120,6 +120,11 @@ attribute requirements in supported metrics, filters, and stages against each
 available input schema. A field present in one file does not establish its
 presence in every file.
 
+`add_extrabytes()` cannot add an attribute that exists with another definition:
+the plan reports an `attribute_collision` error, as execution fails.
+`add_rgb()` on an input that already has colours succeeds and keeps them, so
+the plan reports an `attribute_exists` warning instead.
+
 A collection in several coordinate reference systems is read as execution
 reads it, each file in its own CRS, and produces a `mixed_crs` warning: only
 `transform_crs()` reprojects coordinates. Missing CRS information

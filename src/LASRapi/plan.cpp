@@ -383,12 +383,7 @@ std::vector<Attribute> additions(const json& s)
     static const std::map<std::string, AttributeType> types = {{"uchar", UINT8}, {"char", INT8}, {"ushort", UINT16}, {"short", INT16}, {"uint", UINT32}, {"int", INT32}, {"uint64", UINT64}, {"int64", INT64}, {"float", FLOAT}, {"double", DOUBLE}};
     attrs.emplace_back(s.at("name"), types.at(s.at("data_type")), s.value("scale", 1.0), s.value("offset", 0.0), s.at("description"));
   }
-  if (name == "add_rgb")
-  {
-    attrs.emplace_back("R", INT16, 0, 0, "Red channel");
-    attrs.emplace_back("G", INT16, 0, 0, "Green channel");
-    attrs.emplace_back("B", INT16, 0, 0, "Blue channe");
-  }
+  if (name == "add_rgb") attrs = PointCloud::rgb_attributes();
   if (name == "svd")
   {
     std::string features = s.value("features", "");
@@ -444,6 +439,13 @@ void inspect_schema(const json& s, json& stage, std::vector<Input>& inputs, Repo
     {
       const auto* old = input.schema.find_attribute(a.name);
       const std::string alias = map_attribute(a.name);
+      if (name == "add_rgb" && old && *old != a)
+      {
+        // PointCloud::add_rgb() succeeds on a cloud that has colours: PointCloud::add_attributes()
+        // stops at the first attribute that exists with another definition and keeps it
+        report.add("warning", "attribute_exists", "add_rgb stops at the attribute '" + a.name + "' of the input, which is kept as it is", index, name, input.path, a.name);
+        break;
+      }
       if ((old && *old != a) || (name == "add_attribute" && alias != a.name && input.schema.has_attribute(alias)))
         report.add("error", "attribute_collision", "Cannot add conflicting attribute '" + a.name + "'", index, name, input.path, a.name);
       else if (!old) input.schema.add_attribute(a);

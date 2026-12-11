@@ -351,6 +351,25 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertEqual(pylasr.transform_crs(32617).plan()["status"], "incomplete")
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_add_rgb_on_coloured_input_is_planned_as_a_noop(self):
+        coloured = self.root / "coloured.las"
+        (pylasr.add_rgb() + pylasr.write_las(str(coloured))).execute(self.input_file)
+        # Execution keeps the colours of the file and succeeds
+        again = self.root / "again.las"
+        (pylasr.add_rgb() + pylasr.write_las(str(again))).execute(str(coloured))
+        self.assertTrue(again.is_file())
+
+        pipeline = pylasr.add_rgb() + pylasr.summarise(metrics=["R_mean"])
+        report = pipeline.plan(str(coloured))
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertFalse(self.diagnostics(report, "attribute_collision"))
+        existing = self.diagnostics(report, "attribute_exists", "warning")
+        self.assertEqual(len(existing), 1)
+        self.assertEqual(existing[0]["stage"], "add_rgb")
+        report = pipeline.plan(self.input_file)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertFalse(self.diagnostics(report, "attribute_exists"))
+
 
 if __name__ == "__main__":
     unittest.main()

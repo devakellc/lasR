@@ -754,3 +754,31 @@ test_that("transform_crs is planned with the refusals of its stage",
   expect_identical(report$status, "valid")
   expect_setequal(list.files(directory), c("described.las", "dtm.tif", "written"))
 })
+
+test_that("add_rgb on an input that already has colours is planned as the no-op it is",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  coloured <- file.path(directory, "coloured.las")
+  exec(add_rgb() + write_las(coloured), on = plan_fixture(), ncores = sequential())
+
+  # Execution keeps the colours of the file and succeeds
+  again <- file.path(directory, "again.las")
+  exec(add_rgb() + write_las(again), on = coloured, ncores = sequential())
+  expect_true(all(c("R", "G", "B") %in% names(read_las(again))))
+
+  pipeline <- add_rgb() + summarise(metrics = "R_mean")
+  report <- pipeline_plan(pipeline, on = coloured)
+  expect_identical(report$status, "valid")
+  expect_length(plan_diagnostics(report, "attribute_collision"), 0L)
+  existing <- plan_diagnostics(report, "attribute_exists", "warning")
+  expect_length(existing, 1L)
+  expect_identical(existing[[1]]$stage, "add_rgb")
+  expect_identical(validate_pipeline(pipeline, on = coloured, stop_on_error = TRUE)$status,
+                   "valid")
+
+  # Without colours in the input the stage still adds them
+  report <- pipeline_plan(pipeline, on = plan_fixture())
+  expect_identical(report$status, "valid")
+  expect_length(plan_diagnostics(report, "attribute_exists"), 0L)
+})
