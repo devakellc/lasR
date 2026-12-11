@@ -180,9 +180,8 @@ test_that("remote EPT under concurrent_files matches sequential",
 
   url <- paste0("http://127.0.0.1:", port, "/ept.json")
 
-  ans_seq <- exec(reader() + summarise(), on = url, ncores = sequential())
-  ans_par <- exec(reader() + summarise(), on = url,
-                  ncores = concurrent_files(4))
+  ans_seq <- with_strategy(sequential(), exec(reader() + summarise(), on = url))
+  ans_par <- with_strategy(concurrent_files(4), exec(reader() + summarise(), on = url))
 
   expect_gt(ans_seq$npoints, 0)
   expect_equal(ans_par$npoints, ans_seq$npoints)

@@ -170,10 +170,8 @@ ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
 test_that("EPT parallel full read equals serial full read",
 {
   skip_if_not(has_omp_support())
-  par <- exec(reader() + summarise(), on = ept,
-              ncores = concurrent_files(4))
-  ser <- exec(reader() + summarise(), on = ept,
-              ncores = sequential())
+  par <- with_strategy(concurrent_files(4), exec(reader() + summarise(), on = ept))
+  ser <- with_strategy(sequential(), exec(reader() + summarise(), on = ept))
   expect_equal(par$npoints, ser$npoints)
   expect_equal(par$z_histogram, ser$z_histogram)
 })
@@ -182,8 +180,8 @@ test_that("EPT parallel spatial query equals serial spatial query",
 {
   skip_if_not(has_omp_support())
   q <- reader_rectangles(273360, 5274360, 273490, 5274490)
-  par <- exec(q + summarise(), on = ept, ncores = concurrent_files(4))
-  ser <- exec(q + summarise(), on = ept, ncores = sequential())
+  par <- with_strategy(concurrent_files(4), exec(q + summarise(), on = ept))
+  ser <- with_strategy(sequential(), exec(q + summarise(), on = ept))
   expect_equal(par$npoints, ser$npoints)
   expect_equal(par$z_histogram, ser$z_histogram)
 })
@@ -280,9 +278,8 @@ test_that("EPT per-chunk templated outputs do not depend on the parallel strateg
 
 test_that("EPT explicit chunk override produces correct results",
 {
-  ans_chunked <- exec(reader() + summarise(), on = ept, chunk = 100,
-                      ncores = sequential())
-  ans_seq <- exec(reader() + summarise(), on = ept, ncores = sequential())
+  ans_chunked <- with_strategy(sequential(), exec(reader() + summarise(), on = ept, chunk = 100))
+  ans_seq <- with_strategy(sequential(), exec(reader() + summarise(), on = ept))
   # Explicit `chunk` uses non-strict clipping (overlap-based), so a few
   # boundary points may be counted in more than one chunk. The override
   # must run successfully and yield a count within a small tolerance of
@@ -299,13 +296,11 @@ test_that("EPT env-var validation falls back gracefully",
   # warning() mechanism (project-wide convention in src/LASRcore/print.cpp),
   # so we capture stderr instead of relying on expect_warning().
   on.exit(Sys.unsetenv("LASR_EPT_PARTITIONS"), add = TRUE)
-  ser_npoints <- exec(reader() + summarise(), on = ept,
-                      ncores = sequential())$npoints
+  ser_npoints <- with_strategy(sequential(), exec(reader() + summarise(), on = ept))$npoints
   for (val in c("0", "-1", "foo", "99999")) {
     Sys.setenv(LASR_EPT_PARTITIONS = val)
     msg <- capture.output(
-      ans <- exec(reader() + summarise(), on = ept,
-                  ncores = concurrent_files(4)),
+      ans <- with_strategy(concurrent_files(4), exec(reader() + summarise(), on = ept)),
       type = "message")
     expect_match(paste(msg, collapse = "\n"),
                  "LASR_EPT_PARTITIONS")
@@ -340,10 +335,8 @@ test_that("EPT auto-partition gate matches all downgrade scenarios",
 test_that("EPT non-parallelizable pipeline still produces correct results",
 {
   skip_if_not(has_omp_support())
-  par <- exec(reader() + callback(function(data) data, expose = "*"),
-              on = ept, ncores = concurrent_files(4))
-  ser <- exec(reader() + callback(function(data) data, expose = "*"),
-              on = ept, ncores = sequential())
+  par <- with_strategy(concurrent_files(4), exec(reader() + callback(function(data) data, expose = "*"), on = ept))
+  ser <- with_strategy(sequential(), exec(reader() + callback(function(data) data, expose = "*"), on = ept))
   expect_equal(length(par), length(ser))
 })
 
@@ -689,8 +682,8 @@ test_that("EPT partition: rect AOI parallel read equals serial AOI read exactly"
   skip_if_not(has_omp_support())
   ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
   q <- reader_rectangles(273360, 5274360, 273640, 5274640)
-  par <- exec(q + summarise(), on = ept, ncores = concurrent_files(4))
-  ser <- exec(q + summarise(), on = ept, ncores = sequential())
+  par <- with_strategy(concurrent_files(4), exec(q + summarise(), on = ept))
+  ser <- with_strategy(sequential(), exec(q + summarise(), on = ept))
   expect_equal(par$npoints,     ser$npoints)
   expect_equal(par$z_histogram, ser$z_histogram)
 })
@@ -707,8 +700,7 @@ test_that("EPT auto-partition default target is 32 when LASR_EPT_PARTITIONS unse
     if (is.na(prev)) Sys.unsetenv("LASR_EPT_PARTITIONS") else Sys.setenv(LASR_EPT_PARTITIONS = prev)
   }, add = TRUE)
   Sys.unsetenv("LASR_EPT_PARTITIONS")
-  exec(q, on = ept, ncores = concurrent_files(16), verbose = TRUE,
-       log_file = logf, progress = FALSE)
+  with_strategy(concurrent_files(16), exec(q, on = ept, verbose = TRUE, log_file = logf, progress = FALSE))
   chunks <- as.integer(sub(".*Chunks: ([0-9]+).*", "\\1",
                            grep("Chunks:", readLines(logf), value = TRUE)[1]))
   insp32 <- lasR:::.APITEST$cpp_ept_partition_inspect(ept, 32, list(aoi))
@@ -774,8 +766,8 @@ test_that("EPT partition: thin AOI parallel read equals serial AOI read exactly"
   skip_if_not(has_omp_support())
   ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
   q <- reader_rectangles(273360, 5274495, 273640, 5274505)  # thin strip
-  par <- exec(q + summarise(), on = ept, ncores = concurrent_files(4))
-  ser <- exec(q + summarise(), on = ept, ncores = sequential())
+  par <- with_strategy(concurrent_files(4), exec(q + summarise(), on = ept))
+  ser <- with_strategy(sequential(), exec(q + summarise(), on = ept))
   expect_equal(par$npoints,     ser$npoints)
   expect_equal(par$z_histogram, ser$z_histogram)
 })
