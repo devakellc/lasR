@@ -368,6 +368,11 @@ ReturnType execute(const std::string& config_file)
     //R_CStackLimit = original_CStackLimit;
     //#endif
 
+    // The worker threads only queue their messages and the main thread prints them when it prints
+    // one of its own. It may not print anything from here (no progress bar, not verbose): print
+    // what is left now, or it would only show up with the next message of a later run.
+    flush_messages();
+
     progress.done(true);
 
     // closing log files

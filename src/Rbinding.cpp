@@ -4,6 +4,9 @@
 
 #include "api.h"
 #include "openmp.h"
+#include "print.h"
+
+#include <csignal>
 
 namespace Rcpp
 {
@@ -491,10 +494,50 @@ SEXP cpp_test2(std::vector<std::string> on)
   return execute(file);
 }
 
+/*
+ * Exists only to test the message queue of print.cpp. Each thread of a team of `ncores` queues `n`
+ * messages numbered in the order it queued them, every third one as a warning. With `with_main = false`
+ * the main thread queues nothing: it prints nothing while the team runs and everything is delivered
+ * by the flush. With `interrupt = true` an interrupt is pending when the flush starts, like after
+ * Ctrl-C: R jumps out of it at the next interrupt check of Rprintf (not on Windows, where a signal
+ * does not raise an interrupt). Returns the size of the team.
+ */
+SEXP cpp_test_print(int ncores, int n, bool with_main, bool interrupt)
+{
+  int threads = 1;
+
+  #pragma omp parallel num_threads(ncores)
+  {
+    int thread = omp_get_thread_num();
+
+    if (thread == 0) threads = omp_get_num_threads();
+
+    if (thread != 0 || with_main)
+    {
+      for (int i = 0 ; i < n ; i++)
+      {
+        if (i % 3 == 2)
+          ::warning("thread %d message %d\n", thread, i);
+        else
+          ::print("thread %d message %d\n", thread, i);
+      }
+    }
+  }
+
+  #ifndef _WIN32
+  if (interrupt) raise(SIGINT);
+  #endif
+
+  flush_messages();
+
+  return Rf_ScalarInteger(threads);
+}
+
 RCPP_MODULE(tests)
 {
   function("cpp_test1", &cpp_test1, "Test 1");
   function("cpp_test2", &cpp_test2, "Test 2");
+  function("cpp_test_print", &cpp_test_print, "Test of the message queue");
 }
 
 
