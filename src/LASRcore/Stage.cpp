@@ -20,6 +20,8 @@ Stage::Stage()
   qxmax = 0;
   qymax = 0;
   verbose = false;
+  inspection = false;
+  inspection_has_extent = true;
   circular = false;
   progress = nullptr;
   ncpu = 1;
@@ -48,6 +50,8 @@ Stage::Stage(const Stage& other)
   qymax = other.qymax;
   aoi = other.aoi;
   verbose = other.verbose;
+  inspection = other.inspection;
+  inspection_has_extent = other.inspection_has_extent;
   ifile = other.ifile;
   uid = other.uid;
   progress = other.progress;
@@ -66,6 +70,11 @@ Stage::~Stage()
   #ifdef USING_R
   if (nsexpprotected > 0) UNPROTECT(nsexpprotected);
   #endif
+}
+
+void Stage::plan_diagnostic(nlohmann::json& entry, const std::string& severity, const std::string& code, const std::string& message)
+{
+  entry["diagnostics"].push_back({{"severity", severity}, {"code", code}, {"message", message}});
 }
 
 bool Stage::set_chunk(Chunk& chunk)
@@ -280,6 +289,7 @@ bool StageRaster::set_input_file_name(const std::string& file)
   {
     ofile.replace(pos, 1, ifile);
     raster.set_file(ofile);
+    if (inspection) return true;
     if (!raster.create_file()) return false;
     written.push_back(ofile);
   }
@@ -300,6 +310,7 @@ bool StageRaster::set_output_file(const std::string& file)
   {
     merged = true;
     raster.set_file(file);
+    if (inspection) return true;
     if (!raster.create_file()) return false;
     written.push_back(file);
   }
@@ -375,6 +386,7 @@ bool StageVector::set_input_file_name(const std::string& file)
   {
     ofile.replace(pos, 1, ifile);
     vector.set_file(ofile);
+    if (inspection) return true;
     if (!vector.create_file()) return false;
     written.push_back(ofile);
   }
@@ -392,6 +404,7 @@ bool StageVector::set_output_file(const std::string& file)
   {
     merged = true;
     vector.set_file(file);
+    if (inspection) return true;
     if (!vector.create_file()) return false;
     written.push_back(file);
   }

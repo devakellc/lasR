@@ -129,6 +129,13 @@ public:
 
   virtual bool connect(const std::list<std::unique_ptr<Stage>>&, const std::string& uid) { return true; };
 
+  // Read-only plan (api::pipeline_plan). Called once the pipeline is parsed and never when it runs.
+  // The stage adds to its entry what only it knows and the planner must not guess:
+  // "required_attributes", the attributes process() cannot run without, "diagnostics", what
+  // the stage will refuse when it runs (see plan_diagnostic()), and for a LAS writer "las_format",
+  // the version and point data format it was given. The default adds nothing.
+  virtual void inspect(nlohmann::json& entry) const { return; };
+
   //virtual void convert_units() { return; };
 
   virtual std::string get_name() const = 0;
@@ -138,6 +145,7 @@ public:
   void set_file_collection(const FileCollection* ctg) { file_collection = ctg; };
   void set_ncpu_concurrent_files(int ncpu) { this->ncpu_concurrent_files = ncpu; }
   void set_verbose(bool verbose) { this->verbose = verbose; };
+  void set_inspection(bool enabled, bool has_extent = true) { inspection = enabled; inspection_has_extent = has_extent; };
   void set_uid(std::string s) { uid = s; };
   void set_filter(const std::vector<std::string>& f);
   //void set_filter(const std::string& f);
@@ -176,6 +184,10 @@ protected:
 
   void set_connection(Stage* stage);
   Stage* search_connection(const std::list<std::unique_ptr<Stage>>&, const std::string& uid);
+
+  // For inspect(): a diagnostic of the plan, with the severity ("error", "warning", "deferred") and
+  // the code the report gives it
+  static void plan_diagnostic(nlohmann::json& entry, const std::string& severity, const std::string& code, const std::string& message);
 
   double convert_units(double) const;
 
@@ -265,6 +277,8 @@ protected:
   double qymax;
   std::shared_ptr<const PolygonShape> aoi;
   bool verbose;
+  bool inspection;
+  bool inspection_has_extent;
   CRS crs;
   std::string ifile;
   std::string ofile;

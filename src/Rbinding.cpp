@@ -201,7 +201,7 @@ SEXP print_pipeline(SEXP ptr)
 /*
  * R wrapper to generate the json file
  */
-std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with)
+static api::Pipeline prepare_pipeline(SEXP ptr, const std::vector<std::string>& on, Rcpp::List with)
 {
   // Initialize with default values
   double buffer = 0.0;
@@ -240,6 +240,11 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   update_if_present(ncores, "ncores");
   update_if_present(noprocess, "noprocess");
 
+  if (strategy != "sequential" && ncores.empty())
+    throw std::invalid_argument("'ncores' must contain a core count");
+  if (strategy == "nested" && ncores.size() < 2)
+    throw std::invalid_argument("Using nested strategy requires two core counts");
+
   // Retrieve pipeline and make a deep copy
   api::Pipeline* tmp = as_pipeline(ptr);
   api::Pipeline p(*tmp);
@@ -269,7 +274,14 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   else
     throw std::invalid_argument("Invalid strategy");
 
-  // Generate and execute the pipeline
+  return p;
+}
+
+std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with)
+{
+  api::Pipeline p = prepare_pipeline(ptr, on, with);
+
+  // Execution retains its existing JSON-file interface.
   SEXP call = PROTECT(Rf_lang1(Rf_install("tempdir")));
   SEXP result = PROTECT(Rf_eval(call, R_GlobalEnv));
   const char* path_cstr = CHAR(STRING_ELT(result, 0));
@@ -278,6 +290,67 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   path += "/pipeline.json";
   std::string f = p.write_json(path);
   return f;
+}
+
+static SEXP json_to_r(const nlohmann::json& value)
+{
+  if (value.is_null()) return R_NilValue;
+  if (value.is_boolean()) return Rcpp::wrap(value.get<bool>());
+  if (value.is_string()) return Rcpp::wrap(value.get<std::string>());
+  if (value.is_number_unsigned())
+  {
+    auto number = value.get<nlohmann::json::number_unsigned_t>();
+    if (number <= static_cast<unsigned int>(std::numeric_limits<int>::max()))
+      return Rcpp::wrap(static_cast<int>(number));
+    return Rcpp::wrap(static_cast<double>(number));
+  }
+  if (value.is_number_integer())
+  {
+    auto number = value.get<nlohmann::json::number_integer_t>();
+    // INT_MIN is R's missing-integer sentinel, so retain it as a double.
+    if (number > std::numeric_limits<int>::min() && number <= std::numeric_limits<int>::max())
+      return Rcpp::wrap(static_cast<int>(number));
+    return Rcpp::wrap(static_cast<double>(number));
+  }
+  if (value.is_number_float()) return Rcpp::wrap(value.get<double>());
+
+  Rcpp::List result(value.size());
+  R_xlen_t i = 0;
+  if (value.is_object())
+  {
+    Rcpp::CharacterVector names(value.size());
+    for (const auto& item : value.items())
+    {
+      names[i] = item.key();
+      result[i++] = json_to_r(item.value());
+    }
+    result.attr("names") = names;
+  }
+  else
+  {
+    for (const auto& item : value) result[i++] = json_to_r(item);
+  }
+  return result;
+}
+
+SEXP plan_pipeline(SEXP ptr, std::vector<std::string> on, Rcpp::List with)
+{
+  api::Pipeline p = prepare_pipeline(ptr, on, with);
+  return json_to_r(p.plan());
+}
+
+/*
+ * For the tests: the stages the engine parses, and the plan of a configuration given as JSON, which
+ * can carry what the R API does not build (a processing option of a later version, for example)
+ */
+std::vector<std::string> registered_stages()
+{
+  return api::registered_stages();
+}
+
+SEXP plan_json(std::string config)
+{
+  return json_to_r(api::pipeline_plan(nlohmann::json::parse(config)));
 }
 
 /*
@@ -449,6 +522,7 @@ SEXP make_stage(std::string stage_name, Rcpp::List opts)
 RCPP_MODULE(operations)
 {
   function("generate_json", &generate_json, "Write JSON on disk");
+  function("pipeline_plan", &plan_pipeline, "Inspect a pipeline without executing it");
   function("excecute_pipeline", &execute_pipeline, "Execute pipeline");
   function("merge_pipeline", &merge_pipeline, "Concatenate pipelines");
   function("print_pipeline", &print_pipeline, "Print pipelines");
@@ -1015,6 +1089,8 @@ RCPP_MODULE(tests)
 {
   function("cpp_test1", &cpp_test1, "Test 1");
   function("cpp_test2", &cpp_test2, "Test 2");
+  function("registered_stages", &registered_stages, "Stages the engine parses");
+  function("plan_json", &plan_json, "Plan a configuration given as JSON");
   function("cpp_ept_partition_inspect", &cpp_ept_partition_inspect,
            Rcpp::List::create(Rcpp::_["endpoint"],
                               Rcpp::_["target_partitions"],
