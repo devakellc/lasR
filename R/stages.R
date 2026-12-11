@@ -1402,6 +1402,16 @@ set_crs = function(x)
 #' spans files of different CRS is refused: such files are merged in a single read and their
 #' points cannot be reprojected together.
 #'
+#' The region of a chunk, be it a tile, the circle of \link{reader_circles} or an area of
+#' interest, does not keep its shape when it is reprojected. The stages placed after
+#' `transform_crs()` therefore tell the points of the chunk from those of its buffer by the way
+#' they were read, before the reprojection: \link{summarise}, \link{write_las} and
+#' \link{callback} count, write and expose the same points with and without `transform_crs()`.
+#' The raster of a circular query is masked by the reprojected circle. Apart from that, the
+#' rasters and the vectors are sized and clipped on the bounding box of the reprojected chunk,
+#' which overlaps its neighbours along the edges, and an area of interest is not reprojected:
+#' the rasters and the vectors it clips must be produced before `transform_crs()`.
+#'
 #' @param crs integer or string. EPSG code or WKT string of the **target** CRS, understood by GDAL.
 #' @export
 #' @md

@@ -7,6 +7,8 @@
 - Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
 - Fix: #338 callback returning R object with multiple files
+- Fix: after `transform_crs()`, `summarise()`, `write_las()` and `callback()` tell the buffer points by the flag they received when they were read, instead of testing them against the bounding box of the reprojected chunk. Buffer points were counted and written as points of the chunk, and a circular query or an area of interest counted too many points or none. The raster of a circular query is masked by the reprojected circle.
+- Fix: a `data.frame`, a `LAS` object from `lidR` and a point cloud loaded with `read_cloud()` flag the buffer points of a query like the files do, and `callback()` writes its edits back to the points it exposed with `drop_buffer = TRUE`.
 
 # lasR 0.21.1
 
