@@ -15,6 +15,7 @@ public:
   bool set_chunk(Chunk& chunk) override;
   bool process(Point*& p) override;
   bool process(PointCloud*& las) override;
+  bool process_empty() override;
   bool is_streamable() const override { return !metrics_engine.active(); }
   // The counts add up whatever the chunks. The metrics are one row per chunk
   bool is_chunk_agnostic() const override { return !metrics_engine.active(); }
@@ -46,6 +47,7 @@ private:
   AttributeAccessor get_classification;
   AttributeAccessor get_number_of_returns;
   void reset_accessors();
+  void record_metrics();
 
   uint64_t npoints;
   uint64_t nsingle;

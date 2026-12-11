@@ -155,6 +155,61 @@ class TestAOIPartsOwnTheirChunks(unittest.TestCase):
             self.assertLessEqual(reach, BOX + window, "the chunk reaches past the ring")
 
 
+class TestSummaryOfAChunkWithoutPoints(unittest.TestCase):
+    """A chunk in which summarise() has no point to count still makes its row of metrics.
+
+    The bounding box of a part of the area of interest can hold points when the part itself holds
+    none. Its row has a count of zero and missing values, which reach Python as None, whether the
+    reader dropped the points (no buffer) or kept them as buffer points (the summary skips them).
+    """
+
+    def setUp(self):
+        if not PYLASR_AVAILABLE:
+            self.skipTest("pylasr not available")
+
+        self.tmp = tempfile.mkdtemp()
+        self.las = os.path.join(self.tmp, "three_clusters.las")
+
+        # Three clusters of three points, and two points that pad the extent around the parts
+        xs = [4.0, 5.0, 6.0, 104.0, 105.0, 106.0, 204.0, 205.0, 206.0, -20.0, 230.0]
+        ys = [4.0, 5.0, 6.0] * 3 + [-20.0, 30.0]
+        zs = [0.0, 1.0, 2.0, 10.0, 12.0, 14.0, 20.0, 22.0, 24.0, 100.0, 100.0]
+        write_las(self.las, xs, ys, zs)
+
+        # The L-shaped part in the middle is 2 to 4 m away from the points its bounding box holds
+        self.aoi = (
+            "MULTIPOLYGON(((200 0, 210 0, 210 10, 200 10, 200 0)), "
+            "((100 0, 110 0, 110 2, 102 2, 102 10, 100 10, 100 0)), "
+            "((0 0, 10 0, 10 10, 0 10, 0 0)))"
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def summary(self, buffer):
+        pipeline = pylasr.reader_polygons(aoi=self.aoi)
+        pipeline += pylasr.summarise(metrics=["z_max", "z_mean", "count"])
+        pipeline.set_buffer(buffer)
+        result = pipeline.execute([self.las])
+        self.assertTrue(result["success"], "Pipeline execution failed")
+        return next(e["summary"] for e in result["data"] if "summary" in e)
+
+    def assert_row_of_missing_values(self, summary):
+        self.assertEqual(summary["metrics"]["count"], [3.0, 0.0, 3.0])
+        self.assertEqual(summary["metrics"]["z_max"], [24.0, None, 2.0])
+        self.assertEqual(summary["metrics"]["z_mean"], [22.0, None, 1.0])
+        self.assertEqual(summary["npoints"], 6)
+        # The empty chunk counts in the area like the two others: three boxes of 100 m2
+        self.assertAlmostEqual(summary["area"], 300.0)
+        self.assertAlmostEqual(summary["density"], 6 / 300.0)
+
+    def test_a_chunk_read_empty_makes_a_row_of_missing_values(self):
+        self.assert_row_of_missing_values(self.summary(buffer=0.0))
+
+    def test_a_chunk_of_buffer_points_makes_a_row_of_missing_values(self):
+        self.assert_row_of_missing_values(self.summary(buffer=5.0))
+
+
 # The four tile EPT of the R package: under concurrent files it is read as four octree cells
 EPT_FOUR_TILES = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "inst", "extdata", "ept-test-multi", "ept.json"
