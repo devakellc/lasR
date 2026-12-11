@@ -72,6 +72,7 @@ public:
   uint64_t get_total_points() const;
   void set_crs(const CRS& crs) { this->crs = crs; };
   CRS get_crs() const { return crs; };
+  std::vector<CRS> get_crs_list() const; // the distinct CRS of the files, in the order of the files
   const std::vector<std::filesystem::path>& get_files() const;
   bool check_spatial_index();
   void set_all_indexed();
