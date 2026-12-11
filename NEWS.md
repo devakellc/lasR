@@ -23,6 +23,15 @@
   when the options of its descriptor declare them. An undeclared scale of 0,
   as several writers leave it, made the attribute read as 0 and written back
   as NaN.
+- New: `independent_files` processing option isolates overlapping acquisitions
+  while retaining parallel file processing. Available through R execution
+  options, the C++/Python pipeline setter, and JSON processing options (#234).
+  Query readers, `reader_polygons()` and `keep_latest()` are refused in this
+  mode, and so are inputs that would write the same `*` output.
+- Fix: `edit_attribute()` consistently reports missing edit targets in loaded
+  pipelines and rechecks the target for each input chunk (#243).
+- Fix: summaries retain rows for loaded chunks emptied by preceding stages.
+  Empty metrics are missing values, with zero counts, instead of raster nodata.
 - Fix: #267 `transform_with()` and `rasterize()` on a triangulation no longer return invalid values, such as heights of -21474836.48 after a normalization, where ground points share the same XY or are aligned: a triangle without area is ignored, a triangle too thin to be interpolated reliably only gives a value where no other triangle does, and no value leaves the range of the three vertices of its triangle
 
 # lasR 0.21.1
