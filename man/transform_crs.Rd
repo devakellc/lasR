@@ -49,8 +49,9 @@ The region of a chunk, be it a tile, the circle of \link{reader_circles} or an a
 interest, does not keep its shape when it is reprojected. The stages placed after
 \code{transform_crs()} therefore tell the points of the chunk from those of its buffer by the way
 they were read, before the reprojection: \link{summarise}, \link{write_las} and
-\link{callback} count, write and expose the same points with and without \code{transform_crs()}.
-The raster of a circular query is masked by the reprojected circle. Apart from that, the
+\link{callback} count, write and expose the same points with and without \code{transform_crs()},
+as they do after \code{transform_with()} with a matrix. The raster of a circular query is masked by
+the reprojected outline of its circle (see \link{reader}). Apart from that, the
 rasters and the vectors are sized and clipped on the bounding box of the reprojected chunk,
 which overlaps its neighbours along the edges, and an area of interest is not reprojected:
 the rasters and the vectors it clips must be produced before \code{transform_crs()}.

@@ -55,12 +55,17 @@ EPT endpoints are detected automatically from \code{ept.json} paths or URLs.
 For remote files, COPC and EPT are strongly recommended as they support
 efficient spatial streaming (only relevant data is downloaded).
 
-With a buffer, the stages placed after \code{transform_with()} or \code{transform_crs()} tell the points
-of a circle from those of its buffer in the moved coordinates, which are stored rounded to their
-scale factor (often 1 cm). Not to leave out a point of the circle, they count with it the buffer
-points that lie within one storage unit of the moved circle on each axis and, when the move
-turns the circle into an ellipse (a shear, a projection that is not conformal), those that lie
-between the ellipse and the circle of its longest axis.
+A query reads the region it asks for, the whole circle of \code{reader_circles()} even where it
+reaches past the files, and with a buffer the points around it, which the reader flags as buffer
+points. The stages that tell the points of a chunk from those of its buffer (\code{summarise()},
+\code{write_las()}, \code{callback()} with \code{drop_buffer = TRUE}) go by that region and, once a stage has
+moved the points (\code{transform_with()} with a matrix, \code{transform_crs()}), by the flag the reader
+set before the move: with or without the move they count, write and expose the same points. A
+raster computed with a buffer is masked to the region when the buffer is stripped. After a move,
+a circle the move keeps a circle (a translation, a rotation, a uniform scaling, a reflection) is
+masked as any circle is, and any other by the moved outline of the circle, a cell being kept if
+its centre lies inside. The raster of a rectangle covers the bounding box of the moved chunk,
+which overlaps its neighbours along the edges.
 }
 \examples{
 f <- system.file("extdata", "Topography.las", package = "lasR")
