@@ -276,6 +276,8 @@ class TestTheCellsOfAnEPTAreNotChunks(unittest.TestCase):
         from points that need their neighbours 1 m further. With the largest buffer of the two the
         points on the outer edge of a cell were deleted for want of neighbours, and the pixels along
         the seams depended on the cell written last. The endpoint is cut only with the 2 m of the chain."""
+        if shutil.which("gdal_translate") is None:
+            self.skipTest("gdal_translate is needed to read the rasters")
         directory = tempfile.mkdtemp()
         try:
             for buffer in (0.0, 2.0):
