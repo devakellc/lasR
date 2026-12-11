@@ -6,9 +6,9 @@
 #include "nlohmann/json.hpp"
 
 // The options of a run that have a default, each with the value it takes when the configuration
-// leaves it out. execute() reads the processing options and Engine::parse() the options of the
-// catalog through processing() and catalog(), so the value declared here is the default that
-// applies: there is no other copy of it.
+// leaves it out. execute() and execute_checkpoint() read the processing options and Engine::parse()
+// the options of the catalog through processing() and catalog(), so the value declared here is the
+// default that applies: there is no other copy of it.
 //
 // The read-only plan relies on that. The R and Python API write every option in the configuration
 // whether it is used or not, so the plan cannot take the presence of an option it has no model for
@@ -17,9 +17,9 @@
 // An option that is read with a default of its own, away from these tables, is unknown to the plan
 // at any value.
 //
-// A checkpointed run (execute_checkpoint()) is another executor and reads its options itself. It
-// starts when 'checkpoint' is set, which execute() reads here: the plan of such a run is deferred
-// as a whole.
+// A checkpointed run (execute_checkpoint()) is another executor, with its own admission checks and
+// chunk sizing. It starts when 'checkpoint' is set, which execute() reads here: the plan of such a
+// run is deferred as a whole.
 namespace run_options
 {
 
