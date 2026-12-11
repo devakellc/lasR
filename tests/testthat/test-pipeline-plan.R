@@ -710,6 +710,21 @@ test_that("stages and options the planner does not know keep a plan from being v
   expect_identical(diagnostics[[1]]$stage, "later_stage")
 })
 
+test_that("a configuration without a catalog is run with a fractional buffer",
+{
+  # A hand-written configuration (lasRui) gives its files and its buffer to the run. The buffer is a
+  # number, as on a catalog, where it used to be truncated to an integer
+  config <- sprintf('{"processing": {"files": ["%s"], "buffer": 10.5, "verbose": true, "progress": false,
+    "ncores": [1], "strategy": "sequential"}, "pipeline": [{"algoname": "reader", "uid": "r", "filter": ""},
+    {"algoname": "summarise", "uid": "s", "zwbin": 2, "iwbin": 50, "filter": ""}]}', plan_fixture("Topography.las"))
+  path <- tempfile(fileext = ".json")
+  on.exit(unlink(path), add = TRUE)
+  writeLines(config, path)
+  printed <- capture.output(lasR:::.APIOPERATIONS$excecute_pipeline(path))
+  expect_true(any(grepl("Buffer: 10.5", printed, fixed = TRUE)))
+  expect_equal(lasR:::.APITEST$plan_json(config)$processing$effective$buffer, 10.5)
+})
+
 test_that("processing and catalog options of a later version are planned as unassessed",
 {
   plan <- function(...) plan_configuration(summarise(), plan_fixture(), ...)
