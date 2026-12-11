@@ -8,6 +8,7 @@
 - Fix: `rasterize()` over tiles could shift a chunk by one cell, or put a point lying on a cell edge in a different cell than a single-file run, when the resolution has no exact binary value (e.g. 1.2, 1.4) and the tile origins are not on the raster grid.
 - Fix: `local_maximum()` dropped some tree tops as "duplicated FID" when the stored Y integers are negative (Y offset of the file above the data).
 - Change: a LAS or LAZ file, or a tile of an EPT dataset, that ends early or cannot be decoded is now an error naming the file. The previous LASlib stopped reading it without an error, so the chunk lacked the rest of its points.
+- New: `reader()` decodes a LAZ file, COPC included, with the threads of `concurrent_points()` (the inner level of `nested()`), and the points come in the order of a sequential read. A build without OpenMP decodes in parallel too. An EPT endpoint is still decoded by one thread per chunk.
 
 # lasR 0.21.4
 
