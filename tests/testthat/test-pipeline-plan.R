@@ -1246,6 +1246,11 @@ test_that("transform_crs on an in-memory point cloud is planned from the CRS of 
     vpc <- file.path(directory, "cloud.vpc")
     expect_plan_error(pipeline_plan(write_vpc(vpc), on = input), "unsupported_input")
     expect_error(exec(write_vpc(vpc), on = input), "with an in-memory point cloud")
+
+    # With a CRS given upstream it used to run, and wrote a VPC listing a file named "xptr"
+    expect_plan_error(pipeline_plan(set_crs(2949) + write_vpc(vpc), on = input), "unsupported_input")
+    expect_error(exec(set_crs(2949) + write_vpc(vpc), on = input), "with an in-memory point cloud")
+    expect_false(file.exists(vpc))
   }
 })
 
