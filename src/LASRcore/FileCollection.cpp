@@ -773,7 +773,13 @@ bool FileCollection::write_vpc(const std::string& vpcfile, const CRS& crs, bool 
   output << "  ]" << std::endl;
   output << "}";
 
+  // The last bytes reach the disk when the file is closed: a disk that filled up shows there
   output.close();
+  if (output.fail())
+  {
+    last_error = std::string("Failed to write file: ") + vpcfile;
+    return false;
+  }
 
   return true;
 }

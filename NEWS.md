@@ -42,6 +42,7 @@
 - New: a remote EPT endpoint is read with GDAL's HTTP multiplexing and a 64 MiB VSI cache, without listing directories or probing each tile, and with its tiles prefetched in the background (`LASR_EPT_PREFETCH`, default 4) by threads that keep their connections from one tile to the next. A GDAL option the user set is kept. A tile that cannot be fetched is reported without the query string of a signed URL.
 - New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection, rebuilt on a larger box if a stage moved the points out of it. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`. The memory budgets bound the points, not the bookkeeping of the octree, which takes roughly 0.1 to 0.8 byte per point: above a third of a billion points raise `LASR_COPC_RESIDENT_BUDGET` as `?write_copc` explains
 - New: `write_vpc()` writes a 3D `proj:bbox`
+- Fix: a file written by all the chunks together (`write_las()`, `write_pcd()`, a raster or a vector file) or by `write_vpc()` that cannot be finished, on a full disk for example, fails the run instead of being reported as written
 
 # lasR 0.21.1
 

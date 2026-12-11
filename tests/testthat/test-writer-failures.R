@@ -157,3 +157,21 @@ test_that("a merged raster or vector file that GDAL cannot finish fails the run"
     expect_match(child$error, paste0("in '", case$stage, "' while finishing the output: GDAL failed to finish writing '", o, "'"), fixed = TRUE, info = child$output)
   }
 })
+
+test_that("a virtual point cloud file that cannot be written fails the run",
+{
+  skip_on_cran()
+  # The VPC of the four bcts tiles takes about 9 KB, the pipeline the child writes less than 4 KiB.
+  # The last bytes of the file are written when it is closed.
+  f = list.files(system.file("extdata", "bcts", package = "lasR"), pattern = "\\.laz$", full.names = TRUE)
+  d = tempfile("vpc-")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  d = normalizePath(d)
+  o = file.path(d, "tiles.vpc")
+  child = run_in_child(exec_and_report(sprintf("write_vpc(%s)", deparse(o)), f), limit = 4)
+
+  expect_equal(child$status, 0L, info = child$output)
+  expect_length(child$error, 1L)
+  expect_match(child$error, paste("in 'write_vpc' while processing the catalog: Failed to write file:", o), fixed = TRUE, info = child$output)
+})
