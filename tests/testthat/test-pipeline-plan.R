@@ -873,6 +873,20 @@ test_that("independent files are planned as the jobs execution runs",
   expect_identical(report$status, "incomplete")
   expect_identical(pipeline_plan(write_las(output), on = remote)$status, "incomplete")
 
+  # A local file given with them is not opened either, and execution leaves it out when it cannot
+  # read it: a name it shares with another input is a refusal the plan names but cannot vouch for
+  for (on in list(c(same[1], "https://example.invalid/2024/tile.laz"), c(same, remote[1])))
+  {
+    report <- pipeline_plan(write_las(output), on = on, independent_files = TRUE)
+    expect_identical(report$status, "incomplete")
+    names <- plan_diagnostics(report, "independent_output_names", "deferred")
+    expect_length(names, 1L)
+    expect_match(names[[1]]$message, "would both write", fixed = TRUE)
+  }
+  report <- pipeline_plan(write_las(output), on = c(files, remote[1]), independent_files = TRUE)
+  expect_identical(report$status, "incomplete")
+  expect_length(plan_diagnostics(report, "independent_output_names"), 0L)
+
   # What is left is deferred as for any input that is not opened, without the buffer of the stages
   for (on in list(ept, c(ept, other), remote[1]))
   {

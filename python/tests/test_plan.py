@@ -616,6 +616,22 @@ class TestPipelinePlan(unittest.TestCase):
         without_inputs = pylasr.keep_latest()
         without_inputs.set_independent_files(True)
         self.assert_error(without_inputs.plan(), "invalid_configuration")
+
+        # A local file given with a remote one is not opened, and execution leaves it out when it
+        # cannot read it: a name it shares with another input is named, never certified
+        writer = pylasr.write_las(template)
+        writer.set_independent_files(True)
+        for inputs in ([same[0], "https://example.invalid/2024/tile.laz"],
+                       same + ["https://example.invalid/other.laz"]):
+            with self.subTest(inputs=inputs):
+                report = writer.plan(inputs)
+                self.assertEqual(report["status"], "incomplete")
+                names = self.diagnostics(report, "independent_output_names", "deferred")
+                self.assertEqual(len(names), 1, report["diagnostics"])
+                self.assertIn("would both write", names[0]["message"])
+        report = writer.plan(files + ["https://example.invalid/tile.laz"])
+        self.assertEqual(report["status"], "incomplete")
+        self.assertFalse(self.diagnostics(report, "independent_output_names"))
         self.assertEqual(list(output.iterdir()), [])
 
 

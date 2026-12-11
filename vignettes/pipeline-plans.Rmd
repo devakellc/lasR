@@ -197,7 +197,11 @@ refuses in this mode is an error of the plan, reported as
 input that is not a file, a reader with queries or an area of interest,
 `keep_latest()`, and files that would write the same `*` output, such as two
 tiles of the same name or two EPT endpoints. These rules do not depend on what
-the inputs hold, so they are also checked for inputs the plan does not open.
+the inputs hold, so they are also checked for inputs the plan does not open. A
+local file given with remote inputs or EPT endpoints is not opened either, and
+execution leaves it out when it cannot read it: a `*` output it would share
+with another input is named in a deferred `independent_output_names`
+diagnostic.
 
 A local file that cannot be read, or that holds no point, is left out of the
 collection by execution. The plan does the same and names the file in an

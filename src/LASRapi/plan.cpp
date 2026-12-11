@@ -953,16 +953,21 @@ json make_plan(const json& config, Report& report)
 
   // The parser tells the files that would write the same output from the chunks of the collection.
   // Of inputs the plan does not open it knows the paths: a remote file and an EPT endpoint are one
-  // job each, named after their path, and execution fails if it cannot read one of them
+  // job each, named after their path, and execution fails if it cannot read one of them. A local
+  // file given with them is not opened either, and read() leaves it out when it cannot read it or
+  // it holds no point: a name it shares with another input is a refusal of execution only if both
+  // are read, which the plan cannot tell
   if (independent && deferred_catalog)
   {
     const auto paths = values<std::string>(stages[0].at("files"));
     const std::vector<bool> noprocess = stages[0].contains("noprocess") ? stages[0].at("noprocess").get<std::vector<bool>>() : std::vector<bool>();
-    std::vector<std::pair<std::string, std::string>> jobs;
+    std::vector<std::pair<std::string, std::string>> jobs, possible_jobs;
     for (size_t i = 0; i < paths.size(); ++i)
     {
       const bool processed = noprocess.size() != paths.size() || !noprocess[i];
-      if (processed && (remote(paths[i]) || is_ept_endpoint(paths[i]))) jobs.push_back({FileCollection::chunk_name(paths[i]), paths[i]});
+      if (!processed) continue;
+      possible_jobs.push_back({FileCollection::chunk_name(paths[i]), paths[i]});
+      if (remote(paths[i]) || is_ept_endpoint(paths[i])) jobs.push_back(possible_jobs.back());
     }
     const std::string refusal = Engine::same_output_refusal(stages, jobs);
     if (!refusal.empty())
@@ -970,6 +975,9 @@ json make_plan(const json& config, Report& report)
       report.add("error", "invalid_configuration", refusal);
       return report.finish();
     }
+    const std::string possible = Engine::same_output_refusal(stages, possible_jobs);
+    if (!possible.empty())
+      report.add("deferred", "independent_output_names", "Execution refuses the run if it reads both files; planning does not open a local file given with remote inputs or EPT endpoints: " + possible);
   }
   if (catalog && (catalog->get_format() == DATAFRAME || catalog->get_format() == XPTR) && catalog->get_number_chunks() > 1)
     report.add("error", "unsupported_chunking", "Multiple processing chunks for an in-memory input are not supported");
