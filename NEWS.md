@@ -49,6 +49,9 @@
   nearest storage unit instead of truncating them toward the offset.
 - Fix: after `transform_crs()` or `transform_with()` with a matrix, `summarise()`, `write_las()` and `callback()` tell the buffer points by the flag they received when they were read, instead of testing them against the bounding box of the moved chunk. Buffer points were counted and written as points of the chunk, and a circular query or an area of interest counted too many points or none. The raster of a circular query is masked by the moved circle, or by the moved outline of the circle when the move does not keep it a circle.
 - Fix: a `data.frame`, a `LAS` object from `lidR` and a point cloud loaded with `read_cloud()` flag the buffer points of a query like the files do, and `callback()` writes its edits back to the points it exposed with `drop_buffer = TRUE`.
+- New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection, rebuilt on a larger box if a stage moved the points out of it. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`. The memory budgets bound the points, not the bookkeeping of the octree, which takes roughly 0.1 to 0.8 byte per point: above a third of a billion points raise `LASR_COPC_RESIDENT_BUDGET` as `?write_copc` explains
+- New: `write_vpc()` writes a 3D `proj:bbox`
+- Fix: a file written by all the chunks together (`write_las()`, `write_pcd()`, a raster or a vector file) or by `write_vpc()` that cannot be finished, on a full disk for example, fails the run instead of being reported as written
 
 # lasR 0.21.1
 

@@ -271,6 +271,16 @@ json model_gaps(const json& s)
     for (const auto& option : s.items())
     {
       if (common.count(option.key()) || model->second.count(option.key())) continue;
+      // The options of the experimental COPC writer act only when it is switched on (LASio::open()
+      // reads them only then; the parser itself refuses a malformed bbox). With it on, the plan
+      // does not model the writer: its spill files, its budgets and its refusal of a point outside
+      // `bbox` are not assessed, and `experimental_writer` is named once for all of them
+      static const std::set<std::string> experimental_copc = {"experimental_writer", "max_extra_depth", "max_points_per_chunk", "bbox"};
+      if (name == "write_las" && experimental_copc.count(option.key()))
+      {
+        const bool on = s.contains("experimental_writer") && s.at("experimental_writer").is_boolean() && s.at("experimental_writer").get<bool>();
+        if (!on || option.key() != "experimental_writer") continue;
+      }
       // An option of the run that is not used
       if (name == "build_catalog" && run_options::is_default(run_options::catalog_defaults(), option.key(), option.value())) continue;
       gaps["unmodeled_options"].push_back(option.key());

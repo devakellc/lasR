@@ -397,9 +397,11 @@ ReturnType execute(const std::string& config_file)
           log(flog, verbose, "Chunk %d completed\n", i+1);
         }
 
-        // We are outside the main loop. We can clear the pipeline with last = true;
-        // Pipelines can do something special or not (such a freeing resource) at the very end of
-        // the process.
+        // We are outside the main loop. The outputs shared by all the chunks (a merged file) are
+        // finished here, once, if every chunk succeeded: a failure to finish one is the error of
+        // the run. Then we can clear the pipeline with last = true, which is cleanup only: it
+        // closes what is left after a failure as it is, and never throws.
+        if (!failure && !private_pipeline.finish()) record_failure();
         private_pipeline.clear(true);
 
         // We have multiple pipelines and each processed some chunks and each have a partial
@@ -416,7 +418,19 @@ ReturnType execute(const std::string& config_file)
         log(flog, verbose, "ERROR: %s\n", last_error.c_str());
         record_failure();
       }
+      catch (const std::exception& e)
+      {
+        // Without this catch an exception (std::bad_alloc, for example) would tear down the
+        // worker thread without setting failure.
+        last_error = e.what();
+        log(flog, verbose, "ERROR: %s\n", last_error.c_str());
+        record_failure();
+      }
     }
+
+    // A GDAL file shared by all the chunks is held by every private pipeline: the last one to let
+    // go of it finishes it, the main pipeline, now that they are gone.
+    if (!failure && !pipeline.finish()) record_failure();
 
     // We are no longer in the parallel region we can return to R by allocating safely
     // some R memory
