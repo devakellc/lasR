@@ -9,20 +9,12 @@
 - Fix: `local_maximum()` dropped some tree tops as "duplicated FID" when the stored Y integers are negative (Y offset of the file above the data).
 - Change: a LAS or LAZ file, or a tile of an EPT dataset, that ends early or cannot be decoded is now an error naming the file. The previous LASlib stopped reading it without an error, so the chunk lacked the rest of its points.
 - New: `reader()` decodes a LAZ file, COPC included, with the threads of `concurrent_points()` (the inner level of `nested()`), and the points come in the order of a sequential read. A build without OpenMP decodes in parallel too. An EPT endpoint is still decoded by one thread per chunk.
-
-# lasR 0.21.4
-
-- Fix: #355 `normalize()` / `transform_with()` produced NaN heights (written as large negative Z such as -2147483) for points lying on collinear convex hull edges. Zero-area triangles are now skipped during TIN interpolation and non-finite values are treated as no-data.
-
-# lasR 0.21.2
-
 - New: `reader()` accepts several EPT endpoints
 - New: a pipeline can read LAS files and EPT endpoints together
 - New: `multichm()` accepts `ws` as a function for a variable-size window, like `local_maximum()`
 - New: sources with different scale or offset are merged in one chunk
 - Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
-- Fix: #338 callback returning R object with multiple files
 - Fix: VPC output declares the point cloud extension version 2, which supports
   its point count and type without requiring encoding or per-dimension schemas.
 - Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
@@ -68,6 +60,14 @@
 - New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection, rebuilt on a larger box if a stage moved the points out of it. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`. The memory budgets bound the points, not the bookkeeping of the octree, which takes roughly 0.1 to 0.8 byte per point: above a third of a billion points raise `LASR_COPC_RESIDENT_BUDGET` as `?write_copc` explains
 - New: `write_vpc()` writes a 3D `proj:bbox`
 - Fix: a file written by all the chunks together (`write_las()`, `write_pcd()`, a raster or a vector file) or by `write_vpc()` that cannot be finished, on a full disk for example, fails the run instead of being reported as written
+
+# lasR 0.21.4
+
+- Fix: #355 `normalize()` / `transform_with()` produced NaN heights (written as large negative Z such as -2147483) for points lying on collinear convex hull edges. Zero-area triangles are now skipped during TIN interpolation and non-finite values are treated as no-data.
+
+# lasR 0.21.2
+
+- Fix: #338 callback returning R object with multiple files
 
 # lasR 0.21.1
 
