@@ -287,3 +287,66 @@ test_that("an input that cannot be read fails the job instead of being left out 
   expect_false(dir.exists(f$state))
   expect_length(list.files(dirname(f$output)), 0L)
 })
+
+test_that("an area of interest is clipped the same with a checkpoint and across a resume", {
+  f <- checkpoint_fixture(1L)
+  on.exit(unlink(f$root, recursive = TRUE))
+  file.copy(system.file("extdata", "MixedConifer.las", package = "lasR"), f$files[1], overwrite = TRUE)
+  # Two parts: a square and a triangle, which is less than its bounding box.
+  aoi <- paste0("MULTIPOLYGON(((481270 3812930, 481300 3812930, 481300 3812960, 481270 3812960, 481270 3812930)), ",
+                "((481310 3812970, 481340 3812970, 481310 3813000, 481310 3812970)))")
+  make_pipeline <- function(folder)
+    reader_polygons(aoi) + rasterize(2, "max", ofile = file.path(folder, "*.tif")) +
+      write_las(file.path(folder, "*.las"))
+  reference <- file.path(f$root, "reference")
+  dir.create(reference)
+  expected <- exec(make_pipeline(reference), on = f$files, ncores = sequential(), noread = TRUE)
+  run <- function(resume = FALSE) exec(make_pipeline(dirname(f$output)), on = f$files,
+    checkpoint = f$state, resume = resume, ncores = sequential(), noread = TRUE)
+  actual <- run()
+  expect_length(actual$write_las, 2L)
+  expect_length(actual$rasterize, 2L)
+  expect_equal(basename(actual$write_las), basename(expected$write_las))
+  expect_equal(unname(tools::md5sum(actual$write_las)), unname(tools::md5sum(expected$write_las)))
+  expect_equal(unname(tools::md5sum(actual$rasterize)), unname(tools::md5sum(expected$rasterize)))
+  # The triangle holds fewer points than the rectangle that bounds it.
+  count <- function(path) nrow(exec(callback(function(data) data, no_las_update = TRUE), on = path))
+  box <- exec(reader_rectangles(481310, 3812970, 481340, 3813000) + write_las(file.path(reference, "box_*.las")),
+              on = f$files, ncores = sequential(), noread = TRUE)
+  expect_lt(count(actual$write_las[2]), count(box))
+  unlink(actual$write_las[2])
+  expect_identical(run(TRUE), actual)
+  expect_equal(unname(tools::md5sum(actual$write_las)), unname(tools::md5sum(expected$write_las)))
+  expect_error(exec(reader_polygons(sub("481340 3812970", "481339 3812970", aoi)) +
+                      rasterize(2, "max", ofile = file.path(dirname(f$output), "*.tif")) +
+                      write_las(f$output), on = f$files, checkpoint = f$state, resume = TRUE,
+                    ncores = sequential(), noread = TRUE), "inputs, pipeline")
+})
+
+test_that("the stages devakellc added are supported or refused with a reason", {
+  f <- checkpoint_fixture(1L)
+  on.exit(unlink(f$root, recursive = TRUE))
+  gpkg <- file.path(f$root, "output", "*.gpkg")
+  tif <- file.path(f$root, "output", "*.tif")
+  expect_error(checkpoint_exec(multichm(ofile = gpkg) + write_las(f$output), f),
+               "multichm.*not supported.*numbers the trees")
+  expect_error(checkpoint_exec(local_maximum(3, ofile = gpkg) + write_las(f$output), f),
+               "local_maximum.*not supported.*numbers the trees")
+  chm <- rasterize(1, "max", ofile = "")
+  trees <- multichm(ofile = gpkg)
+  expect_error(checkpoint_exec(chm + random_walker(chm, trees, ofile = tif) + write_las(f$output), f),
+               "random_walker.*not supported.*tree numbers")
+  expect_error(checkpoint_exec(transform_crs(4326) + write_las(f$output), f),
+               "transform_crs.*not supported.*PROJ")
+  expect_false(dir.exists(f$state))
+  expect_length(list.files(dirname(f$output)), 0L)
+
+  # keep_latest() keeps nothing from one chunk to the next.
+  reference <- file.path(f$root, "reference")
+  dir.create(reference)
+  expected <- exec(keep_latest(res = 2) + write_las(file.path(reference, "*.las")), on = f$files,
+                   ncores = sequential(), noread = TRUE)
+  first <- checkpoint_exec(keep_latest(res = 2) + write_las(f$output), f)
+  expect_equal(unname(tools::md5sum(first)), unname(tools::md5sum(expected)))
+  expect_identical(checkpoint_exec(keep_latest(res = 2) + write_las(f$output), f, TRUE), first)
+})

@@ -119,6 +119,9 @@ json read_json(const fs::path& path)
 // Validate before Engine::parse(): some stages open output files during parsing.
 // An allowlist prevents future stages with untracked side effects from silently
 // acquiring checkpoint support.
+// A stage is listed when a chunk it processes depends on nothing but that chunk
+// and the pipeline: it keeps no state from one chunk to the next, returns no
+// in-memory result, and what it writes is one file per chunk.
 void normalize_pipeline(json& stages)
 {
   const std::set<std::string> supported = {
@@ -126,9 +129,20 @@ void normalize_pipeline(json& stages)
     "remove_attribute", "remove_attributes", "keep_attributes", "edit_attribute",
     "classify_with_csf", "classify_with_ptd", "classify_with_ipf",
     "classify_with_ivf", "classify_with_sor", "filter", "filter_grid", "sort",
-    "triangulate", "transform_with", "set_crs", "sampling_pixel",
+    "keep_latest", "triangulate", "transform_with", "set_crs", "sampling_pixel",
     "rasterize", "focal", "pit_fill", "spikefree",
     "hulls", "write_las", "write_pcd"
+  };
+  // Stages left out on purpose, with the reason: their absence is not an oversight.
+  const std::string numbering = "it numbers the trees across chunks in the order "
+    "they are processed, which a resumed run cannot reproduce";
+  const std::string labels = "it labels the crowns with the tree numbers of "
+    "local_maximum() or multichm(), which a resumed run cannot reproduce";
+  const std::map<std::string, std::string> refused = {
+    {"local_maximum", numbering}, {"multichm", numbering},
+    {"region_growing", labels}, {"random_walker", labels},
+    {"transform_crs", "the reprojection depends on the PROJ grids and settings "
+      "found when a chunk is processed, which a checkpoint cannot verify"}
   };
   if (!stages.is_array() || stages.empty() || stages[0].value("algoname", "") != "build_catalog")
     fail("a file-backed catalog is required");
@@ -143,7 +157,12 @@ void normalize_pipeline(json& stages)
   for (auto& stage : stages)
   {
     std::string name = stage.at("algoname");
-    if (!supported.count(name)) fail("stage '" + name + "' is not supported");
+    if (!supported.count(name))
+    {
+      auto reason = refused.find(name);
+      fail("stage '" + name + "' is not supported" +
+           (reason == refused.end() ? std::string() : ": " + reason->second));
+    }
     if (name == "build_catalog" && stage.value("type", "files") != "files")
       fail("in-memory inputs are not supported");
     if (name == "sampling_pixel" && stage.value("method", "random") == "random")
@@ -492,7 +511,9 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
           // Destruction closes *all* shared GDAL handles before any publication.
           Engine worker(pipeline);
           worker.checkpoint_redirect(redirects);
-          if (!worker.set_chunk(chunks[i]) || !worker.run()) fail(last_error);
+          // set_crs() stamps the chunk it is given: the planned one stays as planned.
+          Chunk chunk = chunks[i];
+          if (!worker.set_chunk(chunk) || !worker.run()) fail(last_error);
           if (Progress::interrupted()) fail("execution interrupted; unfinished chunks will be retried");
           // GDAL finishes writing a raster or vector file when it closes it. Nothing
           // is fingerprinted or published before every output is known complete.
