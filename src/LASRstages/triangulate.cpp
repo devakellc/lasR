@@ -1,4 +1,7 @@
+#include <algorithm>
+#include <cmath>
 #include <random>
+#include <utility>
 
 #include "triangulate.h"
 #include "Raster.h"
@@ -102,6 +105,10 @@ bool LASRtriangulate::interpolate(std::vector<double>& res, const Raster* raster
 
   FastGridPartition2D index(*las);
 
+  // Values interpolated in the triangles that are too thin to be trusted (see below): index in res
+  // and value
+  std::vector<std::pair<size_t, double>> weak;
+
   // 1. loop through the triangles, search the points inside triangle, interpolate
   #pragma omp parallel for num_threads(ncpu)
   for (unsigned int i = 0 ; i < d->triangles.size() ; i+=3)
@@ -136,6 +143,27 @@ bool LASRtriangulate::interpolate(std::vector<double>& res, const Raster* raster
     double area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if (area == 0) continue;
 
+    // The area is rarely exactly zero with real coordinates. x = scale*X + offset is rounded, so
+    // three collinear points of a UTM file make a triangle about 1e-9 m thick, and a vertex one
+    // quantum off a line makes one a few hundredths of a millimetre thick. TriangleXYZ::contains()
+    // accepts every point within sqrt(EPSILON) = 0.14 mm of an edge, so a triangle thinner than
+    // that also gets points that belong to its neighbours and extrapolates them: the Z difference
+    // of its vertices is multiplied by up to 100000. Two rules keep every value valid and discard
+    // no point:
+    // - a value stays in the Z range of the three vertices, as it does inside any triangle;
+    // - a triangle thinner than that tolerance gives a value only where no other triangle does.
+    bool thin = area * area <= EPSILON * triangle.square_max_edge_size();
+    double zmin = std::min({a.z, b.z, c.z});
+    double zmax = std::max({a.z, b.z, c.z});
+    auto store = [&](size_t k, double z)
+    {
+      if (!std::isfinite(z)) return;
+      z = std::clamp(z, zmin, zmax);
+      if (!thin) { res[k] = z; return; }
+      #pragma omp critical (triangulate_weak)
+      weak.emplace_back(k, z);
+    };
+
     // Interpolate in this triangle if the longest edge fulfill requirements
     bool keep_triangle = (keep_large) ? triangle.square_max_edge_size() > trim : triangle.square_max_edge_size() < trim;
     if (trim == 0 || keep_triangle)
@@ -160,7 +188,7 @@ bool LASRtriangulate::interpolate(std::vector<double>& res, const Raster* raster
             triangle.linear_interpolation(p);
 
             int cell = raster->cell_from_xy(x,y);
-            if (cell != -1) res[cell] = p.z;
+            if (cell != -1) store(cell, p.z);
           }
         }
       }
@@ -173,7 +201,7 @@ bool LASRtriangulate::interpolate(std::vector<double>& res, const Raster* raster
         {
           PointXYZ p(pt.x, pt.y);
           triangle.linear_interpolation(p);
-          res[pt.i] = p.z;
+          store(pt.i, p.z);
         }
       }
     }
@@ -187,6 +215,12 @@ bool LASRtriangulate::interpolate(std::vector<double>& res, const Raster* raster
         progress->show();
       }
     }
+  }
+
+  // 2. the thin triangles fill what no other triangle interpolated
+  for (const auto& value : weak)
+  {
+    if (res[value.first] == NA_F64) res[value.first] = value.second;
   }
 
   progress->done();
