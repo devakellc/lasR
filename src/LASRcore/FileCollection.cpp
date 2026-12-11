@@ -588,6 +588,13 @@ bool FileCollection::write_vpc(const std::string& vpcfile, const CRS& crs, bool 
     return false; // # nocov
   }
 
+  // A VPC lists files and an in-memory point cloud has none
+  if (!headers.empty() && get_format() == XPTR)
+  {
+    last_error = "Cannot write a virtual point cloud file with an in-memory point cloud";
+    return false;
+  }
+
   if (!crs.is_valid())
   {
     last_error = "Invalid CRS. Cannot write a VPC file";
