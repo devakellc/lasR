@@ -33,7 +33,7 @@ class Engine
 public:
   Engine();
   Engine(const Engine& other);
-  ~Engine();
+  ~Engine() noexcept;
   bool parse(const nlohmann::json&, bool progress = false, bool inspection = false); // implemented in parser.cpp
   static std::vector<std::string> stage_names(); // every 'algoname' parse() accepts, implemented in parser.cpp
   // What parse() refuses of independent files that would write the same '*' output, empty when no
@@ -42,6 +42,7 @@ public:
   nlohmann::json inspection_stages() const;
   bool pre_run();
   bool run();
+  bool finish();
   void merge(const Engine& other);
   void clear(bool last = false);
   bool is_parallelizable() const;

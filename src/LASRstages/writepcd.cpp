@@ -153,17 +153,34 @@ bool LASRpcdwriter::write()
   return false;
 }
 
+// A merged output is finished once, after the last chunk, by the run (Engine::finish()): a failure
+// is the error of the run. A separate output was finished by write().
+bool LASRpcdwriter::finish()
+{
+  if (pcdio == nullptr) return true;
+  bool success = pcdio->finish();
+  if (!success) last_error = "Failed to finalize PCD output: " + ofile;
+  delete pcdio;
+  pcdio = nullptr;
+  return success;
+}
+
 void LASRpcdwriter::clear(bool last)
 {
   // In clear we are testing:
   // - is it the last call to clear? If yes we can clear everything
   // - are we writing in merge mode? If yes we need to keep the pcdwriter. Otherwise we can clean
   //   a new writer will be created at next iteration
+  //
+  // This is cleanup: an output still open here belongs to a chunk or a run that failed. It is
+  // closed as it is, which never throws, and a file that could not be closed is reported in a
+  // warning rather than in place of the error of the run.
   if (!merged || last)
   {
     if (pcdio)
     {
-      pcdio->close();
+      if (!pcdio->finish())
+        warning("write_pcd: the output '%s' could not be finished\n", ofile.c_str());
       delete pcdio;
       pcdio = nullptr;
     }

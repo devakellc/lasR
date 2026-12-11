@@ -1491,3 +1491,31 @@ test_that("a data.frame read through a query participates in its plan",
   report <- pipeline_plan(summarise(), on = points)
   expect_true(report$inputs[[1]]$participates)
 })
+
+test_that("the options of the experimental COPC writer change a plan only when the writer is on",
+{
+  f <- system.file("extdata", "Example.las", package = "lasR")
+  dir <- tempfile("lasr-plan-copc-")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+
+  # write_las() and write_copc() write `experimental_writer` in every configuration, and write_copc()
+  # the depth its experimental writer may add: with the writer off they change nothing, and the plan
+  # is the plan of the writer
+  for (stage in list(write_las(file.path(dir, "*.las")), write_copc(file.path(dir, "*.copc.laz"))))
+  {
+    report <- pipeline_plan(stage, on = f)
+    expect_identical(report$status, "valid")
+    expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
+  }
+
+  # With the writer on, the planner has no model for it: it says so once, whatever other options of
+  # the writer are given, and the plan is incomplete. Nothing is written
+  stage <- write_copc(file.path(dir, "*.copc.laz"), experimental_writer = TRUE, max_points_per_chunk = 100000)
+  report <- pipeline_plan(stage, on = f)
+  expect_identical(report$status, "incomplete")
+  options <- plan_diagnostics(report, "unmodeled_option", "deferred")
+  expect_length(options, 1L)
+  expect_identical(options[[1]]$option, "experimental_writer")
+  expect_length(list.files(dir), 0L)
+})

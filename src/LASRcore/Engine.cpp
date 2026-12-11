@@ -77,7 +77,9 @@ Engine::Engine(const Engine& other)
   }
 }
 
-Engine::~Engine()
+// Never throws: it runs during the unwinding of an exception too. The outputs the run did not
+// finish (finish()) are closed by clear(true) as they are.
+Engine::~Engine() noexcept
 {
   clear(true);
   clean();
@@ -181,9 +183,54 @@ bool Engine::run()
     throw;
   }
 
+  // Cleanup of the chunk. A file of the chunk was finished by write() when the chunk succeeded.
+  // When it failed, the error is the one of the stage that failed: what the cleanup could not
+  // close is reported in a warning and does not replace it.
+  std::string error = last_error;
   clear();
   clean();
+  if (!success) last_error = error;
 
+  return success;
+}
+
+// Finishes the outputs the stages keep open from one chunk to the next (one file for all the
+// chunks). This is the run's to do, once, after the last chunk and only if every chunk succeeded:
+// clear(true) is cleanup, which closes what is left on any other path and never throws. Every
+// stage is finished even after one failed: the first failure is the error of the run, the others
+// are reported in warnings.
+bool Engine::finish()
+{
+  bool success = true;
+  std::string error;
+
+  for (auto&& stage : pipeline)
+  {
+    bool finished = false;
+    try
+    {
+      finished = stage->finish();
+    }
+    catch (const std::exception& e)
+    {
+      last_error = e.what();
+    }
+    catch (...)
+    {
+      last_error = "unknown error"; // # nocov
+    }
+
+    if (finished) continue;
+
+    std::string message = "in '" + stage->get_name() + "' while finishing the output: " + last_error;
+    if (success)
+      error = message;
+    else
+      warning("%s\n", message.c_str());
+    success = false;
+  }
+
+  if (!success) last_error = error;
   return success;
 }
 
@@ -714,9 +761,18 @@ void Engine::sort()
 
 void Engine::clear(bool last)
 {
+  // Cleanup: every stage is cleared whatever the others do, and nothing leaves this function.
+  // ~Engine() calls it, while an exception unwinds the stack too. A stage reports what it could
+  // not close in a warning: an output is finished by write() or by finish(), never here.
   for (auto&& stage : pipeline)
   {
-    stage->clear(last);
+    try
+    {
+      stage->clear(last);
+    }
+    catch (...)
+    {
+    }
   }
 }
 
