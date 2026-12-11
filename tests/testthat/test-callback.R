@@ -331,6 +331,10 @@ test_that("callback gives the function the names of the columns when R collects 
   f <- system.file("extdata", "Example.las", package = "lasR")
   p <- reader_las() + callback(function(d) names(d), expose = "xyz")
 
+  # A first run without gctorture(): the first exec() of a session loads packages, which takes
+  # minutes when R collects at every allocation
+  expect_equal(exec(p, on = f, progress = FALSE), c("X", "Y", "Z"))
+
   on.exit(gctorture(FALSE), add = TRUE)
   gctorture(TRUE)
   ans <- tryCatch(exec(p, on = f, progress = FALSE), error = conditionMessage)
