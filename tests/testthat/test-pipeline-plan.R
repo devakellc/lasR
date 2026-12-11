@@ -782,3 +782,39 @@ test_that("add_rgb on an input that already has colours is planned as the no-op 
   expect_identical(report$status, "valid")
   expect_length(plan_diagnostics(report, "attribute_exists"), 0L)
 })
+
+test_that("the restrictions of the PCD reader are planned as the errors execution raises",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  tiles <- file.path(directory, c("a.pcd", "b.pcd"))
+  for (tile in tiles)
+  {
+    expect_true(file.copy(plan_fixture("pcd_binary.pcd"), tile))
+    expect_true(file.copy(plan_fixture("pcd_binary.bbox"), sub("pcd$", "bbox", tile)))
+  }
+  contents <- list.files(directory)
+  cases <- list(
+    list(code = "pcd_reader_filter", on = tiles[1], with = list(),
+         pipeline = reader(filter = "Z > 5") + summarise(),
+         message = "Filters are not enabled for PCD files yet"),
+    list(code = "pcd_reader_buffer", on = tiles, with = list(buffer = 5),
+         pipeline = summarise(),
+         message = "PCD file reader cannot read buffered PCD files yet"),
+    list(code = "pcd_reader_multiple_files", on = tiles, with = list(),
+         pipeline = reader_rectangles(-120, -24, -118, -22) + summarise(),
+         message = "PCD file reader cannot read multiple PCD files yet")
+  )
+  for (case in cases)
+  {
+    options <- c(case$with, list(ncores = sequential()))
+    expect_error(exec(case$pipeline, on = case$on, with = options), case$message, fixed = TRUE)
+    report <- pipeline_plan(case$pipeline, on = case$on, with = options)
+    expect_plan_error(report, case$code)
+    diagnostic <- plan_diagnostics(report, case$code, "error")[[1]]
+    expect_true(grepl(case$message, diagnostic$message, fixed = TRUE))
+  }
+  # One tile, no filter and no buffer is what the reader supports
+  expect_identical(pipeline_plan(summarise(), on = tiles[1], ncores = sequential())$status, "valid")
+  expect_identical(list.files(directory), contents)
+})

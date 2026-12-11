@@ -230,7 +230,10 @@ requested.
 - VPC catalogs do not by themselves establish the schemas of all referenced
   files. Schema-dependent checks remain deferred in this version.
 - PCD headers may lack bounds. Planning does not scan the payload to create a
-  `.bbox` sidecar; unknown geometry remains deferred.
+  `.bbox` sidecar; unknown geometry remains deferred. The PCD reader reads one
+  file per chunk, without buffer and without reader filter: the plan reports
+  `pcd_reader_multiple_files`, `pcd_reader_buffer` and `pcd_reader_filter`
+  errors where execution would refuse the chunk.
 - LASlib filters written with dash-prefixed options have semantics that this
   version does not fully inspect. The report remains incomplete.
 - Point-dependent results, resource availability during execution, and the

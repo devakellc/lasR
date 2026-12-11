@@ -1,3 +1,6 @@
+// Before api.h: the R headers it brings in define macros (length, error) that break <fstream>
+#include "PCDio.h"
+
 #include "api.h"
 #include "ChunkMemory.h"
 #include "Engine.h"
@@ -856,6 +859,38 @@ json make_plan(const json& config, Report& report)
   // A file the collection left out is not an input of the run: say so instead of losing it silently
   if (catalog) for (const auto& discarded : catalog->get_discarded_files())
     report.add("warning", "input_discarded", "Input is not part of the collection and will not be processed: " + discarded.second, 0, "", discarded.first);
+
+  // The PCD reader reads one file per chunk, whole: when execution opens a chunk, PCDio::query()
+  // refuses several files, neighbours read for a buffer, and reader filters. It is asked here.
+  if (catalog && catalog->get_format() == PCDFILE)
+  {
+    int index = 0;
+    for (const auto& s : stages)
+    {
+      const std::string name = s.at("algoname");
+      if (name == "build_catalog") continue;
+      ++index;
+      if (name != "reader" && name != "reader_las") continue;
+
+      // The filters as Engine::parse() hands them to the reader
+      const std::vector<std::string> filters = s.contains("filter") ? values<std::string>(s.at("filter")) : std::vector<std::string>{""};
+      const std::string refused = PCDio::query_refusal(1, 0, filters);
+      if (!refused.empty()) report.add("error", "pcd_reader_filter", refused, index, name);
+
+      bool several = false, buffered = false;
+      for (auto& chunk : chunks)
+      {
+        if (!chunk.process || chunk.is_empty()) continue;
+        const std::string refusal = PCDio::query_refusal(chunk.main_files.size(), chunk.neighbour_files.size(), {});
+        if (refusal.empty()) continue;
+        bool& reported = chunk.main_files.size() > 1 ? several : buffered;
+        if (!reported)
+          report.add("error", chunk.main_files.size() > 1 ? "pcd_reader_multiple_files" : "pcd_reader_buffer",
+                     refusal + " (chunk '" + chunk.name + "')", index, name, chunk.main_files[0]);
+        reported = true;
+      }
+    }
+  }
 
   std::vector<Input> inputs;
   if (catalog)

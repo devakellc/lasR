@@ -370,6 +370,47 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertEqual(report["status"], "valid", report["diagnostics"])
         self.assertFalse(self.diagnostics(report, "attribute_exists"))
 
+    def test_pcd_reader_restrictions_are_errors(self):
+        extdata = self.fixture.parent
+        tiles = []
+        for name in ("a", "b"):
+            shutil.copyfile(extdata / "pcd_binary.pcd", self.root / (name + ".pcd"))
+            shutil.copyfile(extdata / "pcd_binary.bbox", self.root / (name + ".bbox"))
+            tiles.append(str(self.root / (name + ".pcd")))
+        contents = sorted(os.listdir(self.root))
+
+        def filtered():
+            return pylasr.reader_coverage(filter=["Z > 5"]) + pylasr.summarise(), tiles[0]
+
+        def buffered():
+            pipeline = pylasr.summarise()
+            pipeline.set_buffer(5)
+            return pipeline, tiles
+
+        def merged():
+            reader = pylasr.reader_rectangles([-120], [-24], [-118], [-22])
+            return reader + pylasr.summarise(), tiles
+
+        cases = (("pcd_reader_filter", filtered, "Filters are not enabled for PCD files yet"),
+                 ("pcd_reader_buffer", buffered, "PCD file reader cannot read buffered PCD files yet"),
+                 ("pcd_reader_multiple_files", merged, "PCD file reader cannot read multiple PCD files yet"))
+        for code, make, message in cases:
+            with self.subTest(code=code):
+                pipeline, files = make()
+                pipeline.set_sequential_strategy()
+                report = pipeline.plan(files)
+                self.assert_error(report, code)
+                self.assertIn(message, self.diagnostics(report, code, "error")[0]["message"])
+                pipeline, files = make()
+                pipeline.set_sequential_strategy()
+                pipeline.set_progress(False)
+                with self.assertRaisesRegex(Exception, message):
+                    pipeline.execute(files)
+        single = pylasr.summarise()
+        single.set_sequential_strategy()
+        self.assertEqual(single.plan(tiles[0])["status"], "valid")
+        self.assertEqual(sorted(os.listdir(self.root)), contents)
+
 
 if __name__ == "__main__":
     unittest.main()
