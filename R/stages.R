@@ -1196,8 +1196,9 @@ rasterize = function(res, operators = "max", filter = "", ofile = temptif(), ...
 #' points. The stages that tell the points of a chunk from those of its buffer (`summarise()`,
 #' `write_las()`, `callback()` with `drop_buffer = TRUE`) go by that region and, once a stage has
 #' moved the points (`transform_with()` with a matrix, `transform_crs()`), by the flag the reader
-#' set before the move: with or without the move they count, write and expose the same points. A
-#' raster computed with a buffer is masked to the region when the buffer is stripped. After a move,
+#' set before the move: with or without the move they count, write and expose the same points. The
+#' `Buffer` attribute returned by a `callback()` can flag more points as buffer; it cannot take the
+#' flag off a buffer point. A raster computed with a buffer is masked to the region when the buffer is stripped. After a move,
 #' a circle the move keeps a circle (a translation, a rotation, a uniform scaling, a reflection) is
 #' masked as any circle is, and any other by the moved outline of the circle, a cell being kept if
 #' its centre lies inside. The raster of a rectangle covers the bounding box of the moved chunk,

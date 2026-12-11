@@ -234,23 +234,29 @@ test_that("callback writes its edits back to the points it exposed",
   expect_equal(after$Intensity[!buffer], signature(after)[!buffer])
   expect_equal(after$Intensity[buffer], before$Intensity[buffer])
 
-  # An earlier callback takes the flag off the buffer points. Until a stage moves the points, the
-  # circle of the chunk still calls them buffer, for callback() as for summarise() and write_las():
-  # they are not exposed, and the rows of the others go back to their own points
+  # A callback cannot take the flag off the buffer points: its Buffer column can flag more points as
+  # buffer, it cannot turn a buffer point into a point of the chunk. With or without a stage that
+  # moves the points, for callback() as for summarise() and write_las(), they are not exposed, they
+  # keep their flag, and the rows of the others go back to their own points
   unflag <- callback(function(d) { d$Buffer <- 0L; d }, expose = "b")
   after <- exec(read + unflag + edit + expose, on = f, buffer = 10)
 
   expect_equal(nrow(after), nrow(before))
-  expect_true(all(after$Buffer == 0L))
+  expect_equal(after$Buffer, before$Buffer)
   expect_equal(after$Intensity[!buffer], signature(after)[!buffer])
   expect_equal(after$Intensity[buffer], before$Intensity[buffer])
 
-  # Once a stage has moved the points the flag alone tells them: all are exposed, so all are
-  # edited, each with its own row
   shift <- diag(4)
   shift[1:2, 4] <- c(1000, -2000)
-  after <- exec(read + transform_with(shift) + unflag + edit + expose, on = f, buffer = 10)$callback
+  moved <- exec(read + transform_with(shift) + unflag + edit + expose, on = f, buffer = 10)$callback
 
-  expect_equal(nrow(after), nrow(before))
-  expect_equal(after$Intensity, signature(after))
+  expect_equal(nrow(moved), nrow(before))
+  expect_equal(moved$Buffer, before$Buffer)
+  expect_equal(moved$Intensity[!buffer], signature(moved)[!buffer])
+  expect_equal(moved$Intensity[buffer], before$Intensity[buffer])
+
+  # A flag set by a callback counts in both cases
+  flag <- callback(function(d) { d$Buffer <- 1L; d }, expose = "b")
+  expect_equal(exec(read + flag + summarise(), on = f, buffer = 10)$npoints, 0)
+  expect_equal(exec(read + transform_with(shift) + flag + summarise(), on = f, buffer = 10)$summary$npoints, 0)
 })

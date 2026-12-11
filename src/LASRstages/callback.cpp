@@ -390,7 +390,10 @@ bool LASRcallback::process(PointCloud*& las)
             else
               val = (double)INTEGER(vector)[i];
 
-            las->point.set_buffered(val > 0);
+            // The Buffer column can flag more points as buffer; it cannot turn a buffer point into a
+            // point of the chunk, or what the next stages keep would depend on whether a stage moved
+            // the points in between (the flag alone tells them after a move, the region before it)
+            las->point.set_buffered(val > 0 || buffer);
             continue;
           }
 
@@ -769,7 +772,7 @@ bool LASRcallback::process(PointCloud*& las)
         auto values = column.values.unchecked<1>();
         double value = values(i);
         if (column.is_buffer)
-          las->point.set_buffered(value != 0.0);
+          las->point.set_buffered(value != 0.0 || buffer); // as in the R callback: the flag of a buffer point stays
         else if (column.is_withheld)
           las->point.set_deleted(value != 0.0);
         else
