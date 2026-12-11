@@ -411,6 +411,30 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertEqual(single.plan(tiles[0])["status"], "valid")
         self.assertEqual(sorted(os.listdir(self.root)), contents)
 
+    @unittest.skipIf(os.name == "nt", "hard and symbolic links need privileges on Windows")
+    def test_outputs_are_matched_under_any_of_their_names(self):
+        source = self.root / "input.las"
+        shutil.copyfile(self.fixture, source)
+        hard = self.root / "hard.las"
+        soft = self.root / "soft.las"
+        os.link(source, hard)
+        os.symlink(source, soft)
+        for output in (hard, soft):
+            with self.subTest(output=output.name):
+                report = pylasr.write_las(str(output)).plan(str(source))
+                self.assert_error(report, "output_overwrites_input")
+        first = self.root / "first.tif"
+        second = self.root / "second.tif"
+        first.write_bytes(b"an existing raster")
+        os.link(first, second)
+        pipeline = (pylasr.rasterize(1, 1, ["max"], ofile=str(first))
+                    + pylasr.rasterize(1, 1, ["min"], ofile=str(second)))
+        report = pipeline.plan(str(source))
+        self.assert_error(report, "output_collision")
+        self.assertIn("filesystem alias", self.diagnostics(report, "output_collision")[0]["message"])
+        self.assertEqual(first.read_bytes(), b"an existing raster")
+        self.assertEqual(source.read_bytes(), self.fixture.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

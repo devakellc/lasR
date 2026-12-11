@@ -15,10 +15,16 @@
 #include <cctype>
 #include <climits>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
+#include <utility>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace api {
 namespace {
@@ -84,13 +90,75 @@ std::string path_key(const std::string& name)
   return key;
 }
 
-bool same_path(const std::string& a, const std::string& b)
+// A path resolved once: its normalized name and, when the file exists, what identifies the file
+// under any of its names (two hard links, a name that differs by its case)
+struct ResolvedPath
 {
-  if (path_key(a) == path_key(b)) return true;
-  if (remote(a) || remote(b)) return false;
+  std::string path;
+  std::string key;
+  bool exists = false;
+  bool identified = false;
+  std::pair<std::uintmax_t, std::uintmax_t> id = {0, 0};
+};
+
+ResolvedPath resolve_path(const std::string& path)
+{
+  ResolvedPath resolved;
+  resolved.path = path;
+  resolved.key = path_key(path);
+  if (remote(path)) return resolved;
   std::error_code ec;
-  return fs::equivalent(fs::path(a), fs::path(b), ec) && !ec;
+  resolved.exists = fs::exists(path, ec);
+#ifndef _WIN32
+  struct stat status;
+  if (resolved.exists && stat(path.c_str(), &status) == 0)
+  {
+    resolved.identified = true;
+    resolved.id = {static_cast<std::uintmax_t>(status.st_dev), static_cast<std::uintmax_t>(status.st_ino)};
+  }
+#endif
+  return resolved;
 }
+
+// The paths recorded so far, found again under any of their names. A lookup is one search by name
+// and one by file identity, whatever the number of paths. Where the platform gives no identity
+// (Windows) an existing file is compared with the other existing ones, as every path used to be.
+template<typename T> class PathIndex
+{
+public:
+  // The value recorded for this file, null if there is none. `alias` tells a match under another name.
+  const T* find(const ResolvedPath& resolved, bool* alias = nullptr) const
+  {
+    if (alias) *alias = false;
+    const auto named = names.find(resolved.key);
+    if (named != names.end()) return &named->second;
+    if (!resolved.exists) return nullptr;
+    if (alias) *alias = true;
+    if (resolved.identified)
+    {
+      const auto same = identities.find(resolved.id);
+      return same == identities.end() ? nullptr : &same->second;
+    }
+    for (const auto& other : unidentified)
+    {
+      std::error_code ec;
+      if (fs::equivalent(fs::path(resolved.path), fs::path(other.first), ec) && !ec) return &other.second;
+    }
+    return nullptr;
+  }
+
+  void add(const ResolvedPath& resolved, const T& value)
+  {
+    names.emplace(resolved.key, value);
+    if (resolved.identified) identities.emplace(resolved.id, value);
+    else if (resolved.exists) unidentified.emplace_back(resolved.path, value);
+  }
+
+private:
+  std::map<std::string, T> names;
+  std::map<std::pair<std::uintmax_t, std::uintmax_t>, T> identities;
+  std::vector<std::pair<std::string, T>> unidentified;
+};
 
 void finite_numbers(const json& j)
 {
@@ -549,20 +617,20 @@ void inspect_outputs(const json& stages, const json& processing, FileCollection*
                      const std::vector<Chunk>& chunks, bool chunks_known,
                      const std::vector<Input>& inputs, Report& report)
 {
-  std::vector<std::string> sources;
-  for (const auto& input : inputs) if (input.path != "data.frame" && input.path != "xptr") sources.push_back(input.path);
+  // Every path, input or output, is resolved once. An output is then looked up among the inputs
+  // and among the outputs recorded before it, instead of being compared with each of them.
+  PathIndex<std::string> sources;
+  auto source = [&sources](const std::string& path) { sources.add(resolve_path(path), path); };
+  for (const auto& input : inputs) if (input.path != "data.frame" && input.path != "xptr") source(input.path);
   // Input rasters and catalog manifests must also survive execution.
   for (const auto& s : stages)
   {
     const std::string name = s.at("algoname");
-    if (name == "load_raster") sources.push_back(s.at("file"));
+    if (name == "load_raster") source(s.at("file"));
     if (name == "build_catalog" && s.contains("files"))
-      for (const auto& f : values<std::string>(s["files"])) sources.push_back(f);
+      for (const auto& f : values<std::string>(s["files"])) source(f);
   }
-  std::map<std::string, std::string> source_keys;
-  for (const auto& source : sources) source_keys.emplace(path_key(source), source);
-  std::map<std::string, Destination> destinations;
-  std::vector<Destination> existing_destinations;
+  PathIndex<Destination> destinations;
   auto record = [&](const std::string& path, int index, const std::string& stage, bool may_overwrite_input = false)
   {
     if (remote(path))
@@ -571,32 +639,20 @@ void inspect_outputs(const json& stages, const json& processing, FileCollection*
       return;
     }
     std::error_code ec;
-    const bool exists = fs::exists(path, ec);
-    const std::string key = path_key(path);
+    const ResolvedPath resolved = resolve_path(path);
+    const bool exists = resolved.exists;
     if (!may_overwrite_input)
     {
-      const auto input = source_keys.find(key);
-      if (input != source_keys.end())
-        report.add("error", "output_overwrites_input", "Output would overwrite an input: " + path, index, stage, input->second);
-      else if (exists) for (const auto& source : sources)
-        if (same_path(path, source))
-        {
-          report.add("error", "output_overwrites_input", "Output would overwrite an input: " + path, index, stage, source);
-          break;
-        }
+      const std::string* input = sources.find(resolved);
+      if (input) report.add("error", "output_overwrites_input", "Output would overwrite an input: " + path, index, stage, *input);
     }
-    const auto previous = destinations.find(key);
-    if (previous != destinations.end())
-      report.add("error", "output_collision", "Output collision at '" + path + "' with " + previous->second.stage + " (stage " + std::to_string(previous->second.index) + ")", index, stage);
-    else if (exists) for (const auto& previous : existing_destinations)
-      if (same_path(path, previous.path))
-      {
-        report.add("error", "output_collision", "Output collision through a filesystem alias: " + path, index, stage);
-        break;
-      }
-    Destination destination{path, index, stage};
-    destinations.emplace(key, destination);
-    if (exists) existing_destinations.push_back(destination);
+    bool alias = false;
+    const Destination* previous = destinations.find(resolved, &alias);
+    if (previous && !alias)
+      report.add("error", "output_collision", "Output collision at '" + path + "' with " + previous->stage + " (stage " + std::to_string(previous->index) + ")", index, stage);
+    else if (previous)
+      report.add("error", "output_collision", "Output collision through a filesystem alias: " + path, index, stage);
+    destinations.add(resolved, Destination{path, index, stage});
     if (exists)
     {
       if (fs::is_directory(path, ec)) report.add("error", "output_is_directory", "Output path is a directory: " + path, index, stage);

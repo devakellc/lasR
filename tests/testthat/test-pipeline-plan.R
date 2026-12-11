@@ -818,3 +818,45 @@ test_that("the restrictions of the PCD reader are planned as the errors executio
   expect_identical(pipeline_plan(summarise(), on = tiles[1], ncores = sequential())$status, "valid")
   expect_identical(list.files(directory), contents)
 })
+
+test_that("outputs are matched with inputs and with each other under any of their names",
+{
+  skip_on_os("windows")
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  input <- file.path(directory, "input.las")
+  expect_true(file.copy(plan_fixture(), input))
+  hard <- file.path(directory, "hard.las")
+  soft <- file.path(directory, "soft.las")
+  expect_true(file.link(input, hard))
+  expect_true(file.symlink(input, soft))
+  first <- file.path(directory, "first.tif")
+  second <- file.path(directory, "second.tif")
+  writeBin(charToRaw("an existing raster"), first)
+  expect_true(file.link(first, second))
+  before <- tools::md5sum(c(input, first))
+  contents <- list.files(directory)
+
+  for (output in c(hard, soft))
+  {
+    report <- pipeline_plan(write_las(output), on = input)
+    expect_plan_error(report, "output_overwrites_input")
+    expect_identical(plan_diagnostics(report, "output_overwrites_input")[[1]]$input, input)
+  }
+  report <- pipeline_plan(rasterize(1, "max", ofile = first) + rasterize(1, "min", ofile = second),
+                          on = input)
+  expect_plan_error(report, "output_collision")
+  expect_match(plan_diagnostics(report, "output_collision")[[1]]$message, "filesystem alias")
+
+  # Existing outputs that are different files are only warned about, however many there are
+  tiles <- file.path(directory, sprintf("tile_%02d.las", 1:40))
+  for (tile in tiles) expect_true(file.copy(plan_fixture(), tile))
+  for (tile in tiles) writeBin(raw(1), sub("tile_", "copy_tile_", tile))
+  report <- pipeline_plan(write_las(file.path(directory, "copy_*.las")), on = tiles)
+  expect_identical(report$status, "valid")
+  expect_length(plan_diagnostics(report, "output_exists", "warning"), 40L)
+  unlink(list.files(directory, "tile_", full.names = TRUE))
+
+  expect_identical(tools::md5sum(c(input, first)), before)
+  expect_identical(list.files(directory), contents)
+})
