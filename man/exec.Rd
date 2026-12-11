@@ -40,6 +40,9 @@ chunking, buffering, processing strategy, core counts, engine binary, and GDAL
 version must remain unchanged. Rebuilt stage identifiers do not prevent reuse.
 Completed chunks are reused only after their output checksums are verified;
 unfinished chunks and chunks with missing or modified outputs run again.
+Chunks that are sized on the available memory (spatial queries without \code{chunk})
+are planned once: the first run records what it sized them on, and a resume
+rebuilds the same chunks whatever memory it finds.
 
 Set \code{noread = TRUE} to return the complete ordered output paths, including
 those completed by an earlier execution. Empty chunks are recorded without

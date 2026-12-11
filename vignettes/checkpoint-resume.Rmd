@@ -120,7 +120,7 @@ result = make_pipeline(resume=True).execute(inputs)
 
 The normal Python result object contains all ordered output paths, including
 those reused from previous executions. See the
-[Python API](https://github.com/devakellc/lasR/tree/main/python) for other pipeline
+[Python API](https://github.com/devakellc/lasR/tree/devakellc/python) for other pipeline
 methods.
 
 In C++, the equivalent method is
@@ -147,12 +147,19 @@ paths or a directory. A local VPC catalog is supported when its referenced
 point-cloud files are also local and use supported formats. Keep the VPC file
 and all referenced input contents unchanged.
 
+Every input must be readable. Without a checkpoint, a local file that cannot be
+read is left out with a warning; with a checkpoint it fails the job before
+anything is created, so a job is never recorded complete without one of its
+inputs. Repair the file or leave it out of the inputs.
+
 Supported operations include the following:
 
+- Reading by file, or through spatial queries with `reader_circles()`,
+  `reader_rectangles()`, and `reader_polygons()` and its area of interest.
 - Ground classification with CSF, PTD, or IPF, and noise classification with IVF
   or SOR.
-- Deterministic reader and point filters, attribute edits, point sorting, and
-  coordinate-system assignment.
+- Deterministic reader and point filters, attribute edits, point sorting,
+  `keep_latest()`, and coordinate-system assignment.
 - Triangulation and transformations connected to supported pipeline stages,
   including the R `normalize()` and `hag()` pipelines.
 - Rasterization with built-in metrics or a triangulation, focal processing,
@@ -179,13 +186,19 @@ Unsupported workflows include:
 
 - Callbacks, summaries, user-defined R raster expressions, and other in-memory
   results that cannot be reconstructed from output files.
-- In-memory point inputs, remote URLs, GDAL virtual filesystems, and EPT catalogs.
+- In-memory point inputs, remote URLs, GDAL virtual filesystems, and EPT
+  endpoints, alone or mixed with LAS files.
 - External raster or matrix loading with `load_raster()` or `load_matrix()`.
 - Stochastic sampling and random filters, including the default random method
   of `sampling_pixel()`, `sampling_voxel()`, and `sampling_poisson()`.
 - Tree and neighborhood-metric stages, including `local_maximum()`,
-  `neighborhood_metrics()`, `geometry_features()`, and `region_growing()`.
+  `multichm()`, `neighborhood_metrics()`, `geometry_features()`,
+  `region_growing()`, and `random_walker()`.
   Tree stages require additional support for their shared identifier state.
+- Reprojection with `transform_crs()`. Its result depends on the PROJ version,
+  grids, and network settings found when a chunk is processed, which a checkpoint
+  does not record: chunks processed before and after a resume could be shifted
+  against each other. Reproject in a separate job.
 - Shared merged output files, raster mosaics, and datasets requiring sidecar
   files. A file writer must produce only its declared file for each chunk.
 
@@ -223,6 +236,15 @@ A resume must match the original job's:
 - Loaded engine binary and GDAL version. Matching package version numbers alone
   are insufficient; rebuilding or upgrading the engine can invalidate a job.
 
+The available memory is not part of this list. Without `chunk`, the rectangles
+of a spatial query, including the parts of an area of interest, are tiled into
+chunks that fit the memory the process may use, so the chunks and their output
+names depend on the memory found at start. The first run records what it sized
+the chunks on, and a resume rebuilds the same chunks from that record, whatever
+memory it finds. A resume on less memory than the first run therefore processes
+chunks planned for more. To choose the chunks yourself, query smaller regions,
+or set `chunk` with an area of interest.
+
 All input files are read for checksums on every start. Completed output files
 are also read and checked before they are reused. This catches content changes
 even when file sizes and modification times are unchanged, but adds disk I/O;
@@ -237,6 +259,8 @@ checkpoint directory and unused output paths.
 
 Each chunk writes into private staging directories beside its final outputs.
 Writers close their files before each output is synced and published atomically.
+A file that cannot be written or closed completely, for example on a full disk,
+fails its chunk: nothing of it is published or recorded.
 Only after all of a chunk's outputs are published does the engine save its
 completion record.
 

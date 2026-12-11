@@ -145,10 +145,16 @@ completed earlier. Missing or modified outputs cause the whole chunk to run
 again. Keep input contents, paths, pipeline settings, chunking, buffering,
 processing strategy, core counts, engine binary, and GDAL version unchanged.
 
-This initial scope supports local LAS/LAZ/COPC/PCD inputs and local VPC catalogs.
+This initial scope supports local LAS/LAZ/COPC/PCD inputs and local VPC catalogs,
+read by file or through spatial queries, including `reader_polygons()`.
+Every input must be readable. Remote inputs and EPT endpoints, alone or mixed
+with LAS files, are refused.
 Callbacks, summaries or other in-memory results, external raster/matrix inputs,
-random sampling, shared output files, and tree stages with shared identifiers
-are unsupported. Inputs and existing completed outputs are checksummed on each
+random sampling, shared output files, tree stages with shared identifiers
+(`local_maximum()`, `multichm()`, `region_growing()`), and `transform_crs()`
+are unsupported; `keep_latest()` is supported. Chunks sized on the available
+memory are planned by the first run and rebuilt identically on resume, whatever
+memory the resume finds. Inputs and existing completed outputs are checksummed on each
 start, which adds disk I/O. See the
 [complete guide](../vignettes/checkpoint-resume.Rmd) for supported stages, path
 requirements, and filesystem limits.

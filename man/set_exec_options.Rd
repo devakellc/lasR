@@ -76,24 +76,32 @@ an existing compatible checkpoint. It requires a nonempty \code{checkpoint} path
 vector outputs into R objects; its default is \code{FALSE}.
 
 Checkpointing supports immutable local LAS, LAZ, COPC, and PCD inputs, including
-local VPC catalogs. Each output filename must contain exactly one \code{*}, with no
-wildcard in its parent directory. Supported outputs are LAS, LAZ, COPC, PCD,
+local VPC catalogs. Every input must be readable: a file that cannot be read
+fails the job instead of being left out with a warning. Each output filename
+must contain exactly one \code{*}, with no wildcard in its parent directory.
+Supported outputs are LAS, LAZ, COPC, PCD,
 GeoTIFF, and GeoPackage. Outputs must be outside the checkpoint directory and
 directories passed as input. A fresh run refuses to overwrite existing outputs.
 
 Supported operations include common classification stages, deterministic
-filters, triangulation, normalization, raster processing, and file writers.
+filters, \code{keep_latest()}, triangulation, normalization, raster processing, and
+file writers, read by file or through spatial queries, including the area of
+interest of \code{reader_polygons()}.
 Unsupported stages are rejected before output files are created. These include
 callbacks, summaries and other in-memory results, external raster or matrix
 loading, stochastic sampling or filters, and tree stages with shared identifiers
-such as local maxima and region growing. Remote inputs, EPT catalogs, and shared
-merged outputs or mosaics are unsupported.
+such as \code{local_maximum()}, \code{multichm()}, \code{region_growing()} and \code{random_walker()}.
+\code{transform_crs()} is unsupported because a reprojection depends on the PROJ grids
+and settings found when a chunk is processed. Remote inputs, EPT endpoints, alone
+or mixed with LAS files, and shared merged outputs or mosaics are unsupported.
 
 Resume requires the same engine binary and GDAL version, input contents and
 paths, pipeline and output paths, chunking, buffering, core counts, and processing
 strategy. Rebuilding an equivalent pipeline is supported. Inputs and completed
 outputs are checksummed on every start; a missing or modified output causes its
 entire chunk to run again. Keep inputs and the runtime unchanged during a job.
+The memory may change: chunks sized on it are rebuilt from the record of the
+first run.
 
 Use a local filesystem with reliable atomic file publication and syncing.
 Only one process can use a checkpoint directory at a time, and each job must
