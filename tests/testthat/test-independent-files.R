@@ -225,3 +225,50 @@ test_that("independent file mode rejects incompatible inputs and options",
                  "independent_files requires file input", fixed = TRUE)
   })
 })
+
+test_that("independent files are reprojected from their own CRS",
+{
+  with_independent_file_fixture(function(files, root)
+  {
+    # The same plot in its native NAD83 / UTM 17N and in EPSG:4326
+    f <- system.file("extdata", "Megaplot.las", package = "lasR")
+    utm <- file.path(root, "utm.las")
+    geo <- file.path(root, "geo.las")
+    exec(reader_las() + write_las(utm), on = f, noread = TRUE, ncores = sequential())
+    exec(reader_las() + transform_crs(4326) + write_las(geo), on = f, noread = TRUE, ncores = sequential())
+
+    # How far the points of two files are from each other, 0 if they are the same points
+    xyz <- function(file) exec(callback(identity, expose = "xyz", no_las_update = TRUE), file, ncores = sequential())
+    distance <- function(a, b)
+    {
+      a <- xyz(a)
+      b <- xyz(b)
+      if (!identical(dim(a), dim(b))) return(Inf)
+      max(abs(as.matrix(a) - as.matrix(b)))
+    }
+    reproject <- function(on, name, strategy)
+    {
+      output <- file.path(root, name)
+      dir.create(output)
+      exec(transform_crs(26917) + write_las(file.path(output, "*.las")), on,
+           with = list(independent_files = TRUE, ncores = strategy))
+      output
+    }
+
+    # What each file gives when it is the only one of the collection
+    alone <- c(utm = file.path(reproject(utm, "utm-alone", sequential()), "utm.las"),
+               geo = file.path(reproject(geo, "geo-alone", sequential()), "geo.las"))
+    for (file in alone) expect_lt(distance(file, f), 0.05)
+
+    # A job carries the CRS of its own file. Without it the second file is reprojected from the
+    # CRS of the first one, which leaves its degrees as they are and labels them as metres
+    strategies <- list(sequential())
+    if (has_omp_support()) strategies <- c(strategies, list(concurrent_files(2)))
+    for (i in seq_along(strategies))
+    {
+      output <- reproject(c(utm, geo), paste0("together-", i), strategies[[i]])
+      expect_identical(distance(file.path(output, "utm.las"), alone[["utm"]]), 0)
+      expect_identical(distance(file.path(output, "geo.las"), alone[["geo"]]), 0)
+    }
+  })
+})
