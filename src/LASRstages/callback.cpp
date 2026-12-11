@@ -48,6 +48,41 @@ LASRcallback::LASRcallback()
   UNPROTECT(1);
 }
 
+// exec() processes the chunks with copies of the pipeline, and merge() appends the results of a
+// copy to those of the stage it was copied from. A copy starts an empty list of its own. It used to
+// share the list of that stage and to release it when it appended its first result: the stage was
+// left holding a list R could collect and reuse for another object before merge() appended to it
+// (a wrong result, or an R error raised inside the OpenMP critical sections of exec(), whose lock
+// stayed held and hung the next exec()), and the list of the copy was never released.
+// Copies are made on the main R thread only: a pipeline with a callback runs one file at a time.
+LASRcallback::LASRcallback(const LASRcallback& other) : Stage(other)
+{
+  modify = other.modify;
+  drop_buffer = other.drop_buffer;
+  select = other.select;
+  filenames = other.filenames;
+  fun = other.fun;
+  args = other.args;
+
+  ans = PROTECT(Rf_allocVector(VECSXP, 0));
+  R_PreserveObject(ans);
+  UNPROTECT(1);
+}
+
+LASRcallback::~LASRcallback()
+{
+  R_ReleaseObject(ans);
+}
+
+// Make 'list' the results of this stage in place of the former ones. 'list' must be protected by
+// the caller: preserving it allocates.
+void LASRcallback::set_ans(SEXP list)
+{
+  R_PreserveObject(list);
+  R_ReleaseObject(ans);
+  ans = list;
+}
+
 bool LASRcallback::set_parameters(const nlohmann::json& stage)
 {
   select = stage.at("expose");
@@ -296,10 +331,7 @@ bool LASRcallback::process(PointCloud*& las)
     int i = Rf_length(ans);
     SEXP new_ans = PROTECT(Rf_lengthgets(ans, i + 1));
     SET_VECTOR_ELT(new_ans, i, res);
-
-    R_ReleaseObject(ans);
-    ans = new_ans;
-    R_PreserveObject(ans);
+    set_ans(new_ans);
     UNPROTECT(1); // new_ans
   }
   // Else it is the original data_frame. We update las with it.
@@ -429,9 +461,11 @@ void LASRcallback::merge(const Stage* other)
   {
     int nnew = Rf_length(o->ans);
     int nmain = Rf_length(this->ans);
-    this->ans = Rf_lengthgets(this->ans, nmain+nnew);
+    SEXP merged = PROTECT(Rf_lengthgets(this->ans, nmain+nnew));
     for (int i = 0 ; i < nnew ; i++)
-      SET_VECTOR_ELT(this->ans, nmain+i, VECTOR_ELT(o->ans, i));
+      SET_VECTOR_ELT(merged, nmain+i, VECTOR_ELT(o->ans, i));
+    set_ans(merged);
+    UNPROTECT(1);
   }
 }
 
@@ -442,16 +476,16 @@ void LASRcallback::sort(const std::vector<int>& order)
 
   if (n <= 1) return;
 
-  SEXP tmp = PROTECT(Rf_allocVector(VECSXP, n)); nsexpprotected++;
+  SEXP tmp = PROTECT(Rf_allocVector(VECSXP, n));
 
   for (size_t i = 0 ; i < order.size() ; ++i)
     SET_VECTOR_ELT(tmp, order[i], VECTOR_ELT(ans, i));
 
-  UNPROTECT(1); nsexpprotected--;
-
-  std::swap(tmp, ans);
+  set_ans(tmp);
+  UNPROTECT(1);
 }
 
+// Not released here: the destructor releases the list, once Engine::to_R() holds it
 SEXP LASRcallback::to_R()
 {
   if (Rf_length(ans) == 0)
@@ -459,8 +493,6 @@ SEXP LASRcallback::to_R()
 
   if (Rf_length(ans) == 1)
     return VECTOR_ELT(ans, 0);
-
-  R_ReleaseObject(ans);
 
   return ans;
 }
