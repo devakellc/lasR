@@ -1082,6 +1082,34 @@ test_that("stages that write one file per chunk write the files of a sequential 
   }
 })
 
+test_that("an endpoint written to one COPC or LAZ file is the same file under concurrent_files", {
+  skip_if_not(has_omp_support())
+
+  # A writer of one file for all the chunks is not chunk agnostic and cannot run with concurrent
+  # files: the endpoint is not partitioned and the run says it is not parallelised. The file is
+  # finished once, after the last chunk
+  stages <- list(copc = function(o) write_copc(o, experimental_writer = TRUE, max_depth = 3),
+                 laz  = function(o) write_las(o))
+  npoints <- function(file) exec(reader() + summarise(), on = file)$npoints
+
+  for (read in ept_reads[c("whole", "rectangles")])
+  {
+    written <- list()
+    for (name in names(stages))
+    {
+      ext <- if (name == "copc") ".copc.laz" else ".laz"
+      o <- c(ser = tempfile(fileext = ext), par = tempfile(fileext = ext))
+      on.exit(unlink(o), add = TRUE)
+      expect_false(chunk_agnostic(read() + stages[[name]](o[["ser"]])))
+      with_strategy(sequential(), exec(read() + stages[[name]](o[["ser"]]), on = ept))
+      capture.output(with_strategy(concurrent_files(4), exec(read() + stages[[name]](o[["par"]]), on = ept)), type = "message")
+      expect_equal(unname(tools::md5sum(o[["par"]])), unname(tools::md5sum(o[["ser"]])), label = paste("file of", name))
+      written[[name]] <- o[["ser"]]
+    }
+    expect_equal(npoints(written$copc), npoints(written$laz))
+  }
+})
+
 test_that("local_maximum() and multichm() return the tree tops of a sequential run under concurrent_files", {
   skip_if_not(has_omp_support())
 
