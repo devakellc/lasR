@@ -231,6 +231,17 @@ requested.
 - Point-dependent results, resource availability during execution, and the
   correctness of user-selected processing parameters remain outside the plan.
 
+`transform_crs()` is planned with the checks of the stage itself: an unknown
+source CRS, a target that describes the heights when the source does not, files
+that do not share a vertical CRS, and a transformation PROJ cannot build (a
+missing geoid grid, for example) are errors. To find the last one the plan asks
+PROJ for the same transformations as execution, and reprojects extents with
+them. PROJ reads its own database and grids for this. When PROJ networking is
+enabled it could download the grids it misses, which a plan must not do: a
+pipeline with `transform_crs()` is then not inspected and the report carries a
+deferred `proj_network` diagnostic. Points that fall outside the domain of a
+transformation are dropped at execution and are not known to the plan.
+
 The planner describes stages from their declaration, so it only vouches for
 the stages and options it has a model for. Each entry of `stages` has `modeled`,
 and `unmodeled_options` lists the options of the stage that its model does not

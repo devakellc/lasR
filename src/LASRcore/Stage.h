@@ -102,6 +102,12 @@ public:
 
   virtual bool connect(const std::list<std::unique_ptr<Stage>>&, const std::string& uid) { return true; };
 
+  // Read-only plan (api::pipeline_plan). Called once the pipeline is parsed and never when it runs.
+  // The stage adds to its entry what only it knows and the planner must not guess:
+  // "required_attributes", the attributes process() cannot run without, and "diagnostics", what
+  // the stage will refuse when it runs (see plan_diagnostic()). The default adds nothing.
+  virtual void inspect(nlohmann::json& entry) const { return; };
+
   //virtual void convert_units() { return; };
 
   virtual std::string get_name() const = 0;
@@ -150,6 +156,10 @@ protected:
 
   void set_connection(Stage* stage);
   Stage* search_connection(const std::list<std::unique_ptr<Stage>>&, const std::string& uid);
+
+  // For inspect(): a diagnostic of the plan, with the severity ("error", "warning", "deferred") and
+  // the code the report gives it
+  static void plan_diagnostic(nlohmann::json& entry, const std::string& severity, const std::string& code, const std::string& message);
 
   double convert_units(double) const;
 

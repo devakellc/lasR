@@ -68,6 +68,11 @@ Stage::~Stage()
   #endif
 }
 
+void Stage::plan_diagnostic(nlohmann::json& entry, const std::string& severity, const std::string& code, const std::string& message)
+{
+  entry["diagnostics"].push_back({{"severity", severity}, {"code", code}, {"message", message}});
+}
+
 bool Stage::set_chunk(Chunk& chunk)
 {
   set_chunk(chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax);

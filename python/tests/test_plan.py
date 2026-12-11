@@ -302,6 +302,55 @@ class TestPipelinePlan(unittest.TestCase):
                 self.assertTrue(self.diagnostics(report, "remote_metadata", "deferred"))
                 self.assertEqual(len(report["inputs"]), len(files))
 
+    def test_stages_and_options_without_a_model_are_reported(self):
+        report = pylasr.summarise().plan(self.input_file)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        for stage in report["stages"]:
+            self.assertIs(stage["modeled"], True, stage)
+            self.assertEqual(stage["unmodeled_options"], [])
+        self.assertFalse(self.diagnostics(report, "unmodeled_stage"))
+        self.assertFalse(self.diagnostics(report, "unmodeled_option"))
+
+    def test_keep_latest_and_multichm_follow_their_stage(self):
+        extdata = self.fixture.parent
+        report = pylasr.keep_latest().plan(self.input_file)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertEqual(report["stages"][1]["required_attributes"], ["gpstime"])
+        absent = pylasr.keep_latest(use_attribute="Amplitude").plan(self.input_file)
+        self.assert_error(absent, "missing_attribute")
+        self.assertEqual(self.diagnostics(absent, "missing_attribute")[0]["attribute"], "Amplitude")
+
+        mixed_conifer = str(extdata / "MixedConifer.las")
+        self.assertEqual(pylasr.multichm().plan(mixed_conifer)["status"], "valid")
+        gate = pylasr.multichm(cover_min=0.6, depth_max=4.0)
+        self.assertEqual(gate.plan(mixed_conifer)["status"], "valid")
+        report = gate.plan(str(extdata / "pcd_binary.pcd"))
+        self.assert_error(report, "missing_attribute")
+        self.assertEqual(self.diagnostics(report, "missing_attribute")[0]["attribute"], "ReturnNumber")
+
+        chm = pylasr.rasterize(1, 1, ["max"])
+        tops = pylasr.multichm()
+        walker = pylasr.random_walker(chm, tops, max_cr=12.0)
+        report = (chm + tops + walker).plan(mixed_conifer)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertEqual(report["stages"][3]["required_buffer"], 12)
+
+    def test_transform_crs_follows_its_stage(self):
+        nocrs = str(self.fixture.parent / "nocrs.las")
+        output = str(self.root / "*.las")
+        pipeline = pylasr.transform_crs(32617) + pylasr.write_las(output)
+        report = pipeline.plan(self.input_file)
+        self.assertEqual(report["status"], "valid", report["diagnostics"])
+        self.assertEqual(report["stages"][0]["crs"]["epsg"], 26917)
+        self.assertEqual(report["stages"][1]["crs"]["epsg"], 32617)
+        self.assert_error(pipeline.plan(nocrs), "unknown_source_crs")
+        assigned = pylasr.set_crs(26917) + pylasr.transform_crs(32617) + pylasr.write_las(output)
+        self.assertEqual(assigned.plan(nocrs)["status"], "valid")
+        heights = pylasr.transform_crs("EPSG:32617+5703") + pylasr.write_las(output)
+        self.assert_error(heights.plan(self.input_file), "vertical_crs_missing")
+        self.assertEqual(pylasr.transform_crs(32617).plan()["status"], "incomplete")
+        self.assertEqual(list(self.root.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

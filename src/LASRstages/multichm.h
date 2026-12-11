@@ -20,6 +20,7 @@ public:
   void clear(bool last) override;
   double need_buffer() const override;
   bool set_parameters(const nlohmann::json&) override;
+  void inspect(nlohmann::json& entry) const override { if (needs_cover()) entry["required_attributes"] = std::vector<std::string>{"ReturnNumber"}; };
   std::string get_name() const override { return "multichm"; };
   std::vector<PointLAS>& get_maxima() override { return lm; };
   bool is_parallelized() const override { return true; };
@@ -48,6 +49,9 @@ private:
   void select_trees(std::vector<Maximum>& maxima) const;
   void record(const std::vector<Maximum>& trees, const Header* header);
   double window_at(double v) const;
+
+  // A closed stand is decided on the canopy cover, which is counted on the first returns
+  bool needs_cover() const { return depth_gate && cover_min > 0 && cover_min <= 1; };
 
   double res;
   double ws;

@@ -571,12 +571,13 @@ test_that("every stage the engine registers is modeled by the planner or planned
   modeled <- c("add_attribute", "add_rgb", "aggregate", "build_catalog", "callback",
                "classify_with_csf", "classify_with_ipf", "classify_with_ivf", "classify_with_ptd",
                "classify_with_sor", "edit_attribute", "filter", "filter_grid", "focal", "hulls",
-               "info", "keep_attributes", "load_matrix", "load_raster", "local_maximum",
-               "neighborhood_metrics", "nothing", "pit_fill", "rasterize", "reader",
-               "region_growing", "remove_attribute", "remove_attributes", "remove_rgb",
-               "sampling_pixel", "sampling_poisson", "sampling_voxel", "set_crs", "sort",
-               "spikefree", "stop_if", "summarise", "svd", "transform_with", "triangulate",
-               "write_las", "write_lax", "write_pcd", "write_vpc", "xptr")
+               "info", "keep_attributes", "keep_latest", "load_matrix", "load_raster",
+               "local_maximum", "multichm", "neighborhood_metrics", "nothing", "pit_fill",
+               "random_walker", "rasterize", "reader", "region_growing", "remove_attribute",
+               "remove_attributes", "remove_rgb", "sampling_pixel", "sampling_poisson",
+               "sampling_voxel", "set_crs", "sort", "spikefree", "stop_if", "summarise", "svd",
+               "transform_crs", "transform_with", "triangulate", "write_las", "write_lax",
+               "write_pcd", "write_vpc", "xptr")
   registered <- lasR:::.APITEST$registered_stages()
   expect_gt(length(registered), 40L)
   expect_length(setdiff(modeled, registered), 0L)
@@ -658,4 +659,98 @@ test_that("processing and catalog options of a later version are planned as unas
   report <- plan(processing = '"checkpoint": "/data/job", "resume": true,')
   expect_identical(report$status, "incomplete")
   expect_identical(codes(report, "deferred"), "checkpoint_validation_deferred")
+})
+
+test_that("keep_latest, multichm and random_walker are planned from the rules of their stages",
+{
+  # keep_latest cannot run without the attribute it orders the acquisitions by
+  report <- pipeline_plan(keep_latest(), on = plan_fixture())
+  expect_identical(report$status, "valid")
+  expect_identical(unlist(report$stages[[2]]$required_attributes), "gpstime")
+  absent <- keep_latest(use_attribute = "Amplitude")
+  report <- pipeline_plan(absent, on = plan_fixture())
+  expect_plan_error(report, "missing_attribute")
+  expect_identical(plan_diagnostics(report, "missing_attribute")[[1]]$attribute, "Amplitude")
+  expect_error(exec(absent, on = plan_fixture()), "No attribute 'Amplitude' found")
+  expect_identical(pipeline_plan(absent, on = plan_fixture("extra_byte.las"))$status, "valid")
+
+  # multichm validates its own parameters; its closed-stand gate counts the first returns
+  input <- plan_fixture("MixedConifer.las")
+  expect_identical(pipeline_plan(multichm(), on = input)$status, "valid")
+  expect_identical(pipeline_plan(multichm(ws = function(z) { z * 0.1 + 2 }), on = input)$status, "valid")
+  expect_identical(pipeline_plan(multichm(report = "depth"), on = input)$status, "invalid")
+  gate <- multichm(cover_min = 0.6, depth_max = 4)
+  expect_identical(pipeline_plan(gate, on = input)$status, "valid")
+  report <- pipeline_plan(gate, on = plan_fixture("pcd_binary.pcd"))
+  expect_plan_error(report, "missing_attribute")
+  expect_identical(plan_diagnostics(report, "missing_attribute")[[1]]$attribute, "ReturnNumber")
+  expect_error(exec(gate, on = plan_fixture("pcd_binary.pcd")), "requires first returns")
+
+  # Any tree top stage seeds the segmentations, on any raster
+  chm <- rasterize(1, "max")
+  tops <- multichm()
+  expect_identical(pipeline_plan(chm + tops + region_growing(chm, tops), on = input)$status, "valid")
+  report <- pipeline_plan(chm + tops + random_walker(chm, tops, max_cr = 12), on = input)
+  expect_identical(report$status, "valid")
+  expect_equal(report$stages[[4]]$required_buffer, 12)
+  expect_identical(report$stages[[4]]$output_type, "raster")
+  filled <- pit_fill(chm)
+  expect_plan_error(pipeline_plan(chm + filled + random_walker(chm, filled), on = input),
+                    "invalid_connection")
+})
+
+test_that("transform_crs is planned with the refusals of its stage",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  input <- plan_fixture()
+  dir.create(file.path(directory, "written"))
+  output <- file.path(directory, "written", "*.las")
+
+  # The stages after it work in the target CRS
+  dtm <- file.path(directory, "dtm.tif")
+  exec(transform_crs(32617) + rasterize(1, "max", ofile = dtm), on = input, ncores = sequential())
+  pipeline <- transform_crs(32617) + load_raster(dtm) + write_vpc(file.path(directory, "catalog.vpc"))
+  report <- pipeline_plan(pipeline, on = input)
+  expect_identical(report$status, "valid")
+  expect_equal(report$stages[[1]]$crs$epsg, 26917)
+  expect_equal(report$stages[[2]]$crs$epsg, 32617)
+  expect_equal(report$stages[[4]]$crs$epsg, 32617)
+  expect_plan_error(pipeline_plan(load_raster(dtm), on = input), "raster_crs_mismatch")
+  report <- pipeline_plan(transform_crs(4326) + rasterize(0.0001, "max"), on = input)
+  expect_identical(report$status, "valid")
+  expect_identical(plan_diagnostics(report, "geographic_crs", "warning")[[1]]$stage, "rasterize")
+
+  # Without a source CRS there is nothing to reproject from
+  nocrs <- plan_fixture("nocrs.las")
+  expect_plan_error(pipeline_plan(transform_crs(32617) + write_las(output), on = nocrs), "unknown_source_crs")
+  expect_error(exec(transform_crs(32617) + write_las(output), on = nocrs), "the source CRS is unknown")
+  expect_identical(pipeline_plan(set_crs(26917) + transform_crs(32617) + write_las(output), on = nocrs)$status,
+                   "valid")
+  expect_identical(pipeline_plan(transform_crs(32617))$status, "incomplete")
+  expect_length(plan_diagnostics(pipeline_plan(transform_crs(32617)), "unknown_source_crs"), 0L)
+
+  # A target that describes the heights needs a source that describes them too
+  heights <- transform_crs("EPSG:32617+5703") + write_las(output)
+  expect_plan_error(pipeline_plan(heights, on = input), "vertical_crs_missing")
+  expect_error(exec(heights, on = input), "the target describes the heights but the source does not")
+
+  # and a transformation between the two: the plan asks PROJ for it like execution does
+  described <- file.path(directory, "described.las")
+  exec(set_crs("EPSG:26917+5703") + write_las(described), on = input, ncores = sequential())
+  vertical <- transform_crs("EPSG:32617+5773") + write_las(output)
+  executed <- try(exec(vertical, on = described, ncores = sequential()), silent = TRUE)
+  report <- pipeline_plan(vertical, on = described)
+  if (inherits(executed, "try-error"))
+  {
+    expect_match(conditionMessage(attr(executed, "condition")), "no vertical transformation")
+    expect_plan_error(report, "transformation_unavailable")
+  }
+  else
+    expect_identical(report$status, "valid")
+
+  # Files in several CRS are each reprojected from their own
+  report <- pipeline_plan(transform_crs(4326) + summarise(), on = c(input, plan_fixture("Topography.las")))
+  expect_identical(report$status, "valid")
+  expect_setequal(list.files(directory), c("described.las", "dtm.tif", "written"))
 })

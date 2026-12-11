@@ -308,7 +308,7 @@ bool LASRmultichm::build_index(PointCloud* las, const Grid& grid)
     r_col = (frdens > 0) ? std::max(COLUMN_RADIUS, std::sqrt(COLUMN_FIRST/(PI*frdens))) : MAX_COLUMN;
 
     // A closed stand is decided on the cover: without return numbers there is none
-    if (cover_min > 0 && cover_min <= 1 && !std::isfinite(cover))
+    if (needs_cover() && !std::isfinite(cover))
     {
       last_error = "the depth gate needs the canopy cover, which requires first returns";
       return false;

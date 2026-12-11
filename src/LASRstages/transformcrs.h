@@ -25,6 +25,7 @@ public:
   bool set_chunk(Chunk& chunk) override;
   void get_extent(double& xmin, double& ymin, double& xmax, double& ymax) override;
   double translate_buffer_to_input(double downstream_buffer) const override;
+  void inspect(nlohmann::json& entry) const override;
 
   std::string get_name() const override { return "transform_crs"; }
 

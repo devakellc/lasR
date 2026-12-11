@@ -9,6 +9,7 @@ public:
   bool process(PointCloud*& las) override;
   double need_buffer() const override { return res; };
   bool set_parameters(const nlohmann::json&) override;
+  void inspect(nlohmann::json& entry) const override { entry["required_attributes"] = std::vector<std::string>{attribute}; };
   std::string get_name() const override { return "keep_latest"; };
 
   // multi-threading

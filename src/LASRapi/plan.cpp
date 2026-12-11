@@ -135,12 +135,16 @@ const std::map<std::string, std::set<std::string>>& stage_models()
     {"hulls",                {"connect"}},
     {"info",                 {}},
     {"keep_attributes",      removal},
+    {"keep_latest",          {"res", "window", "use_attribute"}},
     {"load_matrix",          {"matrix", "check"}},
     {"load_raster",          {"file", "band"}},
     {"local_maximum",        {"connect", "ws", "ws_lut", "ws_lut_min", "ws_lut_step", "min_height", "use_attribute", "record_attributes", "store_in_attribute"}},
+    {"multichm",             {"res", "ws", "ws_lut", "ws_lut_min", "ws_lut_step", "min_height", "layer_thickness", "dist_2d", "dist_3d", "use_max",
+                              "depth_max", "near_2d", "zmin", "zmin_surface", "lit_union", "cover_min", "report"}},
     {"neighborhood_metrics", {"connect", "k", "r", "metrics"}},
     {"nothing",              {"read", "stream", "loop"}},
     {"pit_fill",             {"connect", "lap_size", "thr_lap", "thr_spk", "med_size", "dil_radius"}},
+    {"random_walker",        {"connect1", "connect2", "th_tree", "th_cr", "max_cr", "beta"}},
     {"rasterize",            {"connect", "res", "window", "method", "default_value"}},
     {"reader",               {"xmin", "ymin", "xmax", "ymax", "xcenter", "ycenter", "radius", "aoi", "dataframe", "crs", "accuracy", "externalptr"}},
     {"region_growing",       {"connect1", "connect2", "th_tree", "th_seed", "th_cr", "max_cr"}},
@@ -156,6 +160,7 @@ const std::map<std::string, std::set<std::string>>& stage_models()
     {"stop_if",              {"condition", "xmin", "ymin", "xmax", "ymax", "index"}},
     {"summarise",            {"zwbin", "iwbin", "metrics"}},
     {"svd",                  {"k", "r", "features", "always_up"}},
+    {"transform_crs",        {"epsg", "wkt"}},
     {"transform_with",       {"connect", "operator", "store_in_attribute", "bilinear"}},
     {"triangulate",          {"max_edge", "use_attribute"}},
     {"write_las",            {"keep_buffer", "version", "pdrf", "density", "max_depth"}},
@@ -233,8 +238,8 @@ bool check_structure(const json& stages, Report& report)
     }
     if ((name == "focal" || name == "pit_fill" || name == "transform_with" || name == "neighborhood_metrics") && !s.contains("connect"))
       report.add("error", "missing_connection", "Stage requires a connection to a preceding stage", index, name);
-    if (name == "region_growing" && (!s.contains("connect1") || !s.contains("connect2")))
-      report.add("error", "missing_connection", "region_growing requires raster and local-maximum connections", index, name);
+    if ((name == "region_growing" || name == "random_walker") && (!s.contains("connect1") || !s.contains("connect2")))
+      report.add("error", "missing_connection", name + " requires raster and local-maximum connections", index, name);
     seen[uid] = index;
     try
     {
@@ -408,7 +413,11 @@ void inspect_schema(const json& s, json& stage, std::vector<Input>& inputs, Repo
 {
   int index = stage["index"];
   const std::string name = s.at("algoname");
-  const auto required = requirements(s, report, index);
+  auto required = requirements(s, report, index);
+  // What the stage declared itself (Stage::inspect), from the parameters it parsed
+  if (stage.contains("required_attributes"))
+    for (const auto& attribute : stage.at("required_attributes").get<std::vector<std::string>>())
+      if (std::find(required.begin(), required.end(), attribute) == required.end()) required.push_back(attribute);
   const auto added = additions(s);
   std::set<std::string> removed;
   stage["required_attributes"] = required;
@@ -775,6 +784,16 @@ json make_plan(const json& config, Report& report)
   }
   else if (!had_catalog) report.add("deferred", "missing_inputs", "No inputs supplied; input attributes, CRS, chunks and output expansion remain unchecked");
 
+  // transform_crs asks PROJ for its transformations while the pipeline is parsed, as execution
+  // does. PROJ reads its own database and grids; told to fetch the grids it misses, it would
+  // download them, which a plan must not do: such a pipeline is left unparsed.
+  for (const auto& s : stages)
+    if (s.at("algoname") == "transform_crs" && proj_network_enabled())
+    {
+      report.add("deferred", "proj_network", "PROJ networking is enabled: planning does not build coordinate transformations that may download grids; the pipeline is not inspected");
+      return report.finish();
+    }
+
   Engine engine;
   if (!engine.parse(parse_stages, false, true))
   {
@@ -884,10 +903,15 @@ json make_plan(const json& config, Report& report)
     detail["index"] = ++index;
     detail["name"] = name;
     detail.update(model_gaps(s));
+    // What the stage itself will refuse when it runs (Stage::inspect)
+    if (detail.contains("diagnostics"))
+      for (const auto& d : detail.at("diagnostics"))
+        report.add(d.at("severity"), d.at("code"), d.at("message"), index, name);
+    detail.erase("diagnostics");
     stage_crs.push_back(CRS(detail.value("crs_wkt", "")));
     detail.erase("crs_wkt");
     detail["crs"] = describe_crs(stage_crs.back(), false);
-    if (name == "region_growing" && s.contains("connect1") && s.contains("connect2"))
+    if ((name == "region_growing" || name == "random_walker") && s.contains("connect1") && s.contains("connect2"))
     {
       // One connection brings the surface and the other the tree tops, whatever stages they are
       const json& a = by_uid.at(s.at("connect1"));
@@ -895,7 +919,7 @@ json make_plan(const json& config, Report& report)
       auto raster = [](const json& stage) { return stage.value("output_type", "") == "raster"; };
       auto maxima = [](const json& stage) { return stage.value("maxima", false); };
       if (!((raster(a) && maxima(b)) || (raster(b) && maxima(a))))
-        report.add("error", "invalid_connection", "region_growing requires one raster stage and one tree top stage", index, name);
+        report.add("error", "invalid_connection", name + " requires one raster stage and one tree top stage", index, name);
     }
     if (name == "reader" || name == "reader_las") seen_reader = true;
     if ((name == "reader" || name == "reader_las") && catalog && catalog->get_aoi())

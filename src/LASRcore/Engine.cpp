@@ -423,6 +423,9 @@ nlohmann::json Engine::inspection_stages() const
     const CRS crs = stage->get_crs();
     entry["crs_wkt"] = crs.is_valid() ? crs.get_wkt() : "";
 
+    // What only the stage knows about itself
+    stage->inspect(entry);
+
     stages.push_back(std::move(entry));
   }
   return stages;

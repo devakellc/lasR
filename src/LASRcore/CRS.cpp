@@ -255,6 +255,15 @@ bool reproject_bbox(OGRCoordinateTransformation* ct, double& xmin, double& ymin,
 }
 
 
+bool proj_network_enabled()
+{
+#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3, 4, 0)
+  return OSRGetPROJEnableNetwork() != 0;
+#else
+  return true;
+#endif
+}
+
 CRS make_compound(const CRS& horizontal, const CRS& vertical)
 {
   if (!horizontal.is_valid() || !vertical.is_valid()) return CRS();
