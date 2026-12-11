@@ -6,16 +6,20 @@ LASRedit::LASRedit()
   value = 0;
 }
 
+// The attribute to edit must be in the chunk
+bool LASRedit::has_target(const AttributeSchema* schema)
+{
+  if (schema->has_attribute(attribute)) return true;
+
+  last_error = "No attribute '" + attribute + "' found";
+  return false;
+}
+
 bool LASRedit::process(Point*& p)
 {
   if (first)
   {
-    if (p->schema->find_attribute(attribute) == nullptr)
-    {
-      last_error = "No attribute '" + attribute + "' found";
-      return false;
-    }
-
+    if (!has_target(p->schema)) return false;
     first = false;
   }
 
@@ -27,11 +31,16 @@ bool LASRedit::process(Point*& p)
 
 bool LASRedit::process(PointCloud*& las)
 {
+  // Checked before the loop, not on its first point: a read_point() loop left before its end keeps
+  // the read cursor of the cloud open, and a cloud from read_cloud() outlives a failed run, so the
+  // next pass over it would start after the point the edit failed on
+  if (las->npoints > 0 && !has_target(&las->header->schema)) return false;
+
   while(las->read_point())
   {
     Point* p = &las->point;
-    if (!process(p))
-      return false;
+    if (!pointfilter.filter(p))
+      accessor(p, value);
   }
 
   return true;

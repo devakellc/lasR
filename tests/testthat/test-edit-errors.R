@@ -69,3 +69,25 @@ test_that("valid edits still select and update the intended points",
     expect_true(all(actual$UserData[actual$Z >= 975] == 32))
   }
 })
+
+test_that("a failed edit leaves an in-memory cloud readable from its first point",
+{
+  f <- system.file("extdata", "Example.las", package = "lasR")
+  las <- read_cloud(f, progress = FALSE)
+  n <- exec(summarise(), on = las)$npoints
+  missing_target <- edit_attribute("Z > 0", "nonexistent", 18)
+
+  # The cloud outlives the failed run: the next pass over it must see every point
+  expect_error(exec(missing_target, on = las),
+               "No attribute 'nonexistent' found", fixed = TRUE)
+  expect_equal(exec(summarise(), on = las)$npoints, n)
+
+  # and a corrected edit must reach the first point too
+  expect_error(exec(missing_target, on = las),
+               "No attribute 'nonexistent' found", fixed = TRUE)
+  exec(edit_attribute("Z > 0", "UserData", 18), on = las)
+  actual <- exec(callback(function(data) data, expose = "zu",
+                          no_las_update = TRUE), on = las)
+  expect_equal(nrow(actual), n)
+  expect_true(all(actual$UserData == 18))
+})
