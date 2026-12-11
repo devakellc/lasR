@@ -96,3 +96,32 @@ test_that("an interrupt raised by R while it prints neither locks the queue nor 
   # What the first call could not print is printed by the second one, before its own messages
   expect_equal(c(first$lines, second$lines), rep(expected_messages(1L, n), 2))
 })
+
+test_that("messages of the worker threads are printed before exec() returns",
+{
+  skip_if_not(has_omp_support())
+
+  f = paste0(system.file(package="lasR"), "/extdata/bcts/")
+  f = list.files(f, pattern = "(?i)\\.la(s|z)$", full.names = TRUE)
+  n = length(f)
+
+  # Neither a progress bar nor anything else is printed by the main thread once the files are processed
+  out = capture_messages(exec(lasR:::nothing(), on = f, ncores = concurrent_files(4L), verbose = TRUE, progress = FALSE))
+
+  expect_equal(out$status, "done")
+
+  started = grep("^Processing chunk [0-9]+/", out$lines, value = TRUE)
+  started = as.integer(sub("^Processing chunk ([0-9]+)/.*$", "\\1", started))
+  completed = grep("^Chunk [0-9]+ completed$", out$lines, value = TRUE)
+  completed = as.integer(sub("^Chunk ([0-9]+) completed$", "\\1", completed))
+
+  expect_equal(sort(started), seq_len(n))
+  expect_equal(sort(completed), seq_len(n))
+
+  # A chunk is processed by one thread: its messages keep their order
+  for (i in seq_len(n))
+  {
+    lines = grep(paste0("^(Processing chunk ", i, "/|Chunk ", i, " completed$)"), out$lines)
+    expect_true(length(lines) == 2L && lines[1] < lines[2])
+  }
+})
