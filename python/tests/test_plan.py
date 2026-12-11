@@ -434,6 +434,35 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertEqual(first.read_bytes(), b"an existing raster")
         self.assertEqual(source.read_bytes(), self.fixture.read_bytes())
 
+    def test_write_las_is_planned_with_the_format_its_writer_accepts(self):
+        output = str(self.root / "*.las")
+        las14 = str(self.fixture.parent / "las14_pdrf6.laz")
+        refused = [
+            (pylasr.write_las(output, version=2), las14, "pdrf > 5 is not compatible with version < 4"),
+            (pylasr.add_rgb() + pylasr.write_las(output, version=1), self.input_file,
+             "pdrf > 1 is not compatible with version < 2"),
+            (pylasr.write_las(output, pdrf=4), self.input_file, "pdrf > 3 is not compatible with version < 3"),
+        ]
+        for pipeline, inputs, pattern in refused:
+            with self.subTest(pattern=pattern):
+                report = pipeline.plan(inputs)
+                self.assert_error(report, "invalid_las_format")
+                self.assertIn(pattern, self.diagnostics(report, "invalid_las_format")[0]["message"])
+                with self.assertRaisesRegex(ValueError, pattern):
+                    pipeline.execute(inputs)
+        accepted = [
+            (pylasr.write_las(output, version=1), self.input_file),
+            (pylasr.write_las(output, pdrf=6), self.input_file),
+            (pylasr.add_rgb() + pylasr.write_las(output, version=2), self.input_file),
+            (pylasr.write_las(output, pdrf=1), las14),
+            (pylasr.write_las(output), las14),
+        ]
+        for pipeline, inputs in accepted:
+            report = pipeline.plan(inputs)
+            self.assertEqual(report["status"], "valid", report["diagnostics"])
+            self.assertFalse(self.diagnostics(report, "invalid_las_format"))
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_independent_files_are_planned_as_the_jobs_execution_runs(self):
         files = []
         for name in ("survey_2023", "survey_2024"):

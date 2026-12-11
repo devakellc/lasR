@@ -1,4 +1,5 @@
 // Before api.h: the R headers it brings in define macros (length, error) that break <fstream>
+#include "LASio.h"
 #include "PCDio.h"
 
 #include "api.h"
@@ -422,6 +423,7 @@ struct Input
   CRS crs;
   bool known;
   bool participates;
+  bool heads; // the first main file of a processed chunk: the stages receive the header of this file
 };
 
 std::vector<std::string> requirements(const json& s, Report& report, int index)
@@ -549,6 +551,37 @@ void inspect_schema(const json& s, json& stage, std::vector<Input>& inputs, Repo
     for (const auto& a : before) if (!input.schema.has_attribute(a)) removed.insert(a);
   }
   stage["removed_attributes"] = removed;
+
+  // A LAS writer is given a version and a point data format, or derives them from the attributes
+  // that reach it. LASio::init() refuses the pairs the format does not allow: it is asked here for
+  // the header of each chunk, which is the one of its first file
+  if (stage.contains("las_format"))
+  {
+    std::vector<std::pair<const Input*, std::string>> refused;
+    size_t headers = 0;
+    for (const auto& input : inputs)
+    {
+      if (!input.heads) continue;
+      ++headers;
+      if (!input.known) continue;
+      int version = stage["las_format"]["version"];
+      int pdrf = stage["las_format"]["pdrf"];
+      const std::string refusal = LASio::resolve_format(input.schema, version, pdrf);
+      if (!refusal.empty()) refused.push_back({&input, refusal});
+    }
+    // A file per chunk is written from the header of its chunk. A single file is written from the
+    // header that reaches the writer first and keeps its format for the others: which one comes
+    // first is only known to the plan when all of them are refused
+    const bool merged = s.value("output", "").find('*') == std::string::npos;
+    if (!merged)
+      for (const auto& r : refused) report.add("error", "invalid_las_format", r.second, index, name, r.first->path);
+    else if (!refused.empty() && refused.size() == headers)
+      report.add("error", "invalid_las_format", refused[0].second, index, name, refused[0].first->path);
+    else if (!refused.empty())
+      report.add("deferred", "las_format_order", "The file is written with the LAS version and point data format of the first chunk that reaches the writer. Whether they are accepted depends on that chunk: " + refused[0].second, index, name, refused[0].first->path);
+    stage.erase("las_format");
+  }
+
   if (name == "callback" || name == "aggregate")
   {
     report.add("deferred", "opaque_stage", "Injected code is not invoked; its requirements, schema effects and side effects cannot be validated", index, name);
@@ -949,6 +982,7 @@ json make_plan(const json& config, Report& report)
 
   std::vector<Chunk> chunks;
   std::set<std::string> participating;
+  std::set<std::string> heading;
   if (bounds_known)
   {
     // execute() splits the rectangles of a query that do not fit in the memory a chunk may take.
@@ -969,6 +1003,7 @@ json make_plan(const json& config, Report& report)
       if (!catalog->get_chunk(i, chunk)) throw std::runtime_error(last_error);
       if (chunk.process && !chunk.is_empty())
       {
+        heading.insert(path_key(chunk.main_files[0]));
         for (const auto& f : chunk.main_files) participating.insert(path_key(f));
         for (const auto& f : chunk.neighbour_files) participating.insert(path_key(f));
       }
@@ -1030,8 +1065,9 @@ json make_plan(const json& config, Report& report)
       const auto& h = headers[i];
       const std::string file = files[i].string();
       bool participates = !bounds_known || participating.count(path_key(file));
+      bool heads = !bounds_known || heading.count(path_key(file));
       CRS crs = h.signature == "data.frame" ? catalog->get_crs() : h.crs;
-      inputs.push_back({file, h.schema, crs, !h.schema.attributes.empty(), participates});
+      inputs.push_back({file, h.schema, crs, !h.schema.attributes.empty(), participates, heads});
       json bounds = nullptr;
       if (std::isfinite(h.min_x) && std::isfinite(h.max_x) && std::isfinite(h.min_y) && std::isfinite(h.max_y) && h.min_x <= h.max_x && h.min_y <= h.max_y)
         bounds = {h.min_x, h.min_y, h.max_x, h.max_y};

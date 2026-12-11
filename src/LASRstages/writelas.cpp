@@ -44,6 +44,14 @@ bool LASRlaswriter::set_parameters(const nlohmann::json& stage)
 }
 
 
+// The version and the point data format set_header() forces on the header it hands to
+// LASio::init(), 0xFF for the ones the writer derives. The plan asks LASio::resolve_format()
+// whether the attributes that reach this stage can be written with them
+void LASRlaswriter::inspect(nlohmann::json& entry) const
+{
+  entry["las_format"] = {{"version", static_cast<int>(version_minor)}, {"pdrf", static_cast<int>(point_format)}};
+}
+
 bool LASRlaswriter::set_input_file_name(const std::string& file)
 {
   ofile = template_filename;

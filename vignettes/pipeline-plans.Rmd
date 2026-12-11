@@ -216,6 +216,14 @@ use the same destination across chunks. Existing output files produce overwrite
 warnings, and a missing parent directory is an error. Planning does not create
 directories or truncate existing files.
 
+`write_las()` is planned with the rule of its writer. The writer derives the
+point data format from the attributes that reach the stage, unless `pdrf`
+gives it, and refuses a LAS `version` that cannot hold that format: the plan
+reports it as an `invalid_las_format` error for the input concerned. A single
+merged file takes the format of the first chunk that reaches the writer; when
+only some of the inputs would be refused the plan cannot tell which comes first
+and adds a deferred `las_format_order` diagnostic.
+
 Shapefile companion paths (`.shx`, `.dbf`, `.prj`, and `.cpg`) also participate
 in collision checks. Other GDAL drivers can create auxiliary files that are
 not listed as primary destinations; review format-specific diagnostics and

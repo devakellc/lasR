@@ -104,8 +104,9 @@ public:
 
   // Read-only plan (api::pipeline_plan). Called once the pipeline is parsed and never when it runs.
   // The stage adds to its entry what only it knows and the planner must not guess:
-  // "required_attributes", the attributes process() cannot run without, and "diagnostics", what
-  // the stage will refuse when it runs (see plan_diagnostic()). The default adds nothing.
+  // "required_attributes", the attributes process() cannot run without, "diagnostics", what
+  // the stage will refuse when it runs (see plan_diagnostic()), and for a LAS writer "las_format",
+  // the version and point data format it was given. The default adds nothing.
   virtual void inspect(nlohmann::json& entry) const { return; };
 
   //virtual void convert_units() { return; };

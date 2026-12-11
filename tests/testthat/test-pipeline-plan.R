@@ -985,6 +985,94 @@ test_that("add_rgb on an input that already has colours is planned as the no-op 
   expect_length(plan_diagnostics(report, "attribute_exists"), 0L)
 })
 
+test_that("write_las is planned with the version and point format its writer accepts",
+{
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  output <- file.path(directory, "*.las")
+  example <- plan_fixture()
+  las14 <- plan_fixture("las14_pdrf6.laz")
+
+  # The writer derives the point format from the attributes that reach it and refuses a version
+  # that cannot hold it. The plan asks the writer's own rule and reports its message
+  refused <- function(pipeline, on, pattern)
+  {
+    report <- pipeline_plan(pipeline, on = on)
+    expect_plan_error(report, "invalid_las_format")
+    diagnostic <- plan_diagnostics(report, "invalid_las_format", "error")[[1]]
+    expect_match(diagnostic$message, pattern, fixed = TRUE)
+    expect_identical(diagnostic$stage, "write_las")
+    expect_error(exec(pipeline, on = on, ncores = sequential()), pattern, fixed = TRUE)
+  }
+  refused(write_las(output, version = 2), las14, "pdrf > 5 is not compatible with version < 4")
+  refused(add_rgb() + write_las(output, version = 1), example, "pdrf > 1 is not compatible with version < 2")
+  # Formats 4 and 5 need LAS 1.3, which the writer does not choose by itself
+  refused(write_las(output, pdrf = 4), example, "pdrf > 3 is not compatible with version < 3")
+
+  # What the writer accepts is valid, and runs. The attributes that count are the ones that reach
+  # the stage: colours added and removed again leave the format of the file
+  accepted <- list(write_las(output), write_las(output, version = 1), write_las(output, pdrf = 0),
+                   write_las(output, version = 4), write_las(output, pdrf = 6),
+                   write_las(output, version = 4, pdrf = 6),
+                   add_rgb() + remove_attribute("R") + remove_attribute("G") + remove_attribute("B") +
+                     write_las(output, version = 1),
+                   add_rgb() + write_las(output, version = 2))
+  for (pipeline in accepted)
+  {
+    expect_identical(pipeline_plan(pipeline, on = example)$status, "valid")
+    expect_error(exec(pipeline, on = example, ncores = sequential()), NA)
+    unlink(list.files(directory, full.names = TRUE))
+  }
+  for (pipeline in list(write_las(output, pdrf = 1), write_las(output, version = 4), write_las(output)))
+  {
+    report <- pipeline_plan(pipeline, on = las14)
+    expect_length(plan_diagnostics(report, "invalid_las_format"), 0L)
+    expect_identical(report$status, "valid")
+    expect_error(exec(pipeline, on = las14, ncores = sequential()), NA)
+    unlink(list.files(directory, full.names = TRUE))
+  }
+
+  # Without inputs the attributes are unknown and nothing is reported about the format
+  report <- pipeline_plan(add_rgb() + write_las(output, version = 1))
+  expect_identical(report$status, "incomplete")
+  expect_length(plan_diagnostics(report, "invalid_las_format"), 0L)
+
+  # Two files whose attributes need different formats. One output per file: each file is written
+  # with its own header, and the one with colours is refused
+  inputs <- file.path(directory, "inputs")
+  dir.create(inputs)
+  plain <- file.path(inputs, "plain.las")
+  coloured <- file.path(inputs, "coloured.las")
+  file.copy(example, plain)
+  exec(add_rgb() + write_las(coloured), on = example, ncores = sequential())
+  report <- pipeline_plan(write_las(output, version = 1), on = c(plain, coloured))
+  expect_plan_error(report, "invalid_las_format")
+  diagnostics <- plan_diagnostics(report, "invalid_las_format", "error")
+  expect_length(diagnostics, 1L)
+  expect_identical(basename(diagnostics[[1]]$input), "coloured.las")
+  expect_error(exec(write_las(output, version = 1), on = c(plain, coloured), ncores = sequential()),
+               "pdrf > 1 is not compatible with version < 2", fixed = TRUE)
+  unlink(list.files(directory, pattern = "[.]las$", full.names = TRUE))
+
+  # One merged output is written with the format of the chunk that reaches the writer first. The
+  # plan cannot tell which one it is when only some are refused: it defers
+  merged <- file.path(directory, "merged.las")
+  for (on in list(c(plain, coloured), c(coloured, plain)))
+  {
+    report <- pipeline_plan(write_las(merged, version = 1), on = on)
+    expect_identical(report$status, "incomplete")
+    expect_length(plan_diagnostics(report, "las_format_order", "deferred"), 1L)
+    expect_length(plan_diagnostics(report, "invalid_las_format"), 0L)
+  }
+  expect_error(exec(write_las(merged, version = 1), on = c(plain, coloured), ncores = sequential()), NA)
+  unlink(merged)
+  expect_error(exec(write_las(merged, version = 1), on = c(coloured, plain), ncores = sequential()),
+               "pdrf > 1 is not compatible with version < 2", fixed = TRUE)
+  # and it is an error when every chunk is refused
+  expect_plan_error(pipeline_plan(add_rgb() + write_las(merged, version = 1), on = c(plain, coloured)),
+                    "invalid_las_format")
+})
+
 test_that("the restrictions of the PCD reader are planned as the errors execution raises",
 {
   directory <- plan_directory()

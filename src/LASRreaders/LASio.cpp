@@ -399,51 +399,10 @@ void LASio::init(const Header* header)
   if (lasreader)
     throw std::logic_error("Internal error. This interface has been created as a reader"); // # nocov
 
-  int version_minor = 2;
-
-
+  int version_minor = header->version_minor;
   int pdf = header->point_data_format;
-  if (pdf == 0xFF) // Autodetect
-  {
-    bool has_gps = header->schema.find_attribute("gpstime") != nullptr;
-    bool has_rgb = header->schema.find_attribute("R") != nullptr;
-    bool has_nir = header->schema.find_attribute("NIR") != nullptr;
-    bool has_overlap = header->schema.find_attribute("Overlap") != nullptr;
-    pdf = guess_point_data_format(has_gps, has_rgb, has_nir, has_overlap);
-  }
-
-  version_minor = header->version_minor;
-  if (version_minor == 0xFF) // Autodetect
-  {
-    version_minor = (pdf >= 6) ? 4 : 2;
-  }
-
-  if ((pdf >= 6) && (version_minor < 4))
-  {
-    throw std::invalid_argument(
-        "Invalid format: pdrf > 5 is not compatible with version < 4. "
-        "This error likely occurs because the version was enforced manually, "
-        "while the pdrf value was inferred from the point attributes and ended up being incompatible."
-    );
-  }
-
-  if ((pdf >= 4) && (version_minor < 3))
-  {
-    throw std::invalid_argument(
-        "Invalid format: pdrf > 3 is not compatible with version < 3. "
-        "This error likely occurs because the version was enforced manually, "
-        "while the pdrf value was inferred from the point attributes and ended up being incompatible."
-    );
-  }
-
-  if ((pdf >= 2) && (version_minor < 2))
-  {
-    throw std::invalid_argument(
-        "Invalid format: pdrf > 1 is not compatible with version < 2. "
-        "This error likely occurs because the version was enforced manually, "
-        "while the pdrf value was inferred from the point attributes and ended up being incompatible."
-    );
-  }
+  std::string refusal = resolve_format(header->schema, version_minor, pdf);
+  if (!refusal.empty()) throw std::invalid_argument(refusal);
 
   lasheader = new LASheader();
   lasheader->file_source_ID       = 0;
@@ -772,6 +731,33 @@ void LASio::reset_accessor()
     accessor.reset();
 }
 
+
+std::string LASio::resolve_format(const AttributeSchema& schema, int& version_minor, int& pdf)
+{
+  if (pdf == 0xFF) // Autodetect
+  {
+    bool has_gps = schema.find_attribute("gpstime") != nullptr;
+    bool has_rgb = schema.find_attribute("R") != nullptr;
+    bool has_nir = schema.find_attribute("NIR") != nullptr;
+    bool has_overlap = schema.find_attribute("Overlap") != nullptr;
+    pdf = guess_point_data_format(has_gps, has_rgb, has_nir, has_overlap);
+  }
+
+  if (version_minor == 0xFF) // Autodetect
+  {
+    version_minor = (pdf >= 6) ? 4 : 2;
+  }
+
+  static const std::string enforced =
+    " This error likely occurs because the version was enforced manually, "
+    "while the pdrf value was inferred from the point attributes and ended up being incompatible.";
+
+  if ((pdf >= 6) && (version_minor < 4)) return "Invalid format: pdrf > 5 is not compatible with version < 4." + enforced;
+  if ((pdf >= 4) && (version_minor < 3)) return "Invalid format: pdrf > 3 is not compatible with version < 3." + enforced;
+  if ((pdf >= 2) && (version_minor < 2)) return "Invalid format: pdrf > 1 is not compatible with version < 2." + enforced;
+
+  return "";
+}
 
 int LASio::guess_point_data_format(bool has_gps, bool has_rgb, bool has_nir, bool has_overlap)
 {

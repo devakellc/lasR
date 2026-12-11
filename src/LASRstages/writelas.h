@@ -20,6 +20,7 @@ public:
   void clear(bool last) override;
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "write_las"; }
+  void inspect(nlohmann::json& entry) const override;
 
   // multi-threading
   bool is_parallelizable() const override { return merged == false; };
