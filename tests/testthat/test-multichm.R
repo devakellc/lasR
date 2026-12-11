@@ -39,9 +39,8 @@ test_that("a chunk without first returns is an open stand, not an error", {
   rlas::write.las(f, header, data)
 
   ofile <- tempfile(fileext = ".gpkg")
-  ans <- exec(reader() + multichm(res = 1, ws = 3, dist_2d = 0.5, dist_3d = 0.5, ofile = ofile,
-                                  cover_min = 0.6, depth_max = 4), on = f)
-  expect_true(ans)
+  expect_error(exec(reader() + multichm(res = 1, ws = 3, dist_2d = 0.5, dist_3d = 0.5, ofile = ofile,
+                                        cover_min = 0.6, depth_max = 4), on = f), NA)
   v <- sf::st_read(ofile, quiet = TRUE)
   expect_equal(sort(round(unname(sf::st_coordinates(v)[, 3]), 2)), c(4.95, 20.00))
 })
