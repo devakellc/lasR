@@ -351,7 +351,9 @@ bool LASRcallback::process(PointCloud*& las)
       int i = 0;
       while (las->read_point())
       {
-        bool buffer = las->point.inside_buffer(xmin, ymin, xmax, ymax, circular) || !aoi_contains(las->point.get_x(), las->point.get_y());
+        // Honor the reader-set buffered flag first: a strict-clip reader (EPT partitions) flags the
+        // points of a seam another chunk owns, which the geometric test would call core
+        bool buffer = las->point.get_buffered() || las->point.inside_buffer(xmin, ymin, xmax, ymax, circular) || !aoi_contains(las->point.get_x(), las->point.get_y());
         if (drop_buffer && buffer) continue;
 
         // for each element of the list

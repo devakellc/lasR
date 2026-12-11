@@ -438,7 +438,10 @@ delete_ground = function() { delete_points(keep_ground()) }
 #'
 #' Edit an attribute of the points by filtering the point based on criteria.
 #' @template param-filter
-#' @param attribute string. The name of an attribute to edit
+#' @param attribute string. The name of an attribute to edit. It must exist in
+#' each non-empty input chunk; otherwise processing stops with an error. A chunk read from several
+#' sources, such as a LAS file and an EPT endpoint, only has the attributes that all its sources
+#' store with the same type, scale and offset.
 #' @param value numeric. The value to assign. Be careful, if the user try to assign a value out of
 #' range of representable value for a given data type it will be clamped.
 #' @export
@@ -591,8 +594,11 @@ keep_attributes = function(names){ .APISTAGES$keep_attributes(names) }
 #' the only cover.
 #'
 #' The acquisitions must reach the same chunk to be compared, which is the case for a query —
-#' \link{reader_polygons} or \link{reader_rectangles}. Reading a collection file by file gives
-#' each file its own chunk and there is nothing to resolve.
+#' \link{reader_polygons} or \link{reader_rectangles}. Reading a collection file by file does not
+#' resolve the overlap of two files: the chunk of each file also reads the files that overlap it,
+#' so the most recent acquisition is kept in the chunk of each of them. With
+#' `independent_files = TRUE` each file is read alone, there is nothing to compare and the stage is
+#' refused.
 #'
 #' @param res numeric. Size of the cells in which the acquisitions are compared. A large cell is
 #' won entirely by the most recent acquisition, so it trims the older one along the seam.
@@ -815,6 +821,16 @@ local_maximum_raster = function(raster, ws, min_height = 2, filter = "", ofile =
 #' sorted by decreasing height and retained one by one if no already retained tree lies within
 #' `dist_2d` in 2D and `dist_3d` in 3D.
 #'
+#' A deeper layer also holds peaks that are not trees, local maxima left under the canopy of a
+#' larger crown. `zmin`, `zmin_surface` and, in a closed stand, `depth_max` and `lit_union` discard
+#' them on how far they sit under the local canopy surface; `near_2d` then replaces the distance
+#' filter of a closed stand with a horizontal spacing that binds every accepted top. The candidates
+#' of a deeper layer are judged by their depth, the height of the highest return of a vertical
+#' column around them minus their own height, and `report` selects the height that is recorded. The
+#' defaults keep every candidate and the distance filter above. These are the rules of the depth
+#' gated arm of a multichm benchmark; its infinite bounds are `depth_max = 0` and a negative
+#' `cover_min`.
+#'
 #' @param res numeric. Resolution of the intermediate CHMs.
 #' @param ws numeric or function. Diameter of the circular moving window used to detect the local
 #' maxima on each CHM. A function gives a variable window, as in [local_maximum()]: it receives the
@@ -825,6 +841,22 @@ local_maximum_raster = function(raster, ws, min_height = 2, filter = "", ofile =
 #' @param dist_3d numeric. 3D distance threshold below which a candidate is discarded.
 #' @param use_max logical. Use the max instead of the 95th percentile to build the CHMs. Faster but the
 #' recorded heights are no longer true percentiles.
+#' @param depth_max numeric. Largest depth (m) under the local canopy surface at which a candidate of
+#' a deeper layer is kept in a closed stand. 0 disables the rule.
+#' @param near_2d numeric. Horizontal distance (m) that binds every accepted top of a closed stand.
+#' 0 keeps the distance filter and exempts the surface peaks of a closed stand from it.
+#' @param zmin numeric. Threshold below which a candidate of a deeper layer cannot be a tree.
+#' @param zmin_surface numeric. Threshold below which a candidate of the surface layer cannot be a tree.
+#' @param lit_union logical. Also keep a deeper candidate of a closed stand when it is lit from above
+#' (share of first returns within 1 m of its own top at least 0.75) and no deeper than 5 m.
+#' @param cover_min numeric. Canopy cover (share of first returns above 2 m) at or above which a stand
+#' is closed. 0 closes every stand, a negative value closes none and keeps the distance filter. The
+#' cover and the first return density used by the column are measured on the chunk's own extent, so
+#' the gate needs return numbers and is sensitive to the chunk size. A chunk that holds no first
+#' return has no cover to test: it is not an error, and it is an open stand unless `cover_min` is 0.
+#' Every chunk of a point cloud without return numbers is such a chunk.
+#' @param report character. "z" records the height of the candidate, "zrep" the top of the contiguous
+#' column of returns above it.
 #'
 #' @template param-filter
 #' @template param-ofile
@@ -842,14 +874,18 @@ local_maximum_raster = function(raster, ws, min_height = 2, filter = "", ofile =
 #' ans
 #' @export
 #' @md
-multichm = function(res = 1, ws = 3, min_height = 2, layer_thickness = 0.5, dist_2d = 3, dist_3d = 5, use_max = FALSE, filter = "", ofile = tempgpkg())
+multichm = function(res = 1, ws = 3, min_height = 2, layer_thickness = 0.5, dist_2d = 3, dist_3d = 5, use_max = FALSE,
+                    filter = "", ofile = tempgpkg(), depth_max = 0, near_2d = 0, zmin = 0, zmin_surface = 0,
+                    lit_union = FALSE, cover_min = -1, report = "z")
 {
   ofile = normalizePath(ofile, mustWork = FALSE)
   lut = .build_ws_lut(ws)
   if (is.null(lut))
-    return(.APISTAGES$multichm(res, ws, min_height, layer_thickness, dist_2d, dist_3d, use_max, filter, ofile, numeric(0), 0, 0.5))
+    return(.APISTAGES$multichm(res, ws, min_height, layer_thickness, dist_2d, dist_3d, use_max, filter, ofile, numeric(0), 0, 0.5,
+                               depth_max, near_2d, zmin, zmin_surface, lit_union, cover_min, report))
 
-  .APISTAGES$multichm(res, 0, min_height, layer_thickness, dist_2d, dist_3d, use_max, filter, ofile, lut$lut, lut$min, lut$step)
+  .APISTAGES$multichm(res, 0, min_height, layer_thickness, dist_2d, dist_3d, use_max, filter, ofile, lut$lut, lut$min, lut$step,
+                      depth_max, near_2d, zmin, zmin_surface, lit_union, cover_min, report)
 }
 
 # ===== N ====
@@ -1561,10 +1597,25 @@ spikefree = function(res = 0.5, freeze_distance = 1, height_buffer = 0.5, filter
 #' of pulses is the number of first returns (`ReturnNumber == 1`); it is not
 #' derived from `gpstime`-based pulse identification.
 #'
+#' A chunk in which this stage has no point to count (a previous stage removed
+#' them all, none lies inside the area of interest, or the filter rejects them
+#' all) is still part of the coverage: its bounding box is added to `area` like
+#' the one of any other chunk, so `density` and `pulse_density` are computed over
+#' it too. It adds nothing to the counts and to the histograms, and it makes one
+#' row of the metrics, with zero counts and missing values (see the argument
+#' `metrics`). A chunk skipped before loading, or stopped by a stop condition
+#' before this stage, adds neither area nor row.
+#'
 #' @param zwbin,iwbin numeric. Width of the bins for the histograms of Z and Intensity.
 #' @param metrics Character vector. "min", "max" and "count" are accepted as well
 #' as many others (see \link{metric_engine}). If `NULL` nothing is computed. If something is provided these
 #' metrics are computed for each chunk loaded. A chunk might be a file but may also be a plot (see examples).
+#' A loaded chunk with no points left retains a metric row: counts are zero and
+#' other metrics are `NA`. This also applies when the stage's filter selects no
+#' points, and when no point of the chunk lies inside the area of interest of the
+#' reader. Chunks skipped before loading, or by a stop condition before this
+#' stage, do not produce a row. A rectangle that is split in several chunks to
+#' fit in memory makes one row per chunk.
 #' @template param-filter
 #' @examples
 #' f <- system.file("extdata", "Topography.las", package="lasR")
@@ -1594,6 +1645,14 @@ summarise = function(zwbin = 2, iwbin = 50, metrics = NULL, filter = "")
 #' 2.5D Delaunay triangulation. Can be used to build a DTM, a CHM, normalize a point cloud, or any other
 #' application. This stage is typically used as an intermediate process without an output file.
 #' This stage does not modify the point cloud.
+#'
+#' The triangulation retains the coordinates and `use_attribute` values present when this stage
+#' runs. Later stages can reuse it after editing, sorting, or deleting points. To build a surface
+#' from the modified point cloud, add a new `triangulate()` stage after those changes.
+#'
+#' A triangulation cannot be used by a stage placed after \link{transform_crs}: its surface would
+#' remain in the source CRS while the points and the outputs are in the target CRS. Such a pipeline
+#' is rejected with an error. Add the `triangulate()` stage after the reprojection instead.
 #'
 #' @param max_edge numeric. Maximum edge length of a triangle in the Delaunay triangulation. If a
 #' triangle has an edge length greater than this value, it will be removed. If max_edge = 0, no trimming

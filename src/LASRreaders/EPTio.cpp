@@ -8,18 +8,23 @@
 #include <nlohmann/json.hpp>
 
 #ifdef USING_GDAL
+#include <cpl_error.h>
 #include <cpl_vsi.h>
 #include <cpl_multiproc.h>
 #endif
 
 #include <fstream>
+#include <functional>
 #include <future>
 #include <sstream>
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
 #include <cmath>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -40,20 +45,57 @@ static bool is_remote(const std::string& path)
   return false;
 }
 
-// Declared first in the body of a std::async worker, it frees the thread's
-// GDAL thread-local state when the body ends. std::async(std::launch::async)
-// starts a new OS thread per call. On Windows, GDAL keeps per-thread state
-// (the /vsicurl/ connection cache with its curl multi handle and sockets, the
-// PROJ context opened by Header::set_crs) in Win32 TLS, which has no
-// thread-exit destructor: GDAL's DllMain cleanup is MSVC-only, and Rtools
-// links GDAL statically. Without this every worker would leak that state.
-// GDAL's own thread wrapper calls CPLCleanupTLS() after the thread body in the
-// same way. On POSIX the TLS key destructor would free the state at thread
-// exit anyway, so freeing it a moment earlier changes nothing.
+// The query string of a signed URL is a credential (?token=..., ?X-Amz-Signature=...): a path
+// goes into a message, or into an exception that becomes one, without it.
+static std::string without_query(const std::string& path)
+{
+  return path.substr(0, path.find('?'));
+}
+
+// GDAL words its own errors and may quote the URL it was given
+static std::string without_secret(std::string text, const std::string& secret)
+{
+  if (secret.empty()) return text;
+  for (size_t pos = text.find(secret) ; pos != std::string::npos ; pos = text.find(secret, pos))
+    text.erase(pos, secret.size());
+  return text;
+}
+
+namespace {
+
+// Keeps what GDAL has to say on this thread out of stderr while it is alive: an error is returned
+// to the caller, who words it without the query string of the URL. Only GDAL's own debug output
+// (CPL_DEBUG) still goes through.
+struct QuietGdalErrors
+{
+  QuietGdalErrors()
+  {
+#ifdef USING_GDAL
+    CPLPushErrorHandler(CPLQuietErrorHandler);
+#endif
+  }
+  ~QuietGdalErrors()
+  {
+#ifdef USING_GDAL
+    CPLPopErrorHandler();
+#endif
+  }
+  QuietGdalErrors(const QuietGdalErrors&) = delete;
+  QuietGdalErrors& operator=(const QuietGdalErrors&) = delete;
+};
+
+// Declared first in the body of a worker thread, it frees the thread's GDAL
+// thread-local state when the thread ends. On Windows, GDAL keeps per-thread
+// state (the /vsicurl/ connection cache with its curl multi handle and
+// sockets) in Win32 TLS, which has no thread-exit destructor: GDAL's DllMain
+// cleanup is MSVC-only, and Rtools links GDAL statically. Without this every
+// worker would leak that state. GDAL's own thread wrapper calls
+// CPLCleanupTLS() after the thread body in the same way. On POSIX the TLS key
+// destructor would free the state at thread exit anyway, so freeing it a
+// moment earlier changes nothing.
 // CPLCleanupTLS() on POSIX reads GDAL's TLS key without checking that it was
 // created. In lasR it always exists by then (the FileCollection's CRS has used
 // GDAL), but calling CPLGetTLS() first makes the guard safe on its own.
-namespace {
 struct WorkerThreadGdalCleanup
 {
   WorkerThreadGdalCleanup() = default;
@@ -67,7 +109,102 @@ struct WorkerThreadGdalCleanup
 #endif
   }
 };
+
 }  // namespace
+
+// A few threads that run the jobs they are given, in the order they were given, and stay alive
+// between two jobs. GDAL keeps the /vsicurl/ connections of a thread for as long as the thread
+// lives: with a thread per request (std::async) every tile and every hierarchy page paid a new
+// TCP and TLS handshake, here a connection serves all the requests of its thread.
+//
+// A job runs GDAL's file API and standard C++ only. It never prints and never reaches lasR's
+// message queue or R: what it has to report goes back in its result. What it throws is stored in
+// its future and rethrown by get().
+class EPTio::WorkerPool
+{
+public:
+  explicit WorkerPool(size_t max_threads) : max_threads(max_threads < 1 ? 1 : max_threads)
+  {
+    threads.reserve(this->max_threads);
+  }
+
+  // Waits for the job each thread is running. The jobs still queued are dropped: nobody is left
+  // to read their result (a future of theirs would report a broken promise).
+  ~WorkerPool()
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      stopping = true;
+    }
+    wakeup.notify_all();
+    for (auto& thread : threads) thread.join();
+  }
+
+  WorkerPool(const WorkerPool&) = delete;
+  WorkerPool& operator=(const WorkerPool&) = delete;
+
+  // Queues a job and returns the future of its result. A thread is started only when every one
+  // already started is busy. Throws, and queues nothing, when the job would have no thread at all
+  // to run it (the system refuses a new thread, std::system_error) or cannot be allocated.
+  template <typename Job>
+  auto submit(Job job) -> std::future<decltype(job())>
+  {
+    typedef decltype(job()) Result;
+    auto task = std::make_shared<std::packaged_task<Result()>>(std::move(job));
+    std::future<Result> result = task->get_future();
+
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (jobs.size() >= idle && threads.size() < max_threads)
+      {
+        try { threads.emplace_back([this] { run(); }); }
+        catch (const std::system_error&) { if (threads.empty()) throw; }
+      }
+      jobs.push_back([task] { (*task)(); });
+    }
+
+    wakeup.notify_one();
+    return result;
+  }
+
+  size_t threads_started() const
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    return threads.size();
+  }
+
+private:
+  void run()
+  {
+    WorkerThreadGdalCleanup gdal_cleanup;
+    QuietGdalErrors quiet;
+
+    std::unique_lock<std::mutex> lock(mutex);
+    for (;;)
+    {
+      idle++;
+      wakeup.wait(lock, [this] { return stopping || !jobs.empty(); });
+      idle--;
+      if (stopping) return;
+
+      std::function<void()> job = std::move(jobs.front());
+      jobs.pop_front();
+
+      lock.unlock();
+      job(); // a packaged_task: it does not throw, its future does
+      job = nullptr; // releases the task, and so a promise nobody waits for, outside the lock
+      lock.lock();
+    }
+  }
+
+  const size_t max_threads;
+  mutable std::mutex mutex;
+  std::condition_variable wakeup;
+  std::deque<std::function<void()>> jobs;
+  std::vector<std::thread> threads;
+  size_t idle = 0;
+  bool stopping = false;
+};
 
 EPTio::EPTio()
 {
@@ -144,7 +281,7 @@ void EPTio::open(const std::string& endpoint)
   if (pos != std::string::npos)
     base_path = base_path.substr(0, pos);
   else
-    throw std::runtime_error("EPT endpoint must point to an ept.json file: " + endpoint);
+    throw std::runtime_error("EPT endpoint must point to an ept.json file: " + without_query(endpoint));
 
   // Ensure trailing slash
   if (!base_path.empty() && base_path.back() != '/')
@@ -288,8 +425,16 @@ void EPTio::populate_header(Header* header, bool)
   // datasets ("GpsTime"/"gpstime", "Red"/"red", "Infrared"/"NIR") and omits
   // LAS bit flags entirely.
   LASio probe;
-  probe.open(probe_tile_path);
-  probe.populate_header(header);
+  try
+  {
+    probe.open(probe_tile_path);
+    probe.populate_header(header);
+  }
+  catch (const std::exception& e)
+  {
+    // The message names the file as it was opened, query string included
+    throw std::runtime_error(without_secret(e.what(), query_string));
+  }
   probe.close();
 
   // Override EPT-specific fields. The schema and scale/offset already came
@@ -355,12 +500,7 @@ void EPTio::query(const std::string& endpoint,
   total_points = 0;
   points_read = 0;
 
-  if (current_tile)
-  {
-    current_tile->close();
-    delete current_tile;
-    current_tile = nullptr;
-  }
+  release_current_tile();
 
   // Traverse hierarchy with spatial filter (expand by buffer)
   aoi_buffer = buffer;
@@ -371,7 +511,10 @@ void EPTio::query(const std::string& endpoint,
 
   traverse_hierarchy(qxmin, qymin, qxmax, qymax);
 
-  // Sort tiles spatially for efficient reading
+  // Sort tiles spatially for efficient reading. The order is total, down to the tiles stacked in
+  // z: two tiles, hence two points, are read in the same order by every query that returns both,
+  // the one of a whole endpoint and the one of a cell of it (FileCollection::partition_ept). A
+  // stage that adds floats point after point gives the same sum on both
   std::sort(tile_queue.begin(), tile_queue.end(), [this](const EPTkey& a, const EPTkey& b) {
     double ax = (double)a.x / (1 << a.d);
     double bx = (double)b.x / (1 << b.d);
@@ -381,18 +524,23 @@ void EPTio::query(const std::string& endpoint,
     double by = (double)b.y / (1 << b.d);
     if (ay < by) return true;
     if (ay > by) return false;
-    return a.d < b.d;
+    if (a.d != b.d) return a.d < b.d;
+    return a.z < b.z;
   });
 }
 
 void EPTio::traverse_hierarchy(double qxmin, double qymin, double qxmax, double qymax)
 {
-  if (index && index->tiles_built) {
+  // The tiles the collection already walked (partition_ept) answer the query without reading the
+  // hierarchy pages again. The same tests as load_hierarchy_page() select them.
+  if (index && index->covers(qxmin, qymin, qxmax, qymax)) {
     for (const auto& t : index->tiles) {
       if (depth_limit >= 0 && t.key.d > depth_limit) continue;
       if (t.xmax < qxmin || t.xmin > qxmax || t.ymax < qymin || t.ymin > qymax) continue;
+      if (aoi != nullptr && !aoi->intersects(t.xmin - aoi_buffer, t.ymin - aoi_buffer, t.xmax + aoi_buffer, t.ymax + aoi_buffer)) continue;
       tile_queue.push_back(t.key);
       total_points += t.point_count;
+      queried_nodes.push_back({t.xmin, t.ymin, t.xmax, t.ymax, (size_t)t.point_count});
     }
     return;
   }
@@ -413,9 +561,9 @@ void EPTio::load_hierarchy_page(const EPTkey& page_key, double qxmin, double qym
   catch (const std::exception& e)
   {
     if (is_root)
-      throw std::runtime_error("Failed to read EPT hierarchy: " + path + ": " + e.what());
+      throw std::runtime_error("Failed to read EPT hierarchy: " + without_query(path) + ": " + e.what());
 
-    warning("EPT sub-hierarchy file not found: %s\n", path.c_str());
+    warning("EPT sub-hierarchy file not found: %s\n", without_query(path).c_str());
     return;
   }
 
@@ -497,244 +645,264 @@ bool EPTio::read_point(Point* p)
   }
 }
 
-EPTio::TileLoadResult EPTio::open_tile_sync(const EPTkey& key)
+EPTio::TileFetch EPTio::fetch_tile(const std::string& url, const std::string& label,
+                                   const std::string& vsimem_path, const std::string& secret)
 {
-  TileLoadResult r;
-  std::string path = tile_path(key);
+  TileFetch fetched;
+  fetched.label = label;
 
 #ifdef USING_GDAL
-  // For remote tiles, bulk-download the .laz bytes here in the worker
-  // thread and stash them in /vsimem/. The downstream LASio::open is then
-  // a pure in-RAM operation, so the consumer's read_point() calls never
-  // hit the network. This is the single biggest source of PDAL's per-thread
-  // throughput advantage — its readers.ept does the same thing via libcurl
-  // multi-handle.
-  //
-  // Without this, the prefetch worker only fetches the LAS header (~few KB)
-  // and the bulk of the I/O still happens lazily in the consumer thread,
-  // serialized with point decoding. Empirically that limited the speedup
-  // from deepening the prefetch queue to <5%.
-  if (remote)
+  // Whatever goes wrong below, nothing is printed from here: see TileFetch
+  QuietGdalErrors quiet;
+  CPLErrorReset();
+
+  auto failure = [&label, &secret](const std::string& what)
   {
-    std::string vsi_url =
-      (path.compare(0, 4, "http") == 0) ? std::string("/vsicurl/") + path : path;
+    std::string message = what + " " + label;
+    std::string detail = without_secret(CPLGetLastErrorMsg(), secret);
+    if (!detail.empty()) message += ": " + detail;
+    return message;
+  };
 
-    VSILFILE* src = VSIFOpenL(vsi_url.c_str(), "rb");
-    if (src == nullptr)
-    {
-      r.warning_msg = "Failed to open EPT tile (remote fetch) " + path;
-      return r;
-    }
-    // Read the whole file into a vector — EPT tiles are bounded by the
-    // span (typically a few MB compressed), so this is a small fixed cost.
-    VSIFSeekL(src, 0, SEEK_END);
-    vsi_l_offset sz = VSIFTellL(src);
-    VSIFSeekL(src, 0, SEEK_SET);
-    std::vector<unsigned char> buf;
-    try { buf.resize(static_cast<size_t>(sz)); }
-    catch (const std::bad_alloc&) {
-      VSIFCloseL(src);
-      r.warning_msg = "Out of memory buffering EPT tile " + path;
-      return r;
-    }
-    size_t got = (sz > 0) ? VSIFReadL(buf.data(), 1, static_cast<size_t>(sz), src) : 0;
-    VSIFCloseL(src);
-    if (got != static_cast<size_t>(sz))
-    {
-      r.warning_msg = "Short read on EPT tile " + path +
-                      " (expected " + std::to_string(sz) +
-                      ", got " + std::to_string(got) + ")";
-      return r;
-    }
+  // The name is copied first: once the buffer is registered nothing below can throw, so a fetch
+  // that fails or throws never leaves a /vsimem/ file behind
+  fetched.vsimem_path = vsimem_path;
 
-    // Unique /vsimem/ key. Mix tile key, EPTio instance pointer, and a
-    // process-wide atomic counter so concurrent workers (across multiple
-    // EPTio instances, multiple outer chunks) never collide.
-    static std::atomic<uint64_t> vsimem_counter{0};
-    uint64_t seq = vsimem_counter.fetch_add(1, std::memory_order_relaxed);
-    char vsimem_buf[160];
-    snprintf(vsimem_buf, sizeof(vsimem_buf),
-             "/vsimem/lasR_ept/%p_%d-%d-%d-%d_%llu.laz",
-             static_cast<const void*>(this), key.d, key.x, key.y, key.z,
-             static_cast<unsigned long long>(seq));
-    std::string vsimem_path = vsimem_buf;
-
-    // VSIFileFromMemBuffer takes ownership iff bTakeOwnership=true. We pass
-    // false and free the buffer ourselves at unlink time — except VSIFile
-    // requires a heap buffer in either case. Allocate the canonical way
-    // GDAL expects (CPLMalloc) and memcpy in. The cost vs std::move-style
-    // ownership is one extra memcpy per tile (~few MB) — negligible next
-    // to the network fetch we just saved.
-    GByte* gdal_buf = static_cast<GByte*>(CPLMalloc(static_cast<size_t>(sz)));
-    if (gdal_buf == nullptr)
-    {
-      r.warning_msg = "Out of memory staging EPT tile " + path + " in /vsimem/";
-      return r;
-    }
-    std::memcpy(gdal_buf, buf.data(), static_cast<size_t>(sz));
-    VSILFILE* mem = VSIFileFromMemBuffer(vsimem_path.c_str(), gdal_buf, sz, TRUE);
-    if (mem == nullptr)
-    {
-      CPLFree(gdal_buf);
-      r.warning_msg = "Failed to register /vsimem/ buffer for EPT tile " + path;
-      return r;
-    }
-    VSIFCloseL(mem);
-
-    LASio* tile = new LASio();
-    try
-    {
-      tile->open(vsimem_path);
-      Header temp_header;
-      tile->populate_header(&temp_header);
-      r.tile = tile;
-      r.vsimem_path = vsimem_path;
-      return r;
-    }
-    catch (const std::exception& e)
-    {
-      r.warning_msg = "Failed to open buffered EPT tile " + path + ": " + e.what();
-      delete tile;
-      VSIUnlink(vsimem_path.c_str());
-      return r;
-    }
+  // The whole tile is downloaded in one read, here, so that the thread that decodes the points
+  // never waits for the network. An EPT tile is bounded by the span of the dataset, a few MB
+  // compressed.
+  std::unique_ptr<VSILFILE, int (*)(VSILFILE*)> src(VSIFOpenL(url.c_str(), "rb"), VSIFCloseL);
+  if (!src)
+  {
+    fetched.vsimem_path.clear();
+    fetched.failure = failure("Failed to open EPT tile");
+    return fetched;
   }
+
+  VSIFSeekL(src.get(), 0, SEEK_END);
+  vsi_l_offset size = VSIFTellL(src.get());
+  VSIFSeekL(src.get(), 0, SEEK_SET);
+
+  if (size == 0 || static_cast<vsi_l_offset>(static_cast<size_t>(size)) != size)
+  {
+    fetched.vsimem_path.clear();
+    fetched.failure = failure(size == 0 ? "Empty EPT tile, or tile of unknown size," : "EPT tile too large to be read in memory");
+    return fetched;
+  }
+
+  // Read straight into the buffer /vsimem/ will own. VSIMalloc() returns NULL when the memory
+  // cannot be had, where CPLMalloc() aborts the process.
+  std::unique_ptr<GByte, void (*)(void*)> bytes(static_cast<GByte*>(VSIMalloc(static_cast<size_t>(size))), VSIFree);
+  if (!bytes)
+  {
+    fetched.vsimem_path.clear();
+    fetched.failure = "Out of memory reading EPT tile " + label + " (" + std::to_string(size) + " bytes)";
+    return fetched;
+  }
+
+  size_t got = VSIFReadL(bytes.get(), 1, static_cast<size_t>(size), src.get());
+  src.reset();
+  if (got != static_cast<size_t>(size))
+  {
+    fetched.vsimem_path.clear();
+    fetched.failure = failure("Short read (" + std::to_string(got) + " of " + std::to_string(size) + " bytes) on EPT tile");
+    return fetched;
+  }
+
+  // With bTakeOwnership = TRUE the file owns the buffer from here on: VSIUnlink() frees it
+  VSILFILE* mem = VSIFileFromMemBuffer(fetched.vsimem_path.c_str(), bytes.get(), size, TRUE);
+  if (mem == nullptr)
+  {
+    fetched.vsimem_path.clear();
+    fetched.failure = failure("Failed to stage in memory EPT tile");
+    return fetched;
+  }
+  bytes.release();
+  VSIFCloseL(mem);
+#else
+  (void)url; (void)vsimem_path; (void)secret;
+  fetched.failure = "Remote EPT endpoints require GDAL support: " + label;
 #endif
 
-  // Local file path — open directly, no buffering needed.
-  LASio* tile = new LASio();
-  try
-  {
-    tile->open(path);
-    Header temp_header;
-    tile->populate_header(&temp_header);
-    r.tile = tile;
-    return r;
-  }
-  catch (const std::exception& e)
-  {
-    r.warning_msg = "Failed to open EPT tile " + path + ": " + e.what();
-    delete tile;
-    return r;
-  }
+  return fetched;
+}
+
+// The /vsimem/ file a remote tile is staged in. The process-wide counter alone makes the name
+// unique among the readers of several endpoints and of several chunks read at once; the tile key
+// is there for whoever lists /vsimem/.
+static std::string staged_tile_name(int d, int x, int y, int z)
+{
+  static std::atomic<uint64_t> counter{0};
+  uint64_t seq = counter.fetch_add(1, std::memory_order_relaxed);
+  char name[128];
+  snprintf(name, sizeof(name), "/vsimem/lasR_ept/%llu_%d-%d-%d-%d.laz", static_cast<unsigned long long>(seq), d, x, y, z);
+  return name;
+}
+
+// What GDAL opens for a tile or a hierarchy page of a remote endpoint
+static std::string vsi_url(const std::string& path)
+{
+  return (path.compare(0, 4, "http") == 0) ? "/vsicurl/" + path : path;
 }
 
 void EPTio::prefetch_next_tile()
 {
-  // Top up the prefetch queue to prefetch_depth. std::async can throw under
-  // heavy outer parallelism for two specified reasons: std::system_error
-  // when the OS refuses to spawn another thread, and std::bad_alloc when
-  // the shared state cannot be allocated. On failure we put the key back
-  // and stop refilling so the consumer falls through to a synchronous
-  // open. Catching std::exception covers both and any future failure mode.
+  // Only a remote tile is worth a thread: a local one is opened where it is read
+  if (!remote) return;
+
+  // Top up the queue to prefetch_depth. The pool throws when it has no thread to give the job
+  // (the system refuses a new thread under heavy outer parallelism, std::system_error) or no
+  // memory (std::bad_alloc). The key is then put back and open_next_tile() fetches the tile
+  // itself.
   while ((int)prefetch_queue.size() < prefetch_depth && !tile_queue.empty())
   {
     EPTkey key = tile_queue.front();
     tile_queue.pop_front();
-    try {
-      prefetch_queue.push_back(std::async(std::launch::async,
-        [this, key]() -> TileLoadResult {
-          WorkerThreadGdalCleanup gdal_cleanup;
-          return open_tile_sync(key);
-        }));
+    try
+    {
+      if (!fetch_pool) fetch_pool.reset(new WorkerPool(prefetch_depth));
+
+      // The job holds copies of what it needs and nothing of this reader
+      std::string url = vsi_url(tile_path(key));
+      std::string label = tile_label(key);
+      std::string name = staged_tile_name(key.d, key.x, key.y, key.z);
+      std::string secret = query_string;
+      prefetch_queue.push_back(fetch_pool->submit([url, label, name, secret]() { return fetch_tile(url, label, name, secret); }));
     }
-    catch (const std::exception&) {
+    catch (const std::exception&)
+    {
       tile_queue.push_front(key);
-      break;  // OS is refusing threads; don't keep trying this turn
+      break;
     }
   }
 }
 
-void EPTio::cancel_prefetch()
+void EPTio::cancel_prefetch() noexcept
 {
-  // Drain every in-flight prefetch — cannot cancel std::async mid-flight,
-  // so we just wait them out and free any LASio they produced. Warning
-  // text on a leftover is harmless to drop; we already gave up on these.
-  // /vsimem/ buffers held by leftovers must be unlinked or they leak.
+  // A fetch cannot be interrupted: each one is waited for, then the file it staged is unlinked,
+  // or it would stay in memory until the process ends. Reached from close() and the destructor,
+  // so nothing may leave it: these tiles were given up, and so is what their fetch has to report
+  // or to throw. Each future leaves the queue before it is asked for its result, so one that
+  // throws is not asked twice.
   while (!prefetch_queue.empty())
   {
-    TileLoadResult leftover = prefetch_queue.front().get();
+    std::future<TileFetch> fetch = std::move(prefetch_queue.front());
     prefetch_queue.pop_front();
-    if (leftover.tile)
+
+    try
     {
-      leftover.tile->close();
-      delete leftover.tile;
-    }
+      TileFetch abandoned = fetch.get();
 #ifdef USING_GDAL
-    if (!leftover.vsimem_path.empty())
-      VSIUnlink(leftover.vsimem_path.c_str());
+      if (!abandoned.vsimem_path.empty()) VSIUnlink(abandoned.vsimem_path.c_str());
 #endif
+    }
+    catch (...)
+    {
+      // fetch_tile() stages nothing when it throws
+    }
   }
+}
+
+void EPTio::release_current_tile() noexcept
+{
+  if (current_tile)
+  {
+    try { current_tile->close(); } catch (...) { }
+    delete current_tile;
+    current_tile = nullptr;
+  }
+
+#ifdef USING_GDAL
+  // Closing the tile does not free the bytes it was read from
+  if (!current_vsimem_path.empty()) VSIUnlink(current_vsimem_path.c_str());
+#endif
+  current_vsimem_path.clear();
+}
+
+size_t EPTio::fetch_threads_started() const
+{
+  return fetch_pool ? fetch_pool->threads_started() : 0;
 }
 
 bool EPTio::open_next_tile()
 {
-  // Close previous tile and release its /vsimem/ buffer (if any).
-  if (current_tile)
-  {
-    current_tile->close();
-    delete current_tile;
-    current_tile = nullptr;
-#ifdef USING_GDAL
-    if (!current_vsimem_path.empty())
-      VSIUnlink(current_vsimem_path.c_str());
-#endif
-    current_vsimem_path.clear();
-  }
+  release_current_tile();
 
-  // Keep the prefetch queue full before consuming. First call lazily
-  // populates it; subsequent calls just top it back up to depth.
-  prefetch_next_tile();
-
-  // 1) Drain prefetched tiles in order, skipping any that failed to open.
-  while (!prefetch_queue.empty())
+  for (;;)
   {
-    TileLoadResult r = prefetch_queue.front().get();
-    prefetch_queue.pop_front();
-    if (!r.warning_msg.empty())
-      warning("%s\n", r.warning_msg.c_str());   // emitted on consumer thread
-    if (r.tile)
+    // Keeps prefetch_depth remote tiles downloading while the one opened below is read
+    prefetch_next_tile();
+
+    std::string path;   // what LASio opens
+    std::string label;  // what a message calls it
+
+    if (!prefetch_queue.empty())
     {
-      current_tile = r.tile;
-      current_vsimem_path = r.vsimem_path;
-      // Top up the queue so the next call already has bytes arriving.
-      prefetch_next_tile();
+      // The future leaves the queue before it is asked for its result. get() rethrows what the
+      // fetch threw: the reader needs this tile, so its caller hears about it here, and finds
+      // the queue in order if it reads on
+      std::future<TileFetch> fetch = std::move(prefetch_queue.front());
+      prefetch_queue.pop_front();
+      TileFetch fetched = fetch.get();
+
+      if (!fetched.failure.empty())
+      {
+        warning("%s\n", fetched.failure.c_str());
+        continue;
+      }
+
+      // The staged file is the reader's from here on, before anything else can throw:
+      // release_current_tile() unlinks it
+      current_vsimem_path = std::move(fetched.vsimem_path);
+      label = std::move(fetched.label);
+      path = current_vsimem_path;
+    }
+    else if (!tile_queue.empty())
+    {
+      EPTkey key = tile_queue.front();
+      tile_queue.pop_front();
+      label = tile_label(key);
+
+      if (remote)
+      {
+        // No thread could be given to this tile: it is fetched here
+        TileFetch fetched = fetch_tile(vsi_url(tile_path(key)), label, staged_tile_name(key.d, key.x, key.y, key.z), query_string);
+        if (!fetched.failure.empty())
+        {
+          warning("%s\n", fetched.failure.c_str());
+          continue;
+        }
+        current_vsimem_path = std::move(fetched.vsimem_path);
+        path = current_vsimem_path;
+      }
+      else
+      {
+        path = tile_path(key);
+      }
+    }
+    else
+    {
+      return false;
+    }
+
+    // LASlib reads the tile on this thread, the one lasR reads the points on: what LASlib and
+    // LASio have to say (a malformed VLR, a truncated file) goes through lasR's messages
+    current_tile = new LASio();
+
+    try
+    {
+      current_tile->open(path);
+      // populate_header initializes LASlib's point reader and extrabytes accessors
+      Header temp_header;
+      current_tile->populate_header(&temp_header);
       return true;
     }
-    // Prefetch produced no tile but may still have left a /vsimem/ key
-    // (e.g. LASio::open threw after we registered the buffer); clean it
-    // up before moving on so we don't leak in-memory bytes.
-#ifdef USING_GDAL
-    if (!r.vsimem_path.empty())
-      VSIUnlink(r.vsimem_path.c_str());
-#endif
-    // This prefetch failed — try the next one and keep the queue full.
-    prefetch_next_tile();
+    catch (const std::exception& e)
+    {
+      release_current_tile();
+      warning("Failed to open EPT tile %s: %s\n", label.c_str(), without_secret(e.what(), query_string).c_str());
+    }
   }
-
-  // 2) Synchronous open fallback (only reached if every prefetch failed
-  //    AND tile_queue is empty — i.e. the dataset is exhausted, or async
-  //    dispatch keeps failing).
-  if (tile_queue.empty()) return false;
-
-  EPTkey key = tile_queue.front();
-  tile_queue.pop_front();
-  TileLoadResult r = open_tile_sync(key);
-  if (!r.warning_msg.empty())
-    warning("%s\n", r.warning_msg.c_str());
-  if (!r.tile)
-  {
-#ifdef USING_GDAL
-    if (!r.vsimem_path.empty())
-      VSIUnlink(r.vsimem_path.c_str());
-#endif
-    return open_next_tile();  // try the next one
-  }
-  current_tile = r.tile;
-  current_vsimem_path = r.vsimem_path;
-
-  prefetch_next_tile();
-  return true;
 }
 
 std::string EPTio::tile_path(const EPTkey& key) const
@@ -744,6 +912,15 @@ std::string EPTio::tile_path(const EPTkey& key) const
     std::to_string(key.x) + "-" +
     std::to_string(key.y) + "-" +
     std::to_string(key.z) + ".laz" + query_string;
+}
+
+std::string EPTio::tile_label(const EPTkey& key) const
+{
+  return base_path + "ept-data/" +
+    std::to_string(key.d) + "-" +
+    std::to_string(key.x) + "-" +
+    std::to_string(key.y) + "-" +
+    std::to_string(key.z) + ".laz";
 }
 
 std::string EPTio::hierarchy_path(const EPTkey& key) const
@@ -767,7 +944,7 @@ static std::string read_file_contents_impl(const std::string& path)
 
     VSILFILE* fp = VSIFOpenL(vsi_path.c_str(), "rb");
     if (!fp)
-      throw std::runtime_error("Cannot open remote file: " + path);
+      throw std::runtime_error("Cannot open remote file: " + without_query(path));
 
     // Read in chunks — seeking to end doesn't work reliably for HTTP streams
     std::string content;
@@ -779,7 +956,7 @@ static std::string read_file_contents_impl(const std::string& path)
     VSIFCloseL(fp);
     return content;
 #else
-    throw std::runtime_error("Remote EPT endpoints require GDAL support: " + path);
+    throw std::runtime_error("Remote EPT endpoints require GDAL support: " + without_query(path));
 #endif
   }
 
@@ -799,105 +976,6 @@ std::string EPTio::read_file_contents(const std::string& path) const
   return read_file_contents_impl(path);
 }
 
-std::shared_ptr<EPTio::HierarchyIndex>
-EPTio::HierarchyIndex::build_metadata(const std::string& endpoint)
-{
-  auto idx = std::make_shared<HierarchyIndex>();
-  idx->remote = is_remote(endpoint);
-
-  std::string clean_endpoint = endpoint;
-  size_t qpos = endpoint.find('?');
-  if (qpos != std::string::npos) {
-    idx->query_string = endpoint.substr(qpos);
-    clean_endpoint = endpoint.substr(0, qpos);
-  }
-
-  idx->base_path = clean_endpoint;
-  size_t pos = idx->base_path.rfind("ept.json");
-  if (pos == std::string::npos)
-    throw std::runtime_error("EPT endpoint must point to an ept.json file: " + endpoint);
-  idx->base_path = idx->base_path.substr(0, pos);
-  if (!idx->base_path.empty() && idx->base_path.back() != '/')
-    idx->base_path += '/';
-
-  // === Inline of parse_ept_json, writing into idx->* ===
-  std::string json_str = read_file_contents_impl(idx->base_path + "ept.json" + idx->query_string);
-  idx->ept_metadata = nlohmann::json::parse(json_str);
-
-  std::string data_type = idx->ept_metadata.value("dataType", "");
-  if (data_type != "laszip")
-    throw std::runtime_error("EPT dataset uses '" + data_type + "' format, only 'laszip' is supported");
-
-  auto bounds = idx->ept_metadata["bounds"];
-  if (!bounds.is_array() || bounds.size() != 6)
-    throw std::runtime_error("Invalid EPT bounds in ept.json");
-  for (int i = 0; i < 6; i++) idx->cube_bounds[i] = bounds[i].get<double>();
-
-  if (idx->ept_metadata.contains("boundsConforming")) {
-    auto cbounds = idx->ept_metadata["boundsConforming"];
-    if (cbounds.is_array() && cbounds.size() == 6) {
-      for (int i = 0; i < 6; i++) idx->conf_bounds[i] = cbounds[i].get<double>();
-    } else {
-      for (int i = 0; i < 6; i++) idx->conf_bounds[i] = idx->cube_bounds[i];
-    }
-  } else {
-    for (int i = 0; i < 6; i++) idx->conf_bounds[i] = idx->cube_bounds[i];
-  }
-
-  if (idx->ept_metadata.contains("srs")) {
-    auto srs = idx->ept_metadata["srs"];
-    idx->srs_wkt = srs.value("wkt", "");
-    std::string authority = srs.value("authority", "");
-    std::string horizontal = srs.value("horizontal", "");
-    if (idx->srs_wkt.empty() && authority == "EPSG" && !horizontal.empty()) {
-      try { idx->srs_epsg = std::stoi(horizontal); } catch (...) { idx->srs_epsg = 0; }
-    }
-  }
-
-  // === Inline of find_probe_tile, writing idx->probe_tile_path ===
-  std::deque<EPTkey> pages_to_visit;
-  pages_to_visit.push_back(EPTkey(0, 0, 0, 0));
-  while (!pages_to_visit.empty()) {
-    EPTkey page_key = pages_to_visit.front();
-    pages_to_visit.pop_front();
-
-    std::string hier_path = idx->base_path + "ept-hierarchy/" +
-      std::to_string(page_key.d) + "-" + std::to_string(page_key.x) + "-" +
-      std::to_string(page_key.y) + "-" + std::to_string(page_key.z) + ".json" + idx->query_string;
-    std::string h_str;
-    try { h_str = read_file_contents_impl(hier_path); }
-    catch (...) { continue; }
-    nlohmann::json hierarchy = nlohmann::json::parse(h_str);
-
-    for (auto& [key_str, value] : hierarchy.items()) {
-      int pc = value.get<int>();
-      if (pc <= 0) continue;
-      int d, x, y, z;
-      if (sscanf(key_str.c_str(), "%d-%d-%d-%d", &d, &x, &y, &z) != 4) continue;
-      EPTkey k(d, x, y, z);
-      double cube_size = idx->cube_bounds[3] - idx->cube_bounds[0];
-      double node_size = cube_size / (1 << d);
-      std::string path = idx->base_path + "ept-data/" +
-        std::to_string(d) + "-" + std::to_string(x) + "-" +
-        std::to_string(y) + "-" + std::to_string(z) + ".laz" + idx->query_string;
-      try {
-        LASio probe;
-        probe.open(path);
-        probe.close();
-        idx->probe_tile_path = path;
-        return idx;
-      } catch (...) { continue; }
-    }
-    for (auto& [key_str, value] : hierarchy.items()) {
-      if (value.get<int>() != -1) continue;
-      int d, x, y, z;
-      if (sscanf(key_str.c_str(), "%d-%d-%d-%d", &d, &x, &y, &z) != 4) continue;
-      pages_to_visit.push_back(EPTkey(d, x, y, z));
-    }
-  }
-  throw std::runtime_error("EPT dataset has no readable tiles to derive schema from: " + idx->base_path);
-}
-
 void EPTio::HierarchyIndex::ensure_tiles(
     const std::vector<std::array<double, 4>>& aoi_bboxes)
 {
@@ -912,6 +990,8 @@ void EPTio::HierarchyIndex::ensure_tiles(
   // AOI from the canonical full enumeration.
   tiles.clear();
   total_points = 0;
+  walked_aoi.clear();
+  tiles_built = false;  // the full walk a previous call cached is replaced by this one
 
   const double cube_size = cube_bounds[3] - cube_bounds[0];
   const bool has_aoi_filter = !aoi_bboxes.empty();
@@ -943,24 +1023,48 @@ void EPTio::HierarchyIndex::ensure_tiles(
   // accumulation stay single-threaded so `tiles` / `total_points` need
   // no locking.
   //
-  // Bound the number of in-flight std::async tasks per level. Without a
-  // cap, a fan-out node with hundreds of sub-pages would spawn that many
-  // OS threads at once — likely to throw std::system_error or destroy
-  // throughput via context-switch overhead. 8 matches our typical
-  // ncpu_outer_loop budget.
+  // The pages of a remote endpoint are fetched by a pool of at most 8
+  // threads, which live for the whole walk so that their connections serve
+  // one level after the other. Without a cap, a fan-out node with hundreds
+  // of sub-pages would start that many threads at once. The pages of a local
+  // endpoint are read here: there is no latency to hide.
   //
-  // Workers must not call warning() / Rprintf directly: that touches R's
-  // C API from a non-OpenMP thread. Errors are returned as text via the
-  // result struct and surfaced on the consumer (main) thread.
+  // A fetch must not call warning() / Rprintf: that is lasR's message queue
+  // and R's C API, from a thread that is neither. What it has to say comes
+  // back as text in its result and is raised here, on the calling thread.
   struct PageFetchResult {
     EPTkey key;
     std::string content;
-    std::string warning_msg;       // emitted by consumer thread
+    std::string warning_msg;       // emitted by the calling thread
     bool root_failure = false;     // root JSON missing → fatal
     std::string root_failure_msg;
   };
 
+  const std::string base = base_path;
+  const std::string query = query_string;
+  auto fetch_page = [base, query](const EPTkey& k) -> PageFetchResult {
+    PageFetchResult r;
+    r.key = k;
+    std::string label = base + "ept-hierarchy/" +
+      std::to_string(k.d) + "-" + std::to_string(k.x) + "-" +
+      std::to_string(k.y) + "-" + std::to_string(k.z) + ".json";
+    try { r.content = read_file_contents_impl(label + query); return r; }
+    catch (const std::exception& e) {
+      const bool is_root = (k.d == 0 && k.x == 0 && k.y == 0 && k.z == 0);
+      if (is_root) {
+        r.root_failure = true;
+        r.root_failure_msg = "Failed to read EPT hierarchy: " + label + ": " + e.what();
+      } else {
+        r.warning_msg = "EPT sub-hierarchy file not found: " + label;
+      }
+      return r;
+    }
+  };
+
   constexpr size_t max_concurrent = 8;
+  std::unique_ptr<WorkerPool> pool;
+  if (remote) pool.reset(new WorkerPool(max_concurrent));
+
   std::vector<EPTkey> frontier;
   frontier.push_back(EPTkey(0, 0, 0, 0));
 
@@ -969,7 +1073,9 @@ void EPTio::HierarchyIndex::ensure_tiles(
 
     for (size_t batch_start = 0; batch_start < frontier.size(); batch_start += max_concurrent) {
       const size_t batch_end = std::min(batch_start + max_concurrent, frontier.size());
+      std::vector<EPTkey> batch;
       std::vector<std::future<PageFetchResult>> fetches;
+      batch.reserve(batch_end - batch_start);
       fetches.reserve(batch_end - batch_start);
 
       for (size_t i = batch_start; i < batch_end; ++i) {
@@ -978,30 +1084,12 @@ void EPTio::HierarchyIndex::ensure_tiles(
         // of an out-of-AOI parent are themselves out-of-AOI, so there's
         // nothing in this branch we'd want to enumerate.
         if (!key_intersects_aoi(k)) continue;
-        fetches.push_back(std::async(std::launch::async,
-          [this, k]() -> PageFetchResult {
-            WorkerThreadGdalCleanup gdal_cleanup;
-            PageFetchResult r;
-            r.key = k;
-            std::string path = base_path + "ept-hierarchy/" +
-              std::to_string(k.d) + "-" + std::to_string(k.x) + "-" +
-              std::to_string(k.y) + "-" + std::to_string(k.z) + ".json" + query_string;
-            try { r.content = read_file_contents_impl(path); return r; }
-            catch (const std::exception& e) {
-              const bool is_root = (k.d == 0 && k.x == 0 && k.y == 0 && k.z == 0);
-              if (is_root) {
-                r.root_failure = true;
-                r.root_failure_msg = "Failed to read EPT hierarchy: " + path + ": " + e.what();
-              } else {
-                r.warning_msg = "EPT sub-hierarchy file not found: " + path;
-              }
-              return r;
-            }
-          }));
+        batch.push_back(k);
+        if (pool) fetches.push_back(pool->submit([fetch_page, k]() { return fetch_page(k); }));
       }
 
-      for (auto& fut : fetches) {
-        PageFetchResult result = fut.get();
+      for (size_t i = 0; i < batch.size(); ++i) {
+        PageFetchResult result = pool ? fetches[i].get() : fetch_page(batch[i]);
         if (result.root_failure)
           throw std::runtime_error(result.root_failure_msg);
         if (!result.warning_msg.empty())
@@ -1046,6 +1134,39 @@ void EPTio::HierarchyIndex::ensure_tiles(
   // `tiles` set scoped to the caller's AOI — a future un-filtered call must
   // be allowed to re-walk.
   if (!has_aoi_filter) tiles_built = true;
+  walked_aoi = aoi_bboxes;
+}
+
+bool EPTio::HierarchyIndex::covers(double xmin, double ymin, double xmax, double ymax) const
+{
+  if (tiles_built) return true;
+
+  // The walk drops the nodes that only touch its rectangles, a query keeps them: strictly inside
+  for (const auto& a : walked_aoi)
+    if (a[0] < xmin && xmax < a[2] && a[1] < ymin && ymax < a[3]) return true;
+
+  return false;
+}
+
+std::shared_ptr<EPTio::HierarchyIndex> EPTio::make_index() const
+{
+  if (!opened)
+    throw std::logic_error("Internal error: EPTio not opened");
+
+  auto idx = std::make_shared<HierarchyIndex>();
+  idx->ept_metadata = ept_metadata;
+  for (int i = 0; i < 6; ++i)
+  {
+    idx->cube_bounds[i] = cube_bounds[i];
+    idx->conf_bounds[i] = conf_bounds[i];
+  }
+  idx->srs_wkt = srs_wkt;
+  idx->srs_epsg = srs_epsg;
+  idx->base_path = base_path;
+  idx->query_string = query_string;
+  idx->remote = remote;
+  idx->probe_tile_path = probe_tile_path;
+  return idx;
 }
 
 void EPTio::set_index(std::shared_ptr<const HierarchyIndex> idx)
@@ -1080,21 +1201,12 @@ int64_t EPTio::p_count()
 
 void EPTio::close()
 {
-  // Drain the prefetch worker before tearing down state — its lambda
-  // captures `this` and can write into our queues if still running.
+  // Wait for the fetches in flight and unlink what they staged, then let the threads go: this
+  // is where the connections they kept to the endpoint are closed
   cancel_prefetch();
+  fetch_pool.reset();
 
-  if (current_tile)
-  {
-    current_tile->close();
-    delete current_tile;
-    current_tile = nullptr;
-#ifdef USING_GDAL
-    if (!current_vsimem_path.empty())
-      VSIUnlink(current_vsimem_path.c_str());
-#endif
-    current_vsimem_path.clear();
-  }
+  release_current_tile();
 
   tile_queue.clear();
   queried_nodes.clear();

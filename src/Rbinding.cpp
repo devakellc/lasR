@@ -4,6 +4,9 @@
 
 #include "api.h"
 #include "openmp.h"
+#include "print.h"
+
+#include <csignal>
 
 namespace Rcpp
 {
@@ -30,6 +33,26 @@ namespace Rcpp
 }
 
 #include <Rcpp.h>
+
+#include "Chunk.h"
+#include "FileCollection.h"
+#include "EPTio.h"
+#include "ept_partition_gate.h"
+#include "readept.h"
+#include "Engine.h"
+#include "Progress.h"
+
+#include <cstring>
+#include <fstream>
+#include <future>
+#include <thread>
+
+#ifdef USING_GDAL
+#include <cpl_conv.h>
+#include <cpl_string.h>
+#include <cpl_vsi.h>
+#include <gdal_version.h>
+#endif
 
 using namespace Rcpp;
 
@@ -183,12 +206,15 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   // Initialize with default values
   double buffer = 0.0;
   double chunk = 0.0;
+  bool independent_files = false;
   bool verbose = false;
   bool progress = true;
   std::string strategy = "concurrent-points";
   std::string profile_file = "";
   std::string progress_file = "";
   std::string log_file = "";
+  std::string checkpoint = "";
+  bool resume = false;
   std::vector<int> ncores = {1, 0};
   std::vector<bool> noprocess;
 
@@ -202,12 +228,15 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   // Apply updates
   update_if_present(buffer, "buffer");
   update_if_present(chunk, "chunk");
+  update_if_present(independent_files, "independent_files");
   update_if_present(verbose, "verbose");
   update_if_present(progress, "progress");
   update_if_present(strategy, "strategy");
   update_if_present(profile_file, "profile_file");
   update_if_present(progress_file, "progress_file");
   update_if_present(log_file, "log_file");
+  update_if_present(checkpoint, "checkpoint");
+  update_if_present(resume, "resume");
   update_if_present(ncores, "ncores");
   update_if_present(noprocess, "noprocess");
 
@@ -221,9 +250,11 @@ std::string generate_json(SEXP ptr, std::vector<std::string> on, Rcpp::List with
   p.set_buffer(buffer);
   p.set_progress(progress);
   p.set_chunk(chunk);
+  p.set_independent_files(independent_files);
   p.set_profile_file("");
   p.set_noprocess(noprocess);
   p.set_log_file(log_file);
+  p.set_checkpoint(checkpoint, resume);
   p.set_progress_file(progress_file);
   p.set_profile_file(profile_file);
 
@@ -488,10 +519,527 @@ SEXP cpp_test2(std::vector<std::string> on)
   return execute(file);
 }
 
+// With `budget_bytes`, the chunks are then sized on that memory at `bytes_per_point`, as
+// execute.cpp does after it partitioned the endpoint (FileCollection::set_auto_chunk).
+SEXP cpp_ept_partition_inspect(std::string endpoint, int target_partitions,
+                               Rcpp::List rects = Rcpp::List(),
+                               Rcpp::List circles = Rcpp::List(),
+                               double buffer = 0,
+                               double budget_bytes = 0,
+                               double bytes_per_point = 0)
+{
+  FileCollection fc;
+  if (!fc.read({endpoint})) Rcpp::stop(last_error);
+  fc.set_buffer(buffer);
+
+  for (int i = 0; i < rects.size(); ++i) {
+    Rcpp::NumericVector r = rects[i];
+    if (r.size() != 4) Rcpp::stop("Each rect must be c(xmin, ymin, xmax, ymax)");
+    fc.add_query(r[0], r[1], r[2], r[3]);
+  }
+  for (int i = 0; i < circles.size(); ++i) {
+    Rcpp::NumericVector c = circles[i];
+    if (c.size() != 3) Rcpp::stop("Each circle must be c(xcenter, ycenter, radius)");
+    fc.add_query(c[0], c[1], c[2]);
+  }
+
+  if (!fc.partition_ept(target_partitions)) Rcpp::stop(last_error);
+  if (budget_bytes > 0 && !fc.set_auto_chunk(budget_bytes, bytes_per_point, 0)) Rcpp::stop(last_error);
+
+  int n = fc.get_number_chunks();
+  Rcpp::NumericMatrix bb(n, 4);
+  Rcpp::LogicalVector strict(n);
+  Rcpp::LogicalVector empty(n);
+  Rcpp::IntegerVector part_of(n);
+  Rcpp::NumericVector part_of_area(n);
+  Rcpp::CharacterVector shape_type(n);
+  Rcpp::NumericVector owner_xmax(n), owner_ymax(n);
+  for (int i = 0; i < n; ++i) {
+    Chunk c;
+    fc.get_chunk(i, c);
+    bb(i, 0) = c.xmin; bb(i, 1) = c.ymin;
+    bb(i, 2) = c.xmax; bb(i, 3) = c.ymax;
+    strict[i] = c.strict_clip;
+    empty[i] = c.is_empty();
+    part_of[i] = c.part_of;
+    part_of_area[i] = c.part_of_area;
+    switch (fc.get_query_type(i)) {
+      case ShapeType::CIRCLE:    shape_type[i] = "circle";  break;
+      case ShapeType::RECTANGLE: shape_type[i] = "rect";    break;
+      default:                   shape_type[i] = "unknown"; break;
+    }
+    owner_xmax[i] = c.catalog_xmax;
+    owner_ymax[i] = c.catalog_ymax;
+  }
+  auto idx = fc.get_ept_index();
+  Rcpp::NumericVector cb(4);
+  cb[0] = idx->conf_bounds[0]; cb[1] = idx->conf_bounds[1];
+  cb[2] = idx->conf_bounds[3]; cb[3] = idx->conf_bounds[4];
+  return Rcpp::List::create(
+    Rcpp::_["nchunks"]     = n,
+    Rcpp::_["bbox"]        = bb,
+    Rcpp::_["strict_clip"] = strict,
+    Rcpp::_["empty"]       = empty,
+    Rcpp::_["part_of"]     = part_of,
+    Rcpp::_["part_of_area"] = part_of_area,
+    Rcpp::_["shape_type"]  = shape_type,
+    Rcpp::_["owner_xmax"]  = owner_xmax,
+    Rcpp::_["owner_ymax"]  = owner_ymax,
+    Rcpp::_["conf_bounds"] = cb,
+    Rcpp::_["tiles_built"] = idx->tiles_built);
+}
+
+bool cpp_ept_should_auto_partition(std::string format_signature,
+                                   bool is_parallelizable,
+                                   bool use_rcapi,
+                                   int ncpu_outer_loop,
+                                   bool chunk_agnostic)
+{
+  PathType format = UNKNOWNFILE;
+  if (format_signature == "EPTF") format = EPTFILE;
+  else if (format_signature == "LASF") format = LASFILE;
+  else if (format_signature == "PCDF") format = PCDFILE;
+  return api_internal::should_auto_partition_ept(
+      format, is_parallelizable, use_rcapi, ncpu_outer_loop, chunk_agnostic);
+}
+
+// Returns 0=DROP, 1=CORE, 2=BUFFERED.
+int cpp_strict_clip_decide(double px, double py,
+                           double xmin, double xmax,
+                           double ymin, double ymax,
+                           double buffer,
+                           double catalog_xmax, double catalog_ymax)
+{
+  auto d = LASReptreader::strict_clip_decide(
+      px, py, xmin, xmax, ymin, ymax, buffer, catalog_xmax, catalog_ymax);
+  switch (d) {
+    case LASReptreader::DROP:     return 0;
+    case LASReptreader::CORE:     return 1;
+    case LASReptreader::BUFFERED: return 2;
+  }
+  return -1;
+}
+
+// Replays summary.cpp's filter decision against a synthetic Point.
+// Returns true if the point would be DROPPED from the summary
+// (i.e., classified as buffer).
+bool cpp_summary_buffer_decide(bool buffered,
+                               double px, double py,
+                               double xmin, double ymin,
+                               double xmax, double ymax,
+                               bool circular)
+{
+  AttributeSchema schema;
+  schema.add_attribute("flags", AttributeType::UINT8, 1, 0, "Internal 8-bit mask reserved for lasR core engine");
+  schema.add_attribute("X", AttributeType::INT32, 1.0, 0.0, "X coordinate");
+  schema.add_attribute("Y", AttributeType::INT32, 1.0, 0.0, "Y coordinate");
+  Point p(&schema);
+  p.set_x(px);
+  p.set_y(py);
+  p.set_buffered(buffered);
+  // Production check from summary.cpp:36 after the contract fix:
+  return p.get_buffered() || p.inside_buffer(xmin, ymin, xmax, ymax, circular);
+}
+
+// Replays writelas.cpp's keep/drop decision (with keep_buffer=false).
+// Returns true if the point would be WRITTEN (kept), false if dropped.
+bool cpp_writelas_buffer_decide(bool buffered,
+                                double px, double py,
+                                double xmin, double ymin,
+                                double xmax, double ymax,
+                                bool circular)
+{
+  AttributeSchema schema;
+  schema.add_attribute("flags", AttributeType::UINT8, 1, 0, "Internal 8-bit mask reserved for lasR core engine");
+  schema.add_attribute("X", AttributeType::INT32, 1.0, 0.0, "X coordinate");
+  schema.add_attribute("Y", AttributeType::INT32, 1.0, 0.0, "Y coordinate");
+  Point p(&schema);
+  p.set_x(px);
+  p.set_y(py);
+  p.set_buffered(buffered);
+  // Production check from writelas.cpp:97 after the contract fix:
+  return !p.get_buffered() && !p.inside_buffer(xmin, ymin, xmax, ymax, circular);
+}
+
+// Directly exercises FileCollection::ept_pick_depth_for_aois so the
+// depth-selection logic can be tested without standing up an EPT
+// endpoint (the local fixture has max_tile_depth=1, which masks the
+// behavior under test). Returns the picked depth.
+int cpp_ept_pick_depth(double cube_xmin, double cube_ymin, double cube_size,
+                       int max_tile_depth, int target_partitions,
+                       Rcpp::List rects)
+{
+  std::vector<std::array<double, 4>> aois;
+  aois.reserve(rects.size());
+  for (int i = 0; i < rects.size(); ++i) {
+    Rcpp::NumericVector r = rects[i];
+    if (r.size() != 4) Rcpp::stop("Each rect must be c(xmin, ymin, xmax, ymax)");
+    aois.push_back({r[0], r[1], r[2], r[3]});
+  }
+  return FileCollection::ept_pick_depth_for_aois(
+      cube_xmin, cube_ymin, cube_size,
+      max_tile_depth, target_partitions, aois);
+}
+
+// Replays the buffer classification inside callback.cpp's drop_buffer
+// decision (around line 350). Returns true if the point is classified
+// as buffer (i.e., would be skipped when drop_buffer=true).
+bool cpp_callback_buffer_decide(bool buffered,
+                                double px, double py,
+                                double xmin, double ymin,
+                                double xmax, double ymax,
+                                bool circular)
+{
+  AttributeSchema schema;
+  schema.add_attribute("flags", AttributeType::UINT8, 1, 0, "Internal 8-bit mask reserved for lasR core engine");
+  schema.add_attribute("X", AttributeType::INT32, 1.0, 0.0, "X coordinate");
+  schema.add_attribute("Y", AttributeType::INT32, 1.0, 0.0, "Y coordinate");
+  Point p(&schema);
+  p.set_x(px);
+  p.set_y(py);
+  p.set_buffered(buffered);
+  // Mirrors callback.cpp after the ownership contract fix.
+  return p.get_buffered() || p.inside_buffer(xmin, ymin, xmax, ymax, circular);
+}
+
+// Value of each GDAL configuration option in `keys` as GDAL resolves it when
+// opening `path`: a path-specific option (GDAL >= 3.6), then the global
+// configuration option, then the environment. NA when unset. An empty `path`
+// gives the plain CPLGetConfigOption() lookup.
+static Rcpp::CharacterVector gdal_option_values(const std::vector<std::string>& keys,
+                                                const std::string& path)
+{
+  Rcpp::CharacterVector out(keys.size());
+  out.names() = Rcpp::wrap(keys);
+  for (size_t i = 0; i < keys.size(); ++i) {
+    const char* v = nullptr;
+#if defined(USING_GDAL) && GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,6,0)
+    v = path.empty() ? CPLGetConfigOption(keys[i].c_str(), nullptr)
+                     : VSIGetPathSpecificOption(path.c_str(), keys[i].c_str(), nullptr);
+#elif defined(USING_GDAL)
+    v = CPLGetConfigOption(keys[i].c_str(), nullptr);
+#endif
+    if (v == nullptr) out[i] = NA_STRING;
+    else out[i] = v;
+  }
+  return out;
+}
+
+Rcpp::CharacterVector cpp_gdal_options(std::vector<std::string> keys, std::string path)
+{
+  return gdal_option_values(keys, path);
+}
+
+// The same lookup for each of `paths` while a FileCollection holds `endpoint`,
+// that is while exec() is reading it. Returns a keys x paths matrix. The
+// collection is destroyed before returning.
+Rcpp::CharacterMatrix cpp_ept_gdal_options_while_open(std::string endpoint,
+                                                      std::vector<std::string> keys,
+                                                      std::vector<std::string> paths)
+{
+  Rcpp::CharacterMatrix out(keys.size(), paths.size());
+  {
+    FileCollection fc;
+    if (!fc.read({endpoint})) Rcpp::stop(last_error);
+    for (size_t j = 0; j < paths.size(); ++j) {
+      Rcpp::CharacterVector v = gdal_option_values(keys, paths[j]);
+      for (size_t i = 0; i < keys.size(); ++i) out(i, j) = v[i];
+    }
+  }
+  Rcpp::rownames(out) = Rcpp::wrap(keys);
+  return out;
+}
+
+// Runs the pipeline that generate_json() wrote in `config_file` sequentially
+// with the real Engine, after partition_ept(target_partitions) has split its
+// EPT catalog into strict-clip chunks. execute.cpp partitions only when its
+// gate allows it, and the gate keeps write_las away from partitioned chunks;
+// this lets tests exercise a stage on such chunks anyway. The chunks are run
+// from the first to the last, or from the last to the first with `reverse`:
+// under concurrent files they complete in any order, and where two of them
+// write the same pixel the one written last stays. Returns the number of
+// chunks.
+int cpp_ept_exec_partitioned(std::string config_file, int target_partitions, bool reverse = false)
+{
+  std::ifstream fjson(config_file);
+  if (!fjson.is_open()) Rcpp::stop("Could not open " + config_file);
+  nlohmann::json json;
+  fjson >> json;
+
+  Engine pipeline;
+  if (!pipeline.parse(json["pipeline"], false)) Rcpp::stop(last_error);
+
+  FileCollection* catalog = pipeline.get_catalog();
+  if (catalog->get_format() != EPTFILE) Rcpp::stop("The pipeline does not read an EPT endpoint");
+  if (!catalog->partition_ept(target_partitions)) Rcpp::stop(last_error);
+
+  Progress progress;
+  progress.set_display(false);
+  pipeline.set_progress(&progress);
+  pipeline.set_ncpu(1);
+  pipeline.set_ncpu_concurrent_files(1);
+  if (!pipeline.pre_run()) Rcpp::stop(last_error);
+
+  int n = catalog->get_number_chunks();
+  for (int k = 0; k < n; ++k)
+  {
+    int i = reverse ? n - 1 - k : k;
+    Chunk chunk;
+    if (!catalog->get_chunk(i, chunk)) Rcpp::stop(last_error);
+    if (chunk.is_empty() || !chunk.process) continue;
+    if (!pipeline.set_chunk(chunk)) Rcpp::stop(last_error);
+    if (!pipeline.run()) Rcpp::stop(last_error);
+  }
+  pipeline.clear(true);
+  return n;
+}
+
+// TRUE when this GDAL can scope an option to a path prefix (GDAL >= 3.6).
+bool cpp_gdal_path_specific_options()
+{
+#if defined(USING_GDAL) && GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,6,0)
+  return true;
+#else
+  return false;
+#endif
+}
+
+// Whether the engine may cut the chunks of the pipeline that generate_json() wrote in
+// `config_file` on its own (Engine::is_chunk_agnostic), which is what lets execute.cpp partition
+// an EPT endpoint.
+bool cpp_pipeline_chunk_agnostic(std::string config_file)
+{
+  std::ifstream fjson(config_file);
+  if (!fjson.is_open()) Rcpp::stop("Could not open " + config_file);
+  nlohmann::json json;
+  fjson >> json;
+
+  Engine pipeline;
+  if (!pipeline.parse(json["pipeline"], false)) Rcpp::stop(last_error);
+  return pipeline.is_chunk_agnostic();
+}
+
+// EPTio declares it a friend. It puts the result of a tile fetch in the queue of a reader, as a
+// worker thread would have: the tests cannot make a real fetch throw.
+struct EPTioTestAccess
+{
+  static void stage_exception(EPTio& ept, const std::string& what)
+  {
+    std::promise<EPTio::TileFetch> promise;
+    promise.set_exception(std::make_exception_ptr(std::runtime_error(what)));
+    ept.prefetch_queue.push_front(promise.get_future());
+  }
+
+  static void stage_file(EPTio& ept, const std::string& vsimem_path)
+  {
+    EPTio::TileFetch fetched;
+    fetched.label = vsimem_path;
+    fetched.vsimem_path = vsimem_path;
+    std::promise<EPTio::TileFetch> promise;
+    promise.set_value(fetched);
+    ept.prefetch_queue.push_back(promise.get_future());
+  }
+
+  static int fetch_threads(const EPTio& ept) { return (int)ept.fetch_threads_started(); }
+};
+
+// The files staged in /vsimem/ by the EPT readers. None is left once a reader is closed.
+Rcpp::CharacterVector cpp_ept_staged_tiles()
+{
+  Rcpp::CharacterVector out;
+#ifdef USING_GDAL
+  char** files = VSIReadDir("/vsimem/lasR_ept");
+  for (char** f = files; f != nullptr && *f != nullptr; ++f) out.push_back(*f);
+  CSLDestroy(files);
+#endif
+  return out;
+}
+
+// Reads `endpoint` with a reader of its own, up to `max_points` points (all of them when
+// negative), and closes it with whatever it was still fetching. Returns the number of points read
+// and the number of threads the reader started to fetch its tiles.
+Rcpp::List cpp_ept_read(std::string endpoint, double max_points)
+{
+  double npoints = 0;
+  int threads = 0;
+
+  {
+    EPTio ept;
+    ept.query(endpoint, -1e15, -1e15, 1e15, 1e15, 0, false, {});
+    Header header;
+    ept.populate_header(&header);
+    Point p(&header.schema);
+    while ((max_points < 0 || npoints < max_points) && ept.read_point(&p)) npoints++;
+    threads = EPTioTestAccess::fetch_threads(ept);
+  }
+
+  return Rcpp::List::create(Rcpp::_["npoints"] = npoints, Rcpp::_["threads"] = threads);
+}
+
+// What becomes of a tile fetch that threw, read from the local `endpoint`. The reader that needs
+// the tile hears about it once (`caught`) and reads on (`npoints`, every point of the endpoint).
+// A reader destroyed with fetches it no longer needs, one that threw and one that staged a file,
+// neither throws nor leaves the file behind (`unlinked`).
+Rcpp::List cpp_ept_failed_fetch(std::string endpoint)
+{
+  std::string caught;
+  double npoints = 0;
+  bool unlinked = false;
+
+#ifdef USING_GDAL
+  const std::string staged = "/vsimem/lasR_ept/test_abandoned.laz";
+
+  {
+    EPTio ept;
+    ept.query(endpoint, -1e15, -1e15, 1e15, 1e15, 0, false, {});
+    Header header;
+    ept.populate_header(&header);
+    Point p(&header.schema);
+
+    EPTioTestAccess::stage_exception(ept, "fetch failed on purpose");
+    try { ept.read_point(&p); }
+    catch (const std::exception& e) { caught = e.what(); }
+
+    while (ept.read_point(&p)) npoints++;
+
+    GByte* bytes = static_cast<GByte*>(VSIMalloc(16));
+    if (bytes == nullptr) Rcpp::stop("out of memory");
+    memset(bytes, 0, 16);
+    VSILFILE* mem = VSIFileFromMemBuffer(staged.c_str(), bytes, 16, TRUE);
+    if (mem == nullptr) { VSIFree(bytes); Rcpp::stop("cannot stage a file in /vsimem/"); }
+    VSIFCloseL(mem);
+
+    EPTioTestAccess::stage_exception(ept, "abandoned");
+    EPTioTestAccess::stage_file(ept, staged);
+  }
+
+  VSIStatBufL stat;
+  unlinked = VSIStatL(staged.c_str(), &stat) != 0;
+#endif
+
+  return Rcpp::List::create(Rcpp::_["caught"] = caught, Rcpp::_["npoints"] = npoints, Rcpp::_["unlinked"] = unlinked);
+}
+
+/*
+ * Exists only to test the message queue of print.cpp from threads that are not OpenMP threads,
+ * like the workers of the EPT reader: `nthreads` std::thread queue `n` messages each, numbered in
+ * the order they queued them, every third one as a warning, and are joined. The main thread queues
+ * nothing, so nothing may be printed before it flushes: a std::thread is never the thread that
+ * calls into R. With `flush = false` the messages stay queued for the next call.
+ */
+SEXP cpp_test_print_threads(int nthreads, int n, bool flush)
+{
+  std::vector<std::thread> threads;
+  for (int thread = 1 ; thread <= nthreads ; thread++)
+  {
+    threads.emplace_back([thread, n]()
+    {
+      for (int i = 0 ; i < n ; i++)
+      {
+        if (i % 3 == 2)
+          ::warning("thread %d message %d\n", thread, i);
+        else
+          ::print("thread %d message %d\n", thread, i);
+      }
+    });
+  }
+
+  for (auto& thread : threads) thread.join();
+
+  if (flush) flush_messages();
+
+  return Rf_ScalarInteger(nthreads);
+}
+
+/*
+ * Runs a checkpointed configuration as if the process could use 'memory' bytes. The chunks of a
+ * fresh run are sized on the memory found at start, and a test cannot change what the machine has:
+ * this is how one gets a first run that found another amount of memory than its resume
+ */
+SEXP cpp_test_checkpoint_memory(std::string config_file, double memory)
+{
+  std::ifstream stream(config_file);
+  if (!stream.is_open()) throw std::runtime_error("Could not open the json file containing the pipeline");
+
+  nlohmann::json config;
+  stream >> config;
+
+  return api::execute_checkpoint(config, (unsigned long long)memory);
+}
+
+/*
+ * Exists only to test the message queue of print.cpp. Each thread of a team of `ncores` queues `n`
+ * messages numbered in the order it queued them, every third one as a warning. With `with_main = false`
+ * the main thread queues nothing: it prints nothing while the team runs and everything is delivered
+ * by the flush. With `interrupt = true` an interrupt is pending when the flush starts, like after
+ * Ctrl-C: R jumps out of it at the next interrupt check of Rprintf (not on Windows, where a signal
+ * does not raise an interrupt). Returns the size of the team.
+ */
+SEXP cpp_test_print(int ncores, int n, bool with_main, bool interrupt)
+{
+  int threads = 1;
+
+  #pragma omp parallel num_threads(ncores)
+  {
+    int thread = omp_get_thread_num();
+
+    if (thread == 0) threads = omp_get_num_threads();
+
+    if (thread != 0 || with_main)
+    {
+      for (int i = 0 ; i < n ; i++)
+      {
+        if (i % 3 == 2)
+          ::warning("thread %d message %d\n", thread, i);
+        else
+          ::print("thread %d message %d\n", thread, i);
+      }
+    }
+  }
+
+  #ifndef _WIN32
+  if (interrupt) raise(SIGINT);
+  #endif
+
+  flush_messages();
+
+  return Rf_ScalarInteger(threads);
+}
+
 RCPP_MODULE(tests)
 {
   function("cpp_test1", &cpp_test1, "Test 1");
   function("cpp_test2", &cpp_test2, "Test 2");
+  function("cpp_ept_partition_inspect", &cpp_ept_partition_inspect,
+           Rcpp::List::create(Rcpp::_["endpoint"],
+                              Rcpp::_["target_partitions"],
+                              Rcpp::_["rects"]   = Rcpp::List(),
+                              Rcpp::_["circles"] = Rcpp::List(),
+                              Rcpp::_["buffer"]  = 0,
+                              Rcpp::_["budget_bytes"] = 0,
+                              Rcpp::_["bytes_per_point"] = 0),
+           "Inspect EPT partition");
+  function("cpp_ept_should_auto_partition", &cpp_ept_should_auto_partition, "EPT auto-partition gate");
+  function("cpp_strict_clip_decide", &cpp_strict_clip_decide, "Strict-clip decision predicate");
+  function("cpp_summary_buffer_decide", &cpp_summary_buffer_decide, "Summary buffer decision");
+  function("cpp_writelas_buffer_decide", &cpp_writelas_buffer_decide, "Writelas buffer decision");
+  function("cpp_callback_buffer_decide", &cpp_callback_buffer_decide, "Callback buffer decision");
+  function("cpp_ept_pick_depth", &cpp_ept_pick_depth, "EPT partition depth selection");
+  function("cpp_gdal_options", &cpp_gdal_options, "Current GDAL configuration options");
+  function("cpp_ept_gdal_options_while_open", &cpp_ept_gdal_options_while_open, "GDAL configuration options while an EPT endpoint is open");
+  function("cpp_gdal_path_specific_options", &cpp_gdal_path_specific_options, "GDAL supports path-specific options");
+  function("cpp_ept_exec_partitioned", &cpp_ept_exec_partitioned,
+           Rcpp::List::create(Rcpp::_["config_file"],
+                              Rcpp::_["target_partitions"],
+                              Rcpp::_["reverse"] = false),
+           "Run a pipeline on a partitioned EPT endpoint");
+  function("cpp_pipeline_chunk_agnostic", &cpp_pipeline_chunk_agnostic, "The engine may cut the chunks of a pipeline");
+  function("cpp_ept_staged_tiles", &cpp_ept_staged_tiles, "EPT tiles staged in /vsimem/");
+  function("cpp_ept_read", &cpp_ept_read, "Read an EPT endpoint with a reader of its own");
+  function("cpp_ept_failed_fetch", &cpp_ept_failed_fetch, "Outcome of an EPT tile fetch that threw");
+  function("cpp_test_checkpoint_memory", &cpp_test_checkpoint_memory, "Checkpointed run sized on a given amount of memory");
+  function("cpp_test_print", &cpp_test_print, "Test of the message queue");
+  function("cpp_test_print_threads", &cpp_test_print_threads, "Test of the message queue from std::thread");
 }
 
 

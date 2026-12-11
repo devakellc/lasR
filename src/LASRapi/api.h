@@ -24,6 +24,8 @@
 #include <Rinternals.h>
 #endif
 
+class Engine;
+
 namespace api
 {
 
@@ -155,10 +157,13 @@ public:
   void set_buffer(double val) { opt_buffer = val; };
   void set_progress(bool b) { opt_progress = b; };
   void set_chunk(double val) { if(val> 0) opt_chunk = val; };
+  void set_independent_files(bool b) { opt_independent_files = b; };
   void set_profile_file(const std::string& path) { opt_profiling_file = path; };
   void set_progress_file(const std::string& path) { opt_progress_file = path; };
   void set_log_file(const std::string& path) { opt_log_file = path; };
   void set_noprocess(const std::vector<bool>&);
+  void set_checkpoint(const std::string& path, bool resume = false)
+  { opt_checkpoint = path; opt_resume = resume; }
 
   bool has_reader() const;
   bool has_catalog() const;
@@ -179,14 +184,41 @@ private:
   double opt_buffer = 0;
   bool opt_progress = false;
   double opt_chunk = 0;
+  bool opt_independent_files = false;
   bool opt_verbose = false;
   std::vector<bool> opt_noprocess;
   std::string opt_profiling_file = "";
   std::string opt_progress_file = "";
   std::string opt_log_file = "";
+  std::string opt_checkpoint = "";
+  bool opt_resume = false;
 };
 
 ReturnType execute(const std::string& config_file);
+
+// 'memory' is the number of bytes the chunks are sized on, 0 to measure what the process may use.
+// A fresh run records it and a resume sizes its chunks on the record, whatever it is given here:
+// the tests use it to resume under another amount of memory than the first run found
+ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory = 0);
+
+// What FileCollection::set_auto_chunk() is given to size the chunks on the memory available
+struct AutoChunk
+{
+  bool sized = false;        // false if the point size or the memory is unknown: the chunks are left as they are
+  bool memory_known = false;
+  double budget = 0;         // bytes a chunk may hold
+  double bytes_per_point = 0;
+  double bytes_per_area = 0;
+};
+
+AutoChunk auto_chunk(const Engine& pipeline, int concurrent_chunks, unsigned long long memory = 0);
+
+// independent_files is a processing option and an option of the build_catalog stage, where the
+// engine reads it: the processing option wins and is written into the stage. Returns false, with
+// last_error set, if it comes with a buffer or a chunk size. execute() and execute_checkpoint()
+// both resolve it here, so a checkpointed run reads it as a run without checkpoint does
+bool resolve_independent_files(const nlohmann::json& processing_options, nlohmann::json& build_catalog);
+
 PipelineInfo pipeline_info(const std::string& config_file);
 
 Pipeline add_attribute(std::string data_type, std::string name, std::string description, double scale = 1, double offset = 0);
@@ -209,7 +241,7 @@ Pipeline load_raster(std::string file, int band = 1L);
 Pipeline load_matrix(std::vector<double> matrix, bool check = true);
 Pipeline local_maximum(double ws, double min_height = 2, std::vector<std::string> filter = {""}, std::string ofile = "", std::string use_attribute = "Z", bool record_attributes = false, std::string store_in_attribute = "", std::vector<double> ws_lut = {}, double ws_lut_min = 0, double ws_lut_step = 0.5);
 Pipeline local_maximum_raster(std::string connect_uid, double ws, double min_height = 2, std::vector<std::string> filter = {""}, std::string ofile = "", std::vector<double> ws_lut = {}, double ws_lut_min = 0, double ws_lut_step = 0.5);
-Pipeline multichm(double res = 1, double ws = 3, double min_height = 2, double layer_thickness = 0.5, double dist_2d = 3, double dist_3d = 5, bool use_max = false, std::vector<std::string> filter = {""}, std::string ofile = "", std::vector<double> ws_lut = {}, double ws_lut_min = 0, double ws_lut_step = 0.5);
+Pipeline multichm(double res = 1, double ws = 3, double min_height = 2, double layer_thickness = 0.5, double dist_2d = 3, double dist_3d = 5, bool use_max = false, std::vector<std::string> filter = {""}, std::string ofile = "", std::vector<double> ws_lut = {}, double ws_lut_min = 0, double ws_lut_step = 0.5, double depth_max = 0, double near_2d = 0, double zmin = 0, double zmin_surface = 0, bool lit_union = false, double cover_min = -1, std::string report = "z");
 Pipeline pit_fill(std::string connect_uid, int lap_size = 3, double thr_lap = 0.1, double thr_spk = -0.1, int med_size = 3, int dil_radius = 0, std::string ofile = "");
 Pipeline random_walker(std::string connect_uid_raster, std::string connect_uid_seeds, double th_tree = 2, double th_cr = 0.55, double max_cr = 20, double beta = 1, std::string ofile = "");
 Pipeline rasterize(double res, double window, std::vector<std::string> operators = {"max"}, std::vector<std::string> filter = {""}, std::string ofile = "", double default_value = -99999);

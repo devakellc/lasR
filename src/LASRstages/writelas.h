@@ -16,6 +16,7 @@ public:
   bool set_output_file(const std::string& file) override;
   bool process(Point*& p) override;
   bool process(PointCloud*& las) override;
+  bool write() override;
   bool is_streamable() const override { return true; };
   void clear(bool last) override;
   bool set_parameters(const nlohmann::json&) override;
@@ -33,6 +34,7 @@ private:
   short copc_depth;
   unsigned char version_minor;
   unsigned char point_format;
+  bool keep_all; // current chunk: write every point, see set_chunk()
   std::vector<AttributeAccessor> core_accessors;
 
   LASio* lasio;

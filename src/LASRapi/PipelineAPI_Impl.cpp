@@ -111,7 +111,7 @@ std::string Pipeline::write_json(const std::string& path) const
   if (path == "")
   {
     std::filesystem::path temp_dir = std::filesystem::temp_directory_path();  // platform independent
-    temp_file = temp_dir / "pipeline.json";
+    temp_file = temp_dir / ("lasr-pipeline-" + Stage("temporary").get_uid() + ".json");
   }
   else
   {
@@ -173,6 +173,11 @@ nlohmann::json Pipeline::generate_json() const
     }
   }
 
+  // This also covers catalogs injected by the R compatibility layer.
+  for (auto& stage : p.stages)
+    if (stage.get_name() == "build_catalog")
+      stage.set("independent_files", opt_independent_files);
+
   // Construct the output JSON
   nlohmann::json j;
 
@@ -182,10 +187,13 @@ nlohmann::json Pipeline::generate_json() const
   j["processing"]["buffer"]    = opt_buffer;
   j["processing"]["progress"]  = opt_progress;
   j["processing"]["chunk"]     = opt_chunk;
+  j["processing"]["independent_files"] = opt_independent_files;
   j["processing"]["verbose"]   = opt_verbose;
   j["processing"]["profile_file"] = opt_profiling_file;
   j["processing"]["progress_file"] = opt_progress_file;
   j["processing"]["log_file"] = opt_log_file;
+  j["processing"]["checkpoint"] = opt_checkpoint;
+  j["processing"]["resume"] = opt_resume;
 
   // Serialize the pipeline stages
   j["pipeline"] = nlohmann::json::array();

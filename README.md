@@ -12,6 +12,13 @@ The `lasr` library (pronounced "laser") is a C++ library for large scale airborn
 
 `lasr` offers a range of tools to process massive volumes of lidar data efficiently in a production environment using either the `C++` API, the R API (`lasR` package) or the Python API (`pylasr` package).
 
+Supported pipelines that write one file per chunk can use checkpoints to resume
+interrupted processing of local point clouds. Completed chunks are checked and
+reused, while unfinished chunks are processed again. See the
+[checkpoint and resume guide][checkpoint-guide] for examples and limits.
+
+[checkpoint-guide]: https://github.com/devakellc/lasR/blob/devakellc/vignettes/checkpoint-resume.Rmd
+
 💵 [Sponsor `lasr`](https://github.com/sponsors/Jean-Romain). It is free and open source, but requires time and effort to develop and maintain.
 
 ## Documentation
@@ -125,6 +132,35 @@ std::string file = p.write_json();
 
 return execute(file);
 ```
+
+### Independent files
+
+By default, files form a spatial collection: a job can read overlapping files
+and neighbouring points needed for buffering. To keep separate acquisitions of
+the same area independent while processing files in parallel:
+
+```r
+pipeline <- write_las("output/*.laz")
+exec(pipeline, on = c("survey_2023.las", "survey_2024.las"),
+     with = list(independent_files = TRUE, ncores = concurrent_files(2)))
+```
+
+In Python or C++, call `pipeline.set_independent_files(True)` or
+`pipeline.set_independent_files(true)` respectively. JSON configurations accept
+`"independent_files": true` in `processing`.
+
+This option creates one job per input file, with no neighbours or automatic
+buffering. It requires zero buffer and chunk size and a coverage reader; circle,
+rectangle and polygon queries (`reader_polygons()`, `reader(aoi = )`) are
+refused, and so is `keep_latest()`, which compares the acquisitions that share
+a chunk. Filters and depth limits still apply. Algorithms can have edge effects
+at file boundaries. An EPT endpoint is one job, and a job always reads its whole
+file or endpoint: the chunks are not sized on the available memory. The files
+may have different CRS. Use `*` in output paths for separate outputs: inputs
+that would then write the same file (the same file name in two folders, or
+several EPT endpoints, all named `ept`) are refused. Summary totals and writers
+without `*` still aggregate the jobs, except a raster written without `*`,
+where the job written last replaces the others where files overlap.
 
 ## Main Differences with `lidR`
 

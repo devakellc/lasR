@@ -2,6 +2,7 @@
 
 #include "lasreader.hpp"
 #include "laswriter.hpp"
+#include "laswriter_copc.hpp"
 #include "laszip_decompress_selective_v3.hpp"
 #include "lasindex.hpp"
 #include "lasquadtree.hpp"
@@ -254,17 +255,22 @@ void LASio::populate_header(Header* header, bool read_first_point)
             (int)lasreader->header.get_attributes_size(), (int)lasreader->point.extra_bytes_number);
   }
 
+  // Preserve the raw header indices even when an attribute is not supported.
+  extrabytes.clear();
+  extrabytes.resize(lasreader->header.number_attributes);
   for (int i = 0 ; i < lasreader->header.number_attributes ; i++)
   {
     std::string name(lasreader->header.attributes[i].name);
     std::string description(lasreader->header.attributes[i].description);
     int data_type = lasreader->header.attributes[i].data_type;
-    if (data_type > 10) continue; // Don't read deprecated types
+    if (data_type == 0 || data_type > 10) continue; // Skip raw bytes and deprecated types
     AttributeType type = static_cast<AttributeType>(data_type);
-    double scale = lasreader->header.attributes[i].scale[0];
-    double offset = lasreader->header.attributes[i].offset[0];
+    // LASlib applies the scale and the offset only when the options bits declare them: an undeclared
+    // one is unused space in the VLR, often 0, and a scale of 0 would turn every value into 0 or NaN.
+    double scale = lasreader->header.attributes[i].has_scale() ? lasreader->header.attributes[i].scale[0] : 1.0;
+    double offset = lasreader->header.attributes[i].has_offset() ? lasreader->header.attributes[i].offset[0] : 0.0;
     header->schema.add_attribute(name, type, scale, offset, description);
-    extrabytes.push_back(AttributeAccessor(name));
+    extrabytes[i] = AttributeAccessor(name);
   }
 
   header->schema.add_attribute("EdgeOfFlightline", AttributeType::BIT, 1, 0, "Set when the point is at the end of a scan");
@@ -545,7 +551,8 @@ bool LASio::read_point(Point* p)
   nir(p, lasreader->point.get_NIR());
   for (int i = 0 ; i < lasreader->header.number_attributes ; i++)
   {
-    if (lasreader->header.attributes[i].data_type > 10) continue; // Don't read deprecated types
+    int data_type = lasreader->header.attributes[i].data_type;
+    if (data_type == 0 || data_type > 10) continue; // Skip raw bytes and deprecated types
     // #117: skip extra-byte attributes that the point record does not actually back
     // (malformed Extra Bytes VLR, see populate_header) to avoid a null/OOB dereference.
     if (lasreader->point.extra_bytes == nullptr ||
@@ -594,7 +601,8 @@ bool LASio::write_point(Point* p)
   for (size_t i = 0 ; i < extrabytes_offsets.size() ; i++)
     point->set_attribute(i, p->data + extrabytes_offsets[i]);
 
-  laswriter->write_point(point);
+  if (!laswriter->write_point(point))
+    throw std::runtime_error("Failed to write a LAS point");
   laswriter->update_inventory(point);
 
   return true;
@@ -703,6 +711,14 @@ int64_t LASio::p_count()
 
 void LASio::close()
 {
+  // Cleanup is also called from destructors. The processing path calls finish()
+  // explicitly so a failed flush is reported before a chunk is marked complete.
+  try { finish(); } catch (...) {}
+}
+
+bool LASio::finish()
+{
+  bool success = true;
   if (lasreader)
   {
     lasreader->close();
@@ -713,14 +729,19 @@ void LASio::close()
 
   if (laswriter)
   {
-    laswriter->update_header(lasheader, true);
-    laswriter->close();
+    // COPC deliberately rejects update_header(): it builds and writes its
+    // final header inside close(), after constructing the octree.
+    if (dynamic_cast<LASwriterCOPC*>(laswriter) == nullptr)
+      success = laswriter->update_header(lasheader, true);
+    if (laswriter->close() <= 0) success = false;
     delete laswriter;
     laswriter = nullptr;
-
-    delete lasheader;
-    lasheader = nullptr;
   }
+
+  // init() can allocate a writer header without ever creating an output file.
+  // Reader headers have already been released and nulled above.
+  delete lasheader;
+  lasheader = nullptr;
 
   if (lasreadopener)
   {
@@ -739,6 +760,8 @@ void LASio::close()
     delete point;
     point = nullptr;
   }
+
+  return success;
 }
 
 void LASio::reset_accessor()

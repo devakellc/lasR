@@ -18,6 +18,8 @@
 #include <iostream>
 #include <fstream>
 #include <stdexcept>
+#include <atomic>
+#include <mutex>
 
 #include "api.h"
 #include "openmp.h"
@@ -26,6 +28,7 @@
 
 #include "Engine.h"
 #include "FileCollection.h"
+#include "ept_partition_gate.h"
 
 #include "DrawflowParser.h"
 
@@ -37,6 +40,52 @@
 
 namespace api
 {
+
+// What the chunks of a run are sized on. A checkpointed run records it and its resume sizes the
+// chunks on the record (see execute_checkpoint()), so the two cannot be computed in two places
+AutoChunk auto_chunk(const Engine& pipeline, int concurrent_chunks, unsigned long long memory)
+{
+  AutoChunk sizing;
+
+  size_t point_size = pipeline.get_catalog()->get_point_size();
+  unsigned long long ram = memory;
+
+  if (ram == 0)
+  {
+    ram = getAvailableRAM()*1000000ull;
+
+    // A container is capped by its cgroup: MemAvailable is the host's free memory and overstates it
+    unsigned long long limit = getMemoryLimit()*1000000ull;
+    if (limit > 0 && limit < ram) ram = limit;
+  }
+
+  sizing.memory_known = ram > 0;
+  if (point_size == 0 || ram == 0) return sizing;
+
+  // A streamable pipeline never holds the point cloud
+  sizing.bytes_per_point = pipeline.memory_per_point();
+  if (!pipeline.is_streamable()) sizing.bytes_per_point += point_size;
+  sizing.bytes_per_area = pipeline.memory_per_area();
+  sizing.budget = AUTO_CHUNK_SHARE*(double)ram/MAX(1, concurrent_chunks);
+  sizing.sized = true;
+
+  return sizing;
+}
+
+bool resolve_independent_files(const nlohmann::json& processing_options, nlohmann::json& build_catalog)
+{
+  bool independent_files = processing_options.value("independent_files",
+      build_catalog.value("independent_files", false));
+  build_catalog["independent_files"] = independent_files;
+
+  if (independent_files && (processing_options.value("buffer", 0.0) != 0 || processing_options.value("chunk", 0.0) != 0))
+  {
+    last_error = "independent_files requires buffer = 0 and chunk = 0";
+    return false;
+  }
+
+  return true;
+}
 
 ReturnType execute(const std::string& config_file)
 {
@@ -70,13 +119,17 @@ ReturnType execute(const std::string& config_file)
   nlohmann::json processing_options = json["processing"];
   nlohmann::json json_pipeline = json["pipeline"];
 
+  if (!processing_options.value("checkpoint", std::string()).empty())
+    return execute_checkpoint(json);
+  if (processing_options.value("resume", false))
+    throw std::invalid_argument("'resume' requires a checkpoint directory");
+
   // Parse the processing options
   std::vector<int> ncpu = get_vector<int>(processing_options["ncores"]);
   if (ncpu.size() == 0) ncpu.push_back(std::ceil((float)omp_get_num_threads()/2));
   std::string strategy = processing_options.value("strategy", "concurrent-points");
   bool progrss = processing_options.value("progress", true);
   bool verbose = processing_options.value("verbose", false);
-  double chunk_size = processing_options.value("chunk", 0);
 
   // Optional log files
   std::string progress_file = processing_options.value("progress_file", "");
@@ -122,6 +175,12 @@ ReturnType execute(const std::string& config_file)
     json_pipeline.insert(json_pipeline.begin(), build_catalog);
   }
 
+  if (!resolve_independent_files(processing_options, json_pipeline[0]))
+  {
+    if (flog) fclose(flog);
+    throw std::invalid_argument(last_error);
+  }
+
   // Check some multithreading stuff
   if (ncpu[0] > available_threads())
   {
@@ -158,30 +217,46 @@ ReturnType execute(const std::string& config_file)
 
     FileCollection* lascatalog = pipeline.get_catalog(); // the pipeline owns the catalog
 
-    // The chunks held at once are the concurrent files. A concurrent-points run holds one
-    size_t point_size = lascatalog->get_point_size();
-    unsigned long long ram = api::getAvailableRAM()*1000000ull;
-
-    // A container is capped by its cgroup: MemAvailable is the host's free memory and overstates it
-    unsigned long long limit = api::getMemoryLimit()*1000000ull;
-    if (limit > 0 && limit < ram) ram = limit;
-    if (point_size > 0 && ram > 0)
+    // Split one EPT endpoint into octree cells first, so concurrent files read it in parallel,
+    // provided no stage can tell these cells from the chunks the user asked for.
+    // The memory budget below then splits any cell, or any other query, that is still too large
+    // for a chunk: its tiles keep the strict ownership of the cell they come from.
+    if (api_internal::should_auto_partition_ept(
+            lascatalog->get_format(), is_parallelizable,
+            use_rcapi, ncpu_outer_loop, pipeline.is_chunk_agnostic()))
     {
-      // A streamable pipeline never holds the point cloud
-      double bytes_per_point = pipeline.memory_per_point();
-      if (!pipeline.is_streamable()) bytes_per_point += point_size;
-      double bytes_per_area = pipeline.memory_per_area();
-      double budget = AUTO_CHUNK_SHARE*(double)ram/MAX(1, ncpu_outer_loop);
+      int target = api_internal::default_ept_auto_partitions;
+      if (const char* env = getenv("LASR_EPT_PARTITIONS")) {
+        int parsed = 0;
+        try { parsed = std::stoi(env); } catch (...) { parsed = 0; }
+        if (parsed > 0 && parsed <= 4096) {
+          target = parsed;
+        } else {
+          warning("Ignoring invalid LASR_EPT_PARTITIONS=%s (must be 1..4096)\n", env);
+        }
+      }
+      if (!lascatalog->partition_ept(target))
+        throw std::runtime_error(last_error);
+    }
 
-      log(flog, verbose, "  Memory per chunk: %.0lf MB\n", budget/1e6);
-      log(flog, verbose, "  Memory per point: %.0lf bytes\n", bytes_per_point);
-      log(flog, verbose, "  Memory per m2: %.1lf bytes\n", bytes_per_area);
+    // The chunks held at once are the concurrent files. A concurrent-points run holds one
+    AutoChunk sizing = auto_chunk(pipeline, ncpu_outer_loop);
+    if (lascatalog->get_independent_files())
+    {
+      // One job per file: the memory does not size the chunks, a file is held whole
+      log(flog, verbose, "  Chunks not sized: independent files\n");
+    }
+    else if (sizing.sized)
+    {
+      log(flog, verbose, "  Memory per chunk: %.0lf MB\n", sizing.budget/1e6);
+      log(flog, verbose, "  Memory per point: %.0lf bytes\n", sizing.bytes_per_point);
+      log(flog, verbose, "  Memory per m2: %.1lf bytes\n", sizing.bytes_per_area);
 
-      if (!lascatalog->set_auto_chunk(budget, bytes_per_point, bytes_per_area)) throw std::runtime_error(last_error);
+      if (!lascatalog->set_auto_chunk(sizing.budget, sizing.bytes_per_point, sizing.bytes_per_area)) throw std::runtime_error(last_error);
     }
     else
     {
-      log(flog, verbose, "  Chunks not sized: %s unknown\n", ram == 0 ? "available RAM" : "point size");
+      log(flog, verbose, "  Chunks not sized: %s unknown\n", sizing.memory_known ? "point size" : "available RAM");
     }
 
     int n = lascatalog->get_number_chunks();
@@ -244,7 +319,14 @@ ReturnType execute(const std::string& config_file)
 
     progress.show();
 
-    bool failure = false;
+    std::atomic<bool> failure(false);
+    std::mutex error_mutex;
+    std::string worker_error;
+    auto record_failure = [&]()
+    {
+      std::lock_guard<std::mutex> guard(error_mutex);
+      if (!failure.exchange(true)) worker_error = last_error;
+    };
     int k = 0;
 
     #pragma omp parallel num_threads(ncpu_outer_loop)
@@ -268,7 +350,7 @@ ReturnType execute(const std::string& config_file)
           Chunk chunk;
           if (!lascatalog->get_chunk(i, chunk))
           {
-            failure = true;
+            record_failure();
             continue;
           }
 
@@ -303,7 +385,7 @@ ReturnType execute(const std::string& config_file)
           // overall processed region
           if (!private_pipeline.set_chunk(chunk))
           {
-            failure = true;
+            record_failure();
             continue;
           }
 
@@ -312,7 +394,7 @@ ReturnType execute(const std::string& config_file)
           // result into a file
           if (!private_pipeline.run())
           {
-            failure = true;
+            record_failure();
             continue;
           }
 
@@ -344,7 +426,7 @@ ReturnType execute(const std::string& config_file)
       {
         last_error = e;
         log(flog, verbose, "ERROR: %s\n", last_error.c_str());
-        failure = true;
+        record_failure();
       }
     }
 
@@ -353,6 +435,11 @@ ReturnType execute(const std::string& config_file)
     //#ifdef USING_R
     //R_CStackLimit = original_CStackLimit;
     //#endif
+
+    // The worker threads only queue their messages and the main thread prints them when it prints
+    // one of its own. It may not print anything from here (no progress bar, not verbose): print
+    // what is left now, or it would only show up with the next message of a later run.
+    flush_messages();
 
     progress.done(true);
 
@@ -365,7 +452,7 @@ ReturnType execute(const std::string& config_file)
 
     if (failure)
     {
-      throw std::runtime_error(last_error);
+      throw std::runtime_error(worker_error);
     }
 
     pipeline.sort();

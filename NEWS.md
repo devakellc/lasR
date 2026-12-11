@@ -7,6 +7,39 @@
 - Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
 - Fix: #338 callback returning R object with multiple files
+- Fix: VPC output declares the point cloud extension version 2, which supports
+  its point count and type without requiring encoding or per-dimension schemas.
+- Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
+- Fix: #270 reusing a triangulation after modifying or deleting points no longer crashes or changes the original surface.
+- Change: a triangulation can no longer be used by a stage placed after `transform_crs()`, where its surface would stay in the source CRS. The pipeline is rejected with an error: add the `triangulate()` stage after the reprojection.
+- Fix: queries outside the data extent no longer crash rasterization when
+  only their buffer overlaps the input.
+- Fix: summary metrics remain ordered and safe when a later stage removes
+  all points from a chunk, including height normalization without ground points.
+- Fix: `summarise()` no longer crashes when a metric is named twice: the metric makes one column
+- Fix: skip unsupported extra-byte fields while preserving subsequent scalar
+  attribute values, preventing reader crashes and invalid raw-byte values.
+- Fix: the scale and the offset of an extra-byte attribute are applied only
+  when the options of its descriptor declare them. An undeclared scale of 0,
+  as several writers leave it, made the attribute read as 0 and written back
+  as NaN.
+- New: `independent_files` processing option isolates overlapping acquisitions
+  while retaining parallel file processing. Available through R execution
+  options, the C++/Python pipeline setter, and JSON processing options (#234).
+  Query readers, `reader_polygons()` and `keep_latest()` are refused in this
+  mode, and so are inputs that would write the same `*` output.
+- Fix: `edit_attribute()` consistently reports missing edit targets in loaded
+  pipelines and rechecks the target for each input chunk (#243).
+- Fix: summaries retain rows for loaded chunks emptied by preceding stages.
+  Empty metrics are missing values, with zero counts, instead of raster nodata.
+- New: opt-in checkpoint and resume for supported local pipelines with separate
+  chunk outputs. R accepts `checkpoint` and `resume` execution options; Python
+  and C++ expose `Pipeline.set_checkpoint()`. Resume verifies inputs, settings,
+  the engine build, and completed outputs before reusing work.
+- Fix: detect point-cloud write and finalization failures before marking a chunk
+  complete, including delayed LAS/LAZ/COPC and PCD flush errors.
+- New: under `concurrent_files()`, a single EPT endpoint is split into octree cells (32 by default, `LASR_EPT_PARTITIONS` to change it) read in parallel, inside an area of interest too. A point on the seam between two cells is read once. The endpoint is split only when the pipeline returns the same with and without the cells. It is not for a stage that reports one result per chunk (`summarise(metrics = )`, `hulls()`, `callback()`, an output path with `*`), that decides on the chunk (`stop_if_*()`), or whose result a chunk edge changes whatever the buffer (`triangulate()`, the ground classifications, `local_maximum()`, `filter_with_grid()`, `keep_latest()`, `sort_points()`, a `rasterize()` at a resolution that is not a multiple of 1/1024, such as 0.1, ...). Nor is it when the run has less buffer than its stages need one after the other: the buffer of `classify_with_ipf()` adds to the pixel of a `rasterize()` placed after it, and the pixel of a `rasterize()` to the size of the `focal()` that reads it, where a run has the largest of them only. A streamed `rasterize()` alone is such a pipeline, it asks for no buffer and needs one pixel. `exec(..., buffer = )` gives the buffer, and the split with it. An endpoint read with `independent_files` is never split. `chunk` remains the way to cut an endpoint whatever the pipeline.
+- New: a remote EPT endpoint is read with GDAL's HTTP multiplexing and a 64 MiB VSI cache, without listing directories or probing each tile, and with its tiles prefetched in the background (`LASR_EPT_PREFETCH`, default 4) by threads that keep their connections from one tile to the next. A GDAL option the user set is kept. A tile that cannot be fetched is reported without the query string of a signed URL.
 
 # lasR 0.21.1
 

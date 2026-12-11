@@ -10,6 +10,7 @@ set_exec_options(
   progress = NULL,
   buffer = NULL,
   chunk = NULL,
+  independent_files = NULL,
   ...
 )
 
@@ -30,7 +31,26 @@ pick the greatest value between the internal suggestion and this value.}
 It is possible to process in arbitrary-sized chunks. This is useful for e.g., processing collections
 with large files or processing a massive \code{copc} file.}
 
-\item{...}{Other internal options not exposed to users.}
+\item{independent_files}{logical. If \code{TRUE}, each input file is a separate job and no points from
+other files are read, even when their extents overlap. The default is \code{FALSE}: files are treated
+as spatial tiles and may read overlapping files or neighbours. Independent jobs can still use
+\code{concurrent_files()} or \code{nested()} processing. Automatic buffering is disabled, so algorithms
+may show edge effects at file boundaries. Requires file input, \code{buffer = 0}, \code{chunk = 0}, and a
+coverage reader (the default); circle, rectangle and polygon readers, \code{reader(aoi = )} included,
+are refused, and so is \code{keep_latest()}, which compares the acquisitions that share a chunk. For a
+\code{LAScatalog}, set its chunk size and buffer to zero. Directories and virtual point clouds are
+expanded into separate file jobs, and an EPT endpoint is one job. A file or an endpoint is never
+split: the chunks are not sized on the available memory in this mode, so a job reads its whole
+input. The files may have different CRS: \code{transform_crs()} reprojects each one from its own.
+Reader filters and depth limits still apply. Use a writer path containing \code{*}, such as
+\code{"output/*.laz"}, for one output per input file. Inputs that would then write the same file are
+refused: files with the same name in different folders, or several EPT endpoints, which are all
+named \code{ept}. Summary totals and writers without \code{*} retain their usual aggregation across jobs.
+A raster written without \code{*} is the exception: each job writes its own extent in it, so where
+files overlap the job written last replaces the others.}
+
+\item{...}{Additional options, including \code{checkpoint}, \code{resume}, and \code{noread}.
+See the checkpoint and resume section below.}
 }
 \description{
 Set global processing options for the \link{exec} function. By default, pipelines are executed
@@ -64,6 +84,56 @@ set_exec_options(progress = TRUE, ncores = concurrent_files(2))
 exec(pipeline, on = f)
 }
 }
+\section{Checkpoint and resume}{
+
+\code{checkpoint} is a single local directory path. The default, \code{""}, disables
+checkpointing. A fresh run creates this directory, which must not already
+exist; its parent directory and all output parent directories must exist.
+\code{resume} is a single logical value, default \code{FALSE}. Set it to \code{TRUE} to reuse
+an existing compatible checkpoint. It requires a nonempty \code{checkpoint} path.
+\code{noread = TRUE} returns file paths rather than automatically reading raster or
+vector outputs into R objects; its default is \code{FALSE}.
+
+Checkpointing supports immutable local LAS, LAZ, COPC, and PCD inputs, including
+local VPC catalogs. Every input must be readable: a file that cannot be read
+fails the job instead of being left out with a warning. Each output filename
+must contain exactly one \code{*}, with no wildcard in its parent directory.
+Supported outputs are LAS, LAZ, COPC, PCD,
+GeoTIFF, and GeoPackage. Outputs must be outside the checkpoint directory and
+directories passed as input. A fresh run refuses to overwrite existing outputs.
+
+Supported operations include common classification stages, deterministic
+filters, \code{keep_latest()}, triangulation, normalization, raster processing, and
+file writers, read by file or through spatial queries, including the area of
+interest of \code{reader_polygons()}.
+With \code{independent_files = TRUE} each input file is one chunk, which is never
+sized on the memory; what that mode refuses is refused before the checkpoint
+directory is created or locked.
+Unsupported stages are rejected before output files are created. These include
+callbacks, summaries and other in-memory results, external raster or matrix
+loading, stochastic sampling or filters, and tree stages with shared identifiers
+such as \code{local_maximum()}, \code{multichm()}, \code{region_growing()} and \code{random_walker()}.
+\code{transform_crs()} is unsupported because a reprojection depends on the PROJ grids
+and settings found when a chunk is processed. Remote inputs, EPT endpoints, alone
+or mixed with LAS files, and shared merged outputs or mosaics are unsupported.
+
+Resume requires the same engine binary and GDAL version, input contents and
+paths, pipeline and output paths, chunking, buffering, \code{independent_files}, core
+counts, and processing strategy: a resume with another \code{independent_files} value
+is refused. Rebuilding an equivalent pipeline is supported. Inputs and completed
+outputs are checksummed on every start; a missing or modified output causes its
+entire chunk to run again. Keep inputs and the runtime unchanged during a job.
+The memory may change: chunks sized on it are rebuilt from the record of the
+first run.
+
+Use a local filesystem with reliable atomic file publication and syncing.
+Only one process can use a checkpoint directory at a time, and each job must
+own its output paths. Checkpointing does not guarantee recovery after power loss
+or on network filesystems. See \link{exec} for a complete start/resume example.
+Global checkpoint settings take precedence over per-call settings; clear them
+with \code{unset_exec_option()} when they are no longer needed.
+}
+
 \seealso{
 \link{multithreading}
 }

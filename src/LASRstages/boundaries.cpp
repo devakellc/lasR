@@ -179,7 +179,10 @@ bool LASRboundaries::connect(const std::list<std::unique_ptr<Stage>>& pipeline, 
   LASRtriangulate* p = dynamic_cast<LASRtriangulate*>(s);
 
   if (p)
+  {
+    if (!p->usable_by(this, pipeline)) return false;
     set_connection(p);
+  }
   else
   {
     last_error = "Incompatible stage combination for 'hull'"; // # nocov

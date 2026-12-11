@@ -40,6 +40,7 @@ public:
   bool is_parallelized() const;
   bool is_streamable() const;
   bool use_rcapi() const;
+  bool is_chunk_agnostic();
   double need_buffer();
   double memory_per_point() const;
   double memory_per_area() const;
@@ -52,6 +53,12 @@ public:
   void show_profiling(const std::string& path);
   void set_progress(Progress* progress);
   FileCollection* get_catalog() const { return catalog.get(); };
+  // Checkpoint execution uses a fresh clone per chunk. File results are restored
+  // in catalog order, including results from chunks completed in earlier runs.
+  void checkpoint_redirect(const std::map<std::string, std::string>& outputs);
+  bool checkpoint_close();
+  std::map<std::string, std::vector<std::string>> checkpoint_outputs() const;
+  void checkpoint_restore(const std::map<std::string, std::vector<std::string>>& outputs);
 
 #ifdef USING_R
   SEXP to_R();
@@ -64,6 +71,7 @@ private:
   bool run_streamed();
   bool run_loaded();
   void clean();
+  double chained_buffer() const;
 
 private:
   int ncpu;

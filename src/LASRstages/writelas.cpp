@@ -4,6 +4,8 @@
 
 LASRlaswriter::LASRlaswriter()
 {
+  keep_buffer = false;
+  keep_all = false;
   lasio = nullptr;
 }
 
@@ -94,7 +96,7 @@ bool LASRlaswriter::process(Point*& p)
   }
 
   //  If the point in not in the buffer we can write it
-  if (keep_buffer || (!p->inside_buffer(xmin, ymin, xmax, ymax, circular) && aoi_contains(p->get_x(), p->get_y())))
+  if (keep_all || (!p->get_buffered() && !p->inside_buffer(xmin, ymin, xmax, ymax, circular) && aoi_contains(p->get_x(), p->get_y())))
   {
     if (!pointfilter.filter(p))
     {
@@ -120,7 +122,15 @@ bool LASRlaswriter::process(Point*& p)
        }
        }*/
 
-      lasio->write_point(p);
+      try
+      {
+        if (!lasio->write_point(p)) return false;
+      }
+      catch (const std::exception& e)
+      {
+        last_error = e.what();
+        return false;
+      }
     }
   }
 
@@ -186,10 +196,33 @@ bool LASRlaswriter::set_header(Header*& header)
 bool LASRlaswriter::set_chunk(Chunk& chunk)
 {
   Stage::set_chunk(chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax);
-  if (chunk.buffer == 0) keep_buffer = true;
+
+  // Without a buffer every point the reader returns is written. Strict-clip
+  // chunks (EPT partitions) are the exception: the reader flags a point lying
+  // on a seam shared by two chunks as buffered in all chunks but one, and
+  // writing it anyway would duplicate it. This is decided per chunk so the
+  // user's keep_buffer is not overwritten.
+  keep_all = keep_buffer || (chunk.buffer == 0 && !chunk.strict_clip);
   circular = chunk.shape == ShapeType::CIRCLE;
   aoi = chunk.aoi;
   return true;
+}
+
+bool LASRlaswriter::write()
+{
+  // Merged writers stay open across chunks. A separate output must be fully
+  // flushed before Engine::run() can report success for this chunk.
+  if (merged || lasio == nullptr) return true;
+  try
+  {
+    if (lasio->finish()) return true;
+    last_error = "Failed to finalize LAS output: " + ofile;
+  }
+  catch (const std::exception& e)
+  {
+    last_error = e.what();
+  }
+  return false;
 }
 
 void LASRlaswriter::clear(bool last)

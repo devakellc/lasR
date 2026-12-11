@@ -15,7 +15,11 @@ public:
   bool set_chunk(Chunk& chunk) override;
   bool process(Point*& p) override;
   bool process(PointCloud*& las) override;
+  bool process_empty() override;
   bool is_streamable() const override { return !metrics_engine.active(); }
+  // The counts add up whatever the chunks. The metrics are one row per chunk
+  bool is_chunk_agnostic() const override { return !metrics_engine.active(); }
+  bool leaves_points_unchanged() const override { return true; }
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "summary"; }
 
@@ -43,12 +47,15 @@ private:
   AttributeAccessor get_classification;
   AttributeAccessor get_number_of_returns;
   void reset_accessors();
+  void record_metrics();
 
   uint64_t npoints;
   uint64_t nsingle;
   uint64_t nwithheld;
   uint64_t nsynthetic;
   double area;
+  std::map<int, double> parts_area; // area of each chunk that was read as several parts, see Chunk::part_of
+  double total_area() const;
   double zwbin;
   double iwbin;
   std::map<int, uint64_t> npoints_per_return;
@@ -57,6 +64,8 @@ private:
   std::map<int, uint64_t> zhistogram;
   std::map<int, uint64_t> ihistogram;
   std::map<std::string, std::vector<float>> metrics;
+  int chunk_id = 0;
+  std::vector<int> metric_chunk_ids;
 
   MetricManager metrics_engine;
   PointCollection cloud;
