@@ -94,7 +94,7 @@ bool LASRlaswriter::process(Point*& p)
   }
 
   //  If the point in not in the buffer we can write it
-  if (keep_buffer || (!p->inside_buffer(xmin, ymin, xmax, ymax, circular) && aoi_contains(p->get_x(), p->get_y())))
+  if (keep_buffer || (!in_buffer(p) && aoi_contains(p->get_x(), p->get_y())))
   {
     if (!pointfilter.filter(p))
     {
@@ -185,7 +185,8 @@ bool LASRlaswriter::set_header(Header*& header)
 
 bool LASRlaswriter::set_chunk(Chunk& chunk)
 {
-  Stage::set_chunk(chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax);
+  // The whole chunk and not only its bounds: in_buffer() needs the region the chunk was asked for
+  Stage::set_chunk(chunk);
   if (chunk.buffer == 0) keep_buffer = true;
   circular = chunk.shape == ShapeType::CIRCLE;
   aoi = chunk.aoi;

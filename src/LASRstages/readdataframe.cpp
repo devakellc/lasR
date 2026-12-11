@@ -47,7 +47,12 @@ bool LASRdataframereader::set_parameters(const nlohmann::json& stage)
 bool LASRdataframereader::set_chunk(Chunk& chunk)
 {
   Stage::set_chunk(chunk);
-  pointfilter.add_clip(chunk.xmin - chunk.buffer - EPSILON, chunk.ymin - chunk.buffer- EPSILON, chunk.xmax + chunk.buffer + EPSILON, chunk.ymax + chunk.buffer + EPSILON, circular);
+
+  // The region the chunk was asked for, like the other readers: the chunk bounds are clamped to the
+  // extent of the points and a circle rebuilt from them would be a smaller one centred elsewhere
+  double qxmin, qymin, qxmax, qymax;
+  chunk.query_bounds(qxmin, qymin, qxmax, qymax);
+  pointfilter.add_clip(qxmin - chunk.buffer - EPSILON, qymin - chunk.buffer - EPSILON, qxmax + chunk.buffer + EPSILON, qymax + chunk.buffer + EPSILON, circular);
   return true;
 }
 

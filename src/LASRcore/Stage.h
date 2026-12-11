@@ -190,6 +190,16 @@ protected:
     return true;
   };
 
+  // A point of the chunk outside the region the chunk was asked for is a buffer point. As in
+  // in_chunk() that region is the query's own rectangle and not xmin..ymax, which are clamped to the
+  // extent of the files: a circle rebuilt from a clamped box is a smaller one centred elsewhere, and
+  // the points of the requested circle it leaves out would be taken for buffer points
+  bool in_buffer(Point* p) const
+  {
+    if (clip_to_chunk) return p->inside_buffer(qxmin, qymin, qxmax, qymax, circular);
+    return p->inside_buffer(xmin, ymin, xmax, ymax, circular);
+  };
+
 protected:
   int ncpu;
   int ncpu_concurrent_files;
