@@ -960,6 +960,15 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
       continue;
     }
 
+    // A query outside the collection reads nothing, even when its buffer reaches a file. An EPT
+    // hierarchy counts the points of that buffer: sized on them the query could be tiled, and no
+    // tile fits outside the collection. It is kept whole for get_chunk_with_query() to report it
+    if (q->xmin() > xmax || q->xmax() < xmin || q->ymin() > ymax || q->ymax() < ymin)
+    {
+      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      continue;
+    }
+
     double width  = q->xmax() - q->xmin();
     double height = q->ymax() - q->ymin();
     double area = width*height;

@@ -121,3 +121,40 @@ test_that("queries outside an EPT endpoint ignore overlapping buffers",
     }
   }
 })
+
+test_that("memory-sized chunks keep the queries outside the data extent",
+{
+  ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  las <- system.file("extdata", "Topography.las", package = "lasR")
+  # The first rectangle lies inside the data. The second lies outside and
+  # only its buffer reaches the data.
+  inside <- reader_rectangles(273400, 5274400, 273440, 5274420)
+  queries <- reader_rectangles(c(273400, 273646), c(5274400, 5274490),
+                               c(273440, 273652), c(5274420, 5274510))
+  # Pixel sampling at this resolution declares more memory per square metre
+  # than any host holds, so the chunks are sized on the memory whatever the
+  # RAM of the machine. stop_if_outside() ends every chunk before that stage:
+  # it never runs and allocates nothing.
+  unaffordable <- stop_if_outside(0, 0, 1, 1) + sampling_pixel(1e-7)
+
+  for (input in c(las, ept))
+  {
+    expected <- exec(inside + summarise(), on = input, buffer = 10,
+                     progress = FALSE)
+    log <- tempfile(fileext = ".log")
+    actual <- exec(queries + summarise() + unaffordable, on = input,
+                   buffer = 10, progress = FALSE, log_file = log)
+    lines <- readLines(log)
+    unlink(log)
+    skip_if(any(grepl("Chunks not sized", lines)),
+            "the memory of this host is unknown")
+    chunks <- as.integer(sub(".*Chunks: ", "",
+                             grep("Chunks: ", lines, value = TRUE)))
+    # The rectangle inside is tiled. An EPT hierarchy counts the points of
+    # the buffer of the one outside, which must not get it sized, tiled and
+    # dropped: it stays the one empty chunk that is reported and skipped.
+    expect_gt(chunks, 2L)
+    expect_equal(sum(grepl("empty chunk skipped", lines)), 1L)
+    expect_equal(actual$npoints, expected$npoints)
+  }
+})
