@@ -261,8 +261,9 @@ void Raster::set_chunk(const Chunk& chunk)
   circular = chunk.shape == ShapeType::CIRCLE;
   aoi = chunk.aoi;
 
-  // A circular chunk that was reprojected (transform_crs) is no longer circular: it comes as a
-  // rectangle with the outline of its circle, which write() masks the raster with
+  // A circular chunk that a move made something else than a circle (a reprojection, a matrix that
+  // is not a similarity) is no longer circular: it comes as a rectangle with the outline of its
+  // circle, which write() masks the raster with (Chunk::start_move())
   footprint = nullptr;
   if (!chunk.footprint.coordinates.empty())
   {
@@ -487,8 +488,9 @@ bool Raster::write()
     }
   }
 
-  // Likewise for the outline of a circular chunk that was reprojected. The centre of the cell is
-  // not rounded like x_from_col() rounds it: a ten-thousandth of a degree is several metres
+  // Likewise for the outline of a circular chunk that a move made something else than a circle: a
+  // cell is kept if its centre lies inside. The centre of the cell is not rounded like x_from_col()
+  // rounds it: a ten-thousandth of a degree is several metres
   std::vector<bool> footprint_mask;
   if (buffer != 0 && footprint != nullptr)
   {
@@ -538,8 +540,8 @@ bool Raster::write()
           // outside the area of interest are still there and must be discarded as well
           if (aoi != nullptr && !aoi_mask[(size_t)new_row*ncols_no_buffer + new_col]) val = NA_F32_RASTER;
 
-          // The same goes for the pixels outside a circle that was reprojected: the test above on
-          // the shape is for a circle that still is one
+          // The same goes for the pixels outside a circle that a move made something else: the test
+          // above on the shape is for a circle that still is one
           if (footprint != nullptr && !footprint_mask[(size_t)new_row*ncols_no_buffer + new_col]) val = NA_F32_RASTER;
 
           data_no_buffer[modifiedIndex] = val;

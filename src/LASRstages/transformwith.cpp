@@ -78,6 +78,12 @@ bool LASRtransformwith::set_chunk(Chunk& chunk)
   StageMatrix* mat = dynamic_cast<StageMatrix*>(it->second);
   if (mat != nullptr)
   {
+    // A matrix that moves x or y moves the points away from the region the chunk was asked for:
+    // from now on the buffer points are told by the flag their reader set (Chunk::start_move()). A
+    // circle stays one if the matrix keeps circles, otherwise it is outlined before it is moved
+    const bool moves = mat->moves_xy();
+    if (moves) chunk.start_move(mat->keeps_circles());
+
     double x1 = xmin;
     double y1 = ymin;
     double z1 = 0;
@@ -106,21 +112,23 @@ bool LASRtransformwith::set_chunk(Chunk& chunk)
     chunk.xmax = this->xmax;
     chunk.ymax = this->ymax;
 
-    // The region the chunk was asked for moves with the points. A matrix is linear, so any step
-    // measures it: the radius of a circle is a step of the size of what is moved. process() rounds
-    // the moved coordinates to the nearest storage unit
-    double step = (chunk.qxmax - chunk.qxmin) / 2;
-    chunk.move_query([mat](double& x, double& y) { double z = 0; mat->transform(x, y, z); return true; }, step, 0.5);
-    qxmin = chunk.qxmin;
-    qymin = chunk.qymin;
-    qxmax = chunk.qxmax;
-    qymax = chunk.qymax;
-
-    // The outline of a circle that transform_crs reprojected moves with the points
-    for (PointXY& p : chunk.footprint.coordinates)
+    if (moves)
     {
-      double z = 0;
-      mat->transform(p.x, p.y, z);
+      // A circle the matrix keeps a circle moves with the points. A matrix is linear, so any step
+      // measures it: the radius of the circle is a step of the size of what is moved
+      double step = (chunk.qxmax - chunk.qxmin) / 2;
+      chunk.move_query([mat](double& x, double& y) { double z = 0; mat->transform(x, y, z); return true; }, step);
+      qxmin = chunk.qxmin;
+      qymin = chunk.qymin;
+      qxmax = chunk.qxmax;
+      qymax = chunk.qymax;
+
+      // The outline of a circle that a move made something else moves with the points
+      for (PointXY& p : chunk.footprint.coordinates)
+      {
+        double z = 0;
+        mat->transform(p.x, p.y, z);
+      }
     }
   }
 

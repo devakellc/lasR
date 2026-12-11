@@ -195,7 +195,8 @@ bool LASRlaswriter::set_header(Header*& header)
 
 bool LASRlaswriter::set_chunk(Chunk& chunk)
 {
-  // The whole chunk and not only its bounds: in_buffer() needs the region the chunk was asked for
+  // The whole chunk and not only its bounds: is_buffer_point() needs the region the chunk was asked
+  // for, and whether a stage moved the points
   Stage::set_chunk(chunk);
 
   // Without a buffer every point the reader returns is written. Strict-clip

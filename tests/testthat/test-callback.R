@@ -234,10 +234,22 @@ test_that("callback writes its edits back to the points it exposed",
   expect_equal(after$Intensity[!buffer], signature(after)[!buffer])
   expect_equal(after$Intensity[buffer], before$Intensity[buffer])
 
-  # An earlier callback takes the flag off the buffer points. The box of the chunk still calls them
-  # buffer, but they are exposed, so they are edited, each with its own row
+  # An earlier callback takes the flag off the buffer points. Until a stage moves the points, the
+  # circle of the chunk still calls them buffer, for callback() as for summarise() and write_las():
+  # they are not exposed, and the rows of the others go back to their own points
   unflag <- callback(function(d) { d$Buffer <- 0L; d }, expose = "b")
   after <- exec(read + unflag + edit + expose, on = f, buffer = 10)
+
+  expect_equal(nrow(after), nrow(before))
+  expect_true(all(after$Buffer == 0L))
+  expect_equal(after$Intensity[!buffer], signature(after)[!buffer])
+  expect_equal(after$Intensity[buffer], before$Intensity[buffer])
+
+  # Once a stage has moved the points the flag alone tells them: all are exposed, so all are
+  # edited, each with its own row
+  shift <- diag(4)
+  shift[1:2, 4] <- c(1000, -2000)
+  after <- exec(read + transform_with(shift) + unflag + edit + expose, on = f, buffer = 10)$callback
 
   expect_equal(nrow(after), nrow(before))
   expect_equal(after$Intensity, signature(after))

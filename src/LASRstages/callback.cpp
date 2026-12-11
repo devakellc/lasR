@@ -196,7 +196,9 @@ bool LASRcallback::process(PointCloud*& las)
   int skipped = 0;
   while (las->read_point())
   {
-    bool buffer = las->point.get_buffered();
+    // The buffer points are told as every stage tells them (Stage::is_buffer_point()), and the edits
+    // go back below by the same test
+    bool buffer = is_buffer_point(&las->point);
     if (drop_buffer && buffer)
     {
       skipped++;
@@ -351,9 +353,9 @@ bool LASRcallback::process(PointCloud*& las)
       int i = 0;
       while (las->read_point())
       {
-        // The flag and nothing else: it is the test that filled the data.frame above, and row i
-        // must go back to the i-th point that passed it
-        bool buffer = las->point.get_buffered();
+        // The test that filled the data.frame above: row i must go back to the i-th point that
+        // passed it
+        bool buffer = is_buffer_point(&las->point);
         if (drop_buffer && buffer) continue;
 
         // for each element of the list
@@ -664,13 +666,14 @@ bool LASRcallback::process(PointCloud*& las)
 
     while (las->read_point())
     {
-      bool buffer = las->point.get_buffered();
+      // See the R callback above
+      bool buffer = is_buffer_point(&las->point);
       if (drop_buffer && buffer)
         continue;
 
       for (auto& column : columns)
       {
-        double value = column.is_buffer ? static_cast<double>(buffer) : column.accessor(&las->point);
+        double value = column.is_buffer ? static_cast<double>(las->point.get_buffered()) : column.accessor(&las->point);
         column.values.push_back(value);
       }
     }
@@ -757,7 +760,7 @@ bool LASRcallback::process(PointCloud*& las)
     py::ssize_t i = 0;
     while (las->read_point())
     {
-      bool buffer = las->point.get_buffered();
+      bool buffer = is_buffer_point(&las->point);
       if (drop_buffer && buffer)
         continue;
 

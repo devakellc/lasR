@@ -3,6 +3,7 @@
 
 #include "CRS.h"
 #include "Shape.h"
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -38,8 +39,6 @@ struct Chunk
     qymin = 0;
     qxmax = 0;
     qymax = 0;
-    qrounding = 0;
-    qcarried = 0;
     strict_clip = false;
     catalog_xmax = 0;
     catalog_ymax = 0;
@@ -61,19 +60,56 @@ struct Chunk
     bymax = is_query ? qymax : ymax;
   };
 
-  // For a stage that moves the points and has just rewritten xmin..ymax for them. The region the
-  // chunk was asked for has to follow: the stages downstream tell the buffer points from it and the
-  // rasters locate their circular mask in it. Only a circle differs from its clamped box within the
-  // extent of the files, so any other shape simply follows the moved chunk. A circle is moved by its
-  // centre and its radius, with the move taken as linear around the centre and measured over 'step'.
-  // Moving the corners of its box instead would enlarge it under a rotation and reach far outside
-  // the files, where a projection may not be defined. 'move(x, y)' moves one point and returns false
-  // when it cannot: the circle then follows the moved chunk too. 'rounding' is how far the stage
-  // stores a moved coordinate from the value it computed, in storage units of its axis (see
-  // qrounding below).
-  template <typename Move> void move_query(Move&& move, double step, double rounding)
+  // For a stage that moves the points (transform_with() with a matrix, transform_crs()), before it
+  // rewrites xmin..ymax and the buffer for them. The region the chunk was asked for is where the
+  // points were read: in the coordinates they are moved to it is at best an approximation (a circle
+  // reprojected is not a circle, and a coordinate rounded to its new storage unit lands a hair away
+  // from where an exact move would put it). Every reader flags the buffer points against that region
+  // before anything moves them, and from now on the stages tell the buffer points by that flag
+  // (Stage::is_buffer_point()), whatever moves follow. The region itself is left in q*, but for the
+  // rasters, which mask a circular chunk to its circle when they strip the buffer (Raster::write()).
+  // A circle that the move keeps a circle ('keeps_circle': a translation, a rotation, a uniform
+  // scaling, a reflection) stays one, moved by move_query() once xmin..ymax are. Any other becomes
+  // the outline of the circle that was asked for, as far as the files and the buffer reach, for the
+  // stage to move with the points (footprint), and the chunk stops being a circle.
+  void start_move(bool keeps_circle)
   {
-    if (!is_query) return;
+    buffer_from_flag = true;
+    if (shape != ShapeType::CIRCLE || keeps_circle) return;
+
+    double bxmin, bymin, bxmax, bymax;
+    query_bounds(bxmin, bymin, bxmax, bymax);
+
+    const int n = 720; // the chords stay within a hundred-thousandth of the radius from the circle
+    const double pi = std::acos(-1.0);
+    const double cx = (bxmin + bxmax) / 2;
+    const double cy = (bymin + bymax) / 2;
+    const double radius = (bxmax - bxmin) / 2;
+
+    // A circle reaching far past the files would have its outline where a projection may not be
+    // defined. No point lies there, so the outline follows the extent of the files and of the buffer
+    footprint.coordinates.clear();
+    for (int i = 0; i < n; ++i)
+    {
+      double x = cx + radius * std::cos(2 * pi * i / n);
+      double y = cy + radius * std::sin(2 * pi * i / n);
+      x = std::min(std::max(x, xmin - buffer), xmax + buffer);
+      y = std::min(std::max(y, ymin - buffer), ymax + buffer);
+      footprint.push_back(PointXY(x, y));
+    }
+
+    shape = ShapeType::RECTANGLE;
+  };
+
+  // For a stage whose move keeps a circle a circle (see start_move()), once it has rewritten
+  // xmin..ymax for the points: the circle the chunk was asked for follows, so that the rasters mask
+  // the moved circle as they mask any other. It is moved by its centre and its radius, with the move
+  // taken as linear around the centre and measured over 'step'. Moving the corners of its box
+  // instead would enlarge it under a rotation. 'move(x, y)' moves one point and returns false when
+  // it cannot: the circle is then the one inscribed in the moved chunk.
+  template <typename Move> void move_query(Move&& move, double step)
+  {
+    if (!is_query || shape != ShapeType::CIRCLE) return;
 
     double cx = (qxmin + qxmax) / 2;
     double cy = (qymin + qymax) / 2;
@@ -84,46 +120,27 @@ struct Chunk
     qxmax = xmax;
     qymax = ymax;
 
-    // The move is measured where the region is for a circle, and for the rounding earlier moves left
-    // in the coordinates, which this one moves too
-    bool measured = false;
-    double gain = 0;
-    double hwidth = 0;
-    double hheight = 0;
-    if ((shape == ShapeType::CIRCLE || qrounding > 0 || qcarried > 0) && step > 0)
-    {
-      double ux = cx + step;
-      double uy = cy;
-      double vx = cx;
-      double vy = cy + step;
-      if (move(cx, cy) && move(ux, uy) && move(vx, vy))
-      {
-        // A linear map turns the circle into an ellipse, and what the stages rebuild from the region
-        // is a circle: centred on the box, of radius half its width, cut to the height of the box.
-        // That circle has to cover the ellipse, so its radius is the semi-major axis of the ellipse
-        // and not half the width of its box: a tilted ellipse reaches further along its own axis
-        // than along x or y. The semi-major axis is the radius times the largest singular value of
-        // the map [a b; c d], its gain. That map is the sum of a scaled rotation and of a scaled
-        // reflection, and its largest singular value is the sum of their two scales, whether it
-        // flips the orientation or not. The height of the box is the height of the ellipse itself
-        double a = (ux - cx) / step;
-        double b = (vx - cx) / step;
-        double c = (uy - cy) / step;
-        double d = (vy - cy) / step;
-        gain = std::hypot((a + d) / 2, (c - b) / 2) + std::hypot((a - d) / 2, (c + b) / 2);
-        hwidth = radius * gain;
-        hheight = radius * std::hypot(c, d);
-        measured = std::isfinite(cx) && std::isfinite(cy) && std::isfinite(hwidth) && std::isfinite(hheight);
-      }
-    }
+    if (step <= 0) return;
 
-    // The roundings of the earlier moves, qrounding units on each axis and qcarried in any direction,
-    // are moved with the points: a distance in any direction, multiplied by the gain of this move
-    // (by 1 where it cannot be measured). This move then rounds the coordinates once more
-    qcarried = (measured ? gain : 1) * (qcarried + qrounding * std::sqrt(2.0));
-    qrounding = rounding;
+    double ux = cx + step;
+    double uy = cy;
+    double vx = cx;
+    double vy = cy + step;
+    if (!move(cx, cy) || !move(ux, uy) || !move(vx, vy)) return;
 
-    if (shape != ShapeType::CIRCLE || !measured) return;
+    // The radius of the moved circle is the radius times the gain of the map [a b; c d], its largest
+    // singular value. That map is the sum of a scaled rotation and of a scaled reflection, and its
+    // largest singular value is the sum of their two scales, whether it flips the orientation or
+    // not: for a map that keeps circles one of them is 0, and the other is the scale of the map. The
+    // height of the region is the height of the moved circle itself
+    double a = (ux - cx) / step;
+    double b = (vx - cx) / step;
+    double c = (uy - cy) / step;
+    double d = (vy - cy) / step;
+    double gain = std::hypot((a + d) / 2, (c - b) / 2) + std::hypot((a - d) / 2, (c + b) / 2);
+    double hwidth = radius * gain;
+    double hheight = radius * std::hypot(c, d);
+    if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(hwidth) || !std::isfinite(hheight)) return;
 
     qxmin = cx - hwidth;
     qymin = cy - hheight;
@@ -155,20 +172,12 @@ struct Chunk
   CRS crs;
   std::shared_ptr<const PolygonShape> aoi; // area of interest clipping the chunk, null when there is none
   bool is_query;      // the chunk comes from a query; the region it was asked for is q* below
-  bool buffer_from_flag; // a stage moved the points (transform_crs): the bounds, shape and area of interest no longer tell the buffer points, the flag the reader set on them does
-  PolygonXY footprint;   // outline of a circular chunk once such a stage reprojected it, in the coordinates of the next stages: its circle is not one there. Empty otherwise
-  double qxmin;       // the query's own rectangle, before the clamp to the extent of the files
-  double qymin;
-  double qxmax;
+  bool buffer_from_flag; // a stage moved the points: the buffer points are told by the flag their reader set, see start_move()
+  PolygonXY footprint;   // outline of the requested circle once a move made it something else than a circle, in the coordinates of the next stages, see start_move(). Empty otherwise
+  double qxmin;       // the query's own rectangle, before the clamp to the extent of the files, where
+  double qymin;       // the points were read: a move leaves it there, but for a circle it keeps a
+  double qxmax;       // circle (move_query())
   double qymax;
-  // A stage that moved the region (move_query()) stores the coordinates it moved rounded to the
-  // storage unit of their axis, the scale factor: a point of the moved region may be stored outside
-  // it, by up to qrounding units on each axis for the last move, plus qcarried times the larger of
-  // the two units in any direction for the moves before it. Both are 0 for a region never moved.
-  // qcarried takes the unit of the earlier moves for the unit of the last one: transform_with()
-  // keeps the unit, and so does transform_crs() between projected CRS with integer coordinates.
-  double qrounding;
-  double qcarried;
   bool strict_clip;
   // Outer boundary at/beyond which strict_clip_decide treats
   // px == xmax as CORE (the "rightmost cell carve-out"). For

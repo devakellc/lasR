@@ -1,5 +1,7 @@
 #include "Stage.h"
 
+#include <cmath>
+
 /* ==============
  *  VIRTUAL
  *  ============= */
@@ -17,8 +19,6 @@ Stage::Stage()
   qymin = 0;
   qxmax = 0;
   qymax = 0;
-  qrounding = 0;
-  qcarried = 0;
   verbose = false;
   circular = false;
   progress = nullptr;
@@ -46,8 +46,6 @@ Stage::Stage(const Stage& other)
   qymin = other.qymin;
   qxmax = other.qxmax;
   qymax = other.qymax;
-  qrounding = other.qrounding;
-  qcarried = other.qcarried;
   aoi = other.aoi;
   verbose = other.verbose;
   ifile = other.ifile;
@@ -82,8 +80,6 @@ bool Stage::set_chunk(Chunk& chunk)
   qymin = chunk.qymin;
   qxmax = chunk.qxmax;
   qymax = chunk.qymax;
-  qrounding = chunk.qrounding;
-  qcarried = chunk.qcarried;
   return true;
 }
 
@@ -455,6 +451,36 @@ void StageMatrix::transform(double& x, double& y, double& z)
   x = tpoint[0]; // Update x
   y = tpoint[1]; // Update y
   z = tpoint[2]; // Update z
+}
+
+bool StageMatrix::moves_xy() const
+{
+  const double identity[2][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}};
+  for (int i = 0; i < 2; ++i)
+  {
+    for (int j = 0; j < 4; ++j)
+    {
+      if (matrix[i][j] != identity[i][j]) return true;
+    }
+  }
+  return false;
+}
+
+bool StageMatrix::keeps_circles() const
+{
+  // x and y must not depend on z, and [a b; c d] must be a scaled rotation (a = d, b = -c) or a
+  // scaled reflection (a = -d, b = c), up to the rounding of the matrix that was given
+  if (matrix[0][2] != 0 || matrix[1][2] != 0) return false;
+  const double a = matrix[0][0];
+  const double b = matrix[0][1];
+  const double c = matrix[1][0];
+  const double d = matrix[1][1];
+  const double scale = std::hypot(a, c);
+  const double tolerance = 1e-9 * scale;
+  if (!(scale > 0) || !std::isfinite(scale)) return false;
+  const bool rotation = std::fabs(a - d) <= tolerance && std::fabs(b + c) <= tolerance;
+  const bool reflection = std::fabs(a + d) <= tolerance && std::fabs(b - c) <= tolerance;
+  return rotation || reflection;
 }
 
 
