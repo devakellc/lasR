@@ -7,6 +7,7 @@
 - Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
 - Fix: #338 callback returning R object with multiple files
+- Fix: #267 `transform_with()` and `rasterize()` on a triangulation no longer return invalid values, such as heights of -21474836.48 after a normalization, where ground points share the same XY or are aligned: a triangle without area is ignored, a triangle too thin to be interpolated reliably only gives a value where no other triangle does, and no value leaves the range of the three vertices of its triangle
 
 # lasR 0.21.1
 
