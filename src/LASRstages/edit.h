@@ -18,6 +18,9 @@ public:
   LASRedit* clone() const override { return new LASRedit(*this); };
 
 private:
+  bool has_target(const AttributeSchema* schema);
+
+private:
   std::string attribute;
   double value;
   bool first;

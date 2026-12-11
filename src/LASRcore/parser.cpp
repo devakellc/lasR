@@ -1,8 +1,10 @@
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <limits>
 #include <cmath>
 #include <map>
+#include <unordered_map>
 
 #include "Engine.h"
 #include "FileCollection.h"
@@ -77,6 +79,38 @@ template <typename T>
 static std::unique_ptr<Stage> create_instance()
 {
   return std::make_unique<T>();
+}
+
+// With independent files every file is a job named after its file, and an output path replaces
+// its '*' by that name. Two jobs with the same name would write the same file: the second one
+// overwrites the first, or both write it at once when the files are processed concurrently.
+// Finds two files that are processed and share their name.
+static bool find_same_named_jobs(const FileCollection& catalog, std::string& first, std::string& second, std::string& name)
+{
+  std::unordered_map<std::string, std::string> seen;
+
+  for (int i = 0 ; i < catalog.get_number_chunks() ; i++)
+  {
+    Chunk chunk;
+    if (!catalog.get_chunk(i, chunk) || chunk.is_empty() || !chunk.process) continue;
+
+    std::string key = chunk.name;
+    #if defined(_WIN32) || defined(__APPLE__)
+    // The file systems these platforms use by default do not tell 'Tile' from 'tile'
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
+    #endif
+
+    auto res = seen.emplace(key, chunk.main_files[0]);
+    if (!res.second)
+    {
+      first = res.first->second;
+      second = chunk.main_files[0];
+      name = chunk.name;
+      return true;
+    }
+  }
+
+  return false;
 }
 
 // Every stage the parser accepts, by its 'algoname'. A stage with a function is built from it. A
@@ -198,6 +232,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
 
   bool reader = false;
   bool indexer = false;
+  bool independent_files = false;
 
   // Tracks the CRS as it flows through the stages while parsing. It is needed so that
   // stages whose get_extent() depends on the CRS (e.g. transform_crs, which reprojects
@@ -228,6 +263,14 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
         return false; // # nocov
       }
 
+      // keep_latest resolves the acquisitions that meet in a chunk. Independent files never meet:
+      // it would silently keep every acquisition
+      if (independent_files && name == "keep_latest")
+      {
+        last_error = "keep_latest compares the acquisitions that share a chunk and cannot be combined with independent_files, which reads each file alone";
+        return false;
+      }
+
       if (iter->second)
       {
         pipeline.push_back(iter->second());
@@ -244,7 +287,19 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
         // stage tells us 50.
         buffer = stage.value("buffer", 0.0);
         chunk_size = stage.value("chunk", 0.0);
+        independent_files = stage.value("independent_files", false);
         std::string type = stage.value("type", "files");
+
+        if (independent_files && (buffer != 0 || chunk_size != 0))
+        {
+          last_error = "independent_files requires buffer = 0 and chunk = 0";
+          return false;
+        }
+        if (independent_files && type != "files")
+        {
+          last_error = "independent_files requires file input";
+          return false;
+        }
 
         // We are processing some files. Otherwise with have a compatibility layer
         // with lidR to process LAS objects
@@ -259,6 +314,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
               last_error = "In the parser while reading the file collection: " + last_error; // # nocov
             return false; // # nocov
           }
+          catalog->set_independent_files(independent_files);
 
           if (stage.contains("noprocess"))
           {
@@ -400,6 +456,15 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
       }
       else if (name == "reader")
       {
+        // A query reads every file it overlaps. An area of interest comes with the queries of its
+        // polygons and is expressed in the CRS of the collection, not of each file. Both are refused
+        // before anything is registered in the catalog
+        if (independent_files && (stage.contains("xcenter") || stage.contains("xmin") || !stage.value("aoi", std::string()).empty()))
+        {
+          last_error = "independent_files cannot be combined with spatial-query readers (circles, rectangles, polygons or an area of interest)";
+          return false;
+        }
+
         if (reader)
         {
           last_error = "The pipeline can only have a single reader stage";
@@ -744,6 +809,31 @@ bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
         catalog->set_buffer(effective_buffer);
         // Missing metadata must not be replaced by a fabricated chunk grid.
         if ((!inspection || catalog->has_complete_bounds()) && !catalog->set_chunk_size(chunk_size)) return false;
+      }
+
+      // One output per independent file needs one name per file. Checked before the loop below
+      // creates any output file
+      if (catalog != nullptr && catalog->get_independent_files())
+      {
+        for (auto& [key, stage] : json.items())
+        {
+          std::string output = stage.value("output", "");
+          size_t pos = output.find('*');
+          if (pos == std::string::npos) continue;
+
+          std::string first, second, jobname;
+          if (find_same_named_jobs(*catalog, first, second, jobname))
+          {
+            last_error = "independent_files: '" + first + "' and '" + second + "' would both write '" + output.replace(pos, 1, jobname) + "'. ";
+            if (is_ept_endpoint(first) && is_ept_endpoint(second))
+              last_error += "Every EPT endpoint is named 'ept': use an output path without '*' or process the endpoints separately";
+            else
+              last_error += "Give the input files distinct names or use an output path without '*'";
+            return false;
+          }
+
+          break;
+        }
       }
 
       // We iterate over all the stage again to assign the filter, the crs and the output file.
