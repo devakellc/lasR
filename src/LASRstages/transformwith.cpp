@@ -2,6 +2,8 @@
 #include "triangulate.h"
 #include "NA.h"
 
+#include <cmath>
+
 bool LASRtransformwith::set_parameters(const nlohmann::json& stage)
 {
   std::string op = stage.value("operator", "-");
@@ -252,9 +254,11 @@ bool LASRtransformwith::process(PointCloud*& las)
 
       mat->transform(x,y,z);
 
-      las->point.set_X((x-new_xoffset)/las->header->schema.attributes[AttributeCore::X].scale_factor);
-      las->point.set_Y((y-new_yoffset)/las->header->schema.attributes[AttributeCore::Y].scale_factor);
-      las->point.set_Z((z-new_zoffset)/las->header->schema.attributes[AttributeCore::Z].scale_factor);
+      // Rounded to the nearest storage unit, like write_las() and transform_crs() store coordinates.
+      // Converted as they are, they were truncated toward the offset, by up to a whole unit
+      las->point.set_X((int)std::round((x-new_xoffset)/las->header->schema.attributes[AttributeCore::X].scale_factor));
+      las->point.set_Y((int)std::round((y-new_yoffset)/las->header->schema.attributes[AttributeCore::Y].scale_factor));
+      las->point.set_Z((int)std::round((z-new_zoffset)/las->header->schema.attributes[AttributeCore::Z].scale_factor));
     }
 
     las->header->schema.attributes[AttributeCore::X].value_offset = new_xoffset;

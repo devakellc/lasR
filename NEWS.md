@@ -34,6 +34,8 @@
   Empty metrics are missing values, with zero counts, instead of raster nodata.
 - Fix: circular queries retain their requested centre and radius at collection
   boundaries, while raster allocation stays limited to the available extent.
+- Fix: `transform_with()` with a matrix rounds the coordinates it moves to the
+  nearest storage unit instead of truncating them toward the offset.
 
 # lasR 0.21.1
 
