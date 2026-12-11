@@ -90,3 +90,34 @@ test_that("queries inside collection gaps can still read buffer points",
   expect_equal(nrow(actual), nrow(points))
   expect_true(all(actual$Buffer))
 })
+
+test_that("queries outside an EPT endpoint ignore overlapping buffers",
+{
+  skip_if_not_installed("terra")
+  ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  las <- system.file("extdata", "Topography.las", package = "lasR")
+  # The data end at x = 273643. These queries start 3 m further and only
+  # their buffer reaches the data.
+  aoi <- paste0("POLYGON((273646 5274490, 273652 5274490, 273652 5274510, ",
+                "273646 5274510, 273646 5274490))")
+  queries <- list(reader_circles(273649, 5274500, 3),
+                  reader_rectangles(273646, 5274490, 273652, 5274510),
+                  reader_polygons(aoi))
+
+  for (input in list(las, ept, c(ept, ept), c(las, ept)))
+  {
+    for (query in queries)
+    {
+      for (loaded in c(FALSE, TRUE))
+      {
+        pipeline <- query
+        if (loaded) pipeline <- pipeline + sort_points()
+        actual <- exec(pipeline + rasterize(1, "max"), on = input,
+                       buffer = 10, progress = FALSE)
+        expect_s4_class(actual, "SpatRaster")
+        expect_true(all(is.na(terra::values(actual))))
+        unlink(terra::sources(actual))
+      }
+    }
+  }
+})
