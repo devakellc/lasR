@@ -583,6 +583,34 @@ info = function(f)
 #' @rdname add_attribute
 keep_attributes = function(names){ .APISTAGES$keep_attributes(names) }
 
+#' Keep the most recent acquisition
+#'
+#' Where several acquisitions cover the same ground, keep the points of the most recent one. The
+#' area is gridded at `res` and, in each cell, a point older than the latest value of
+#' `use_attribute` by more than `window` is deleted, so an older acquisition is kept where it is
+#' the only cover.
+#'
+#' The acquisitions must reach the same chunk to be compared, which is the case for a query —
+#' \link{reader_polygons} or \link{reader_rectangles}. Reading a collection file by file gives
+#' each file its own chunk and there is nothing to resolve.
+#'
+#' @param res numeric. Size of the cells in which the acquisitions are compared. A large cell is
+#' won entirely by the most recent acquisition, so it trims the older one along the seam.
+#' @param window numeric. How far behind the latest value of a cell a point may be and still
+#' count as the same acquisition. In seconds for `gpstime`. Must be strictly positive and longer
+#' than a single acquisition takes to fly.
+#' @param use_attribute character. Attribute that orders the acquisitions.
+#' @template param-filter
+#' @examples
+#' \dontrun{
+#' # two overlapping acquisitions, the newer one wins in the overlap
+#' pipeline <- reader_polygons(aoi) + keep_latest(res = 5) + rasterize(1, "max")
+#' ans <- exec(pipeline, on = c(old, new))
+#' }
+#' @export
+#' @md
+keep_latest = function(res = 5, window = 3600, use_attribute = "gpstime", filter = "") { .APISTAGES$keep_latest(res, window, use_attribute, filter) }
+
 # ===== L =====
 
 #' Load a raster for later use
@@ -645,14 +673,59 @@ load_matrix = function(matrix, check = TRUE)
   .APISTAGES$load_matrix(as.numeric(t(matrix)), check)
 }
 
+# Fixed sampling grid for variable-window ws() functions. 0-200 m at
+# 0.5 m covers real canopy heights; values outside clamp in C++.
+.WS_LUT_MAX = 200
+.WS_LUT_STEP = 0.5
+
+.build_ws_lut = function(ws)
+{
+  if (is.numeric(ws))
+  {
+    if (length(ws) != 1L)
+      stop("'ws' must be a single number or a function")
+    if (is.na(ws) || ws <= 0)
+      stop("'ws' must be a positive number")
+    return(NULL)
+  }
+
+  if (!is.function(ws))
+    stop("'ws' must be a number or a function")
+
+  grid = seq(0, .WS_LUT_MAX, by = .WS_LUT_STEP)
+  radii = ws(grid)
+
+  if (!is.numeric(radii))
+    stop("the function 'ws' did not return a correct output")
+  if (length(radii) == 1L)
+    radii = rep(radii, length(grid))
+  if (length(radii) != length(grid))
+    stop("the function 'ws' did not return a correct output")
+  if (anyNA(radii))
+    stop("the function 'ws' returned NA values")
+  if (any(radii <= 0))
+    stop("the function 'ws' returned negative or null values")
+  if (max(radii) > 100)
+    warning(
+      "the function 'ws' returns very large windows (> 100 m); ",
+      "check the attribute and its units")
+
+  list(lut = as.numeric(radii), min = 0, step = .WS_LUT_STEP)
+}
+
 #' Local Maximum
 #'
-#' The Local Maximum stage identifies points that are locally maximum. The window size is
-#' fixed and circular. This stage does not modify the point cloud. It produces a derived product
+#' The Local Maximum stage identifies points that are locally maximum. The window is
+#' circular. This stage does not modify the point cloud. It produces a derived product
 #' in vector format. The function `local_maximum_raster` applies on a raster instead of the point cloud
 #'
-#' @param ws numeric. Diameter of the moving window used to detect the local maxima in the units of
-#' the input data (usually meters).
+#' @param ws numeric or function. The diameter of the moving window used
+#'   to detect the local maxima. A single number gives a fixed circular
+#'   window. A function of one argument gives a variable window: it
+#'   receives the \code{use_attribute} value (height by default) and must
+#'   return a positive window diameter for each point, e.g.
+#'   \code{function(x) 0.1 * x + 3}. The function is sampled once over a
+#'   0-200 m grid at 0.5 m steps; heights outside that range are clamped.
 #' @param min_height numeric. Minimum height of a local maximum. Threshold below which a point cannot be a
 #' local maximum. Default is 2.
 #' @template param-attribute
@@ -678,6 +751,9 @@ load_matrix = function(matrix, check = TRUE)
 #' ans <- exec(read + lmf, on = f)
 #' ans
 #'
+#' # Variable window: larger search window for taller trees
+#' lmf <- local_maximum(function(x) 0.1 * x + 3)
+#'
 #' chm <- rasterize(1, "max")
 #' lmf <- local_maximum_raster(chm, 5)
 #' ans <- exec(read + chm + lmf, on = f)
@@ -698,7 +774,15 @@ load_matrix = function(matrix, check = TRUE)
 #' @md
 local_maximum = function(ws, min_height = 2, filter = "", ofile = tempgpkg(), use_attribute = "Z", record_attributes = FALSE, store_in_attribute = "")
 {
-  return(.APISTAGES$local_maximum(ws, min_height, filter,  ofile, use_attribute, record_attributes, store_in_attribute))
+  lut = .build_ws_lut(ws)
+  if (is.null(lut))
+    return(.APISTAGES$local_maximum(
+      ws, min_height, filter, ofile, use_attribute, record_attributes,
+      store_in_attribute, numeric(0), 0, 0.5))
+
+  return(.APISTAGES$local_maximum(
+    0, min_height, filter, ofile, use_attribute, record_attributes,
+    store_in_attribute, lut$lut, lut$min, lut$step))
 }
 
 #' @export
@@ -709,7 +793,91 @@ local_maximum_raster = function(raster, ws, min_height = 2, filter = "", ofile =
   if (!info$raster)  stop("the stage must be a raster stage")
   ofile = normalizePath(ofile, mustWork = FALSE)
 
-  .APISTAGES$local_maximum_raster(connect = info[["uid"]], ws, min_height, filter, ofile)
+  lut = .build_ws_lut(ws)
+  if (is.null(lut))
+    return(.APISTAGES$local_maximum_raster(
+      connect = info[["uid"]], ws, min_height, filter, ofile,
+      numeric(0), 0, 0.5))
+
+  .APISTAGES$local_maximum_raster(
+    connect = info[["uid"]], 0, min_height, filter, ofile,
+    lut$lut, lut$min, lut$step)
+}
+
+# ===== M ====
+
+#' Multi CHM Individual Tree Detection
+#'
+#' Individual tree detection based on a multi canopy height model by Eysn et al. (2015) (see
+#' references). A CHM is built from the 95th percentile of the heights in each cell and its
+#' local maxima are recorded. The points lying in a band of `layer_thickness` below this CHM are then
+#' removed and the operation is repeated until the point cloud is empty. The candidates are finally
+#' sorted by decreasing height and retained one by one if no already retained tree lies within
+#' `dist_2d` in 2D and `dist_3d` in 3D.
+#'
+#' A deeper layer also holds peaks that are not trees, local maxima left under the canopy of a
+#' larger crown. `zmin`, `zmin_surface` and, in a closed stand, `depth_max` and `lit_union` discard
+#' them on how far they sit under the local canopy surface; `near_2d` then replaces the distance
+#' filter of a closed stand with a horizontal spacing that binds every accepted top. The candidates
+#' of a deeper layer are judged by their depth, the height of the highest return of a vertical
+#' column around them minus their own height, and `report` selects the height that is recorded. The
+#' defaults keep every candidate and the distance filter above. These are the rules of the depth
+#' gated arm of a multichm benchmark; its infinite bounds are `depth_max = 0` and a negative
+#' `cover_min`.
+#'
+#' @param res numeric. Resolution of the intermediate CHMs.
+#' @param ws numeric or function. Diameter of the circular moving window used to detect the local
+#' maxima on each CHM. A function gives a variable window, as in [local_maximum()]: it receives the
+#' height of the CHM cell and returns the window diameter.
+#' @param min_height numeric. Threshold below which a local maximum cannot be a tree.
+#' @param layer_thickness numeric. Thickness of the band removed below the current CHM at each iteration.
+#' @param dist_2d numeric. 2D distance threshold below which a candidate is discarded.
+#' @param dist_3d numeric. 3D distance threshold below which a candidate is discarded.
+#' @param use_max logical. Use the max instead of the 95th percentile to build the CHMs. Faster but the
+#' recorded heights are no longer true percentiles.
+#' @param depth_max numeric. Largest depth (m) under the local canopy surface at which a candidate of
+#' a deeper layer is kept in a closed stand. 0 disables the rule.
+#' @param near_2d numeric. Horizontal distance (m) that binds every accepted top of a closed stand.
+#' 0 keeps the distance filter and exempts the surface peaks of a closed stand from it.
+#' @param zmin numeric. Threshold below which a candidate of a deeper layer cannot be a tree.
+#' @param zmin_surface numeric. Threshold below which a candidate of the surface layer cannot be a tree.
+#' @param lit_union logical. Also keep a deeper candidate of a closed stand when it is lit from above
+#' (share of first returns within 1 m of its own top at least 0.75) and no deeper than 5 m.
+#' @param cover_min numeric. Canopy cover (share of first returns above 2 m) at or above which a stand
+#' is closed. 0 closes every stand, a negative value closes none and keeps the distance filter. The
+#' cover and the first return density used by the column are measured on the chunk's own extent, so
+#' the gate needs return numbers and is sensitive to the chunk size.
+#' @param report character. "z" records the height of the candidate, "zrep" the top of the contiguous
+#' column of returns above it.
+#'
+#' @template param-filter
+#' @template param-ofile
+#'
+#' @template return-vector
+#'
+#' @references
+#' Eysn, L., Hollaus, M., Lindberg, E., Berger, F., Monnet, J. M., Dalponte, M., ... Pfeifer, N. (2015).
+#' A benchmark of lidar-based single tree detection methods using heterogeneous forest data from the
+#' Alpine Space. Forests, 6(5), 1721-1747.
+#'
+#' @examples
+#' f <- system.file("extdata", "MixedConifer.las", package = "lasR")
+#' ans <- exec(reader() + multichm(res = 1, ws = 5), on = f)
+#' ans
+#' @export
+#' @md
+multichm = function(res = 1, ws = 3, min_height = 2, layer_thickness = 0.5, dist_2d = 3, dist_3d = 5, use_max = FALSE,
+                    filter = "", ofile = tempgpkg(), depth_max = 0, near_2d = 0, zmin = 0, zmin_surface = 0,
+                    lit_union = FALSE, cover_min = -1, report = "z")
+{
+  ofile = normalizePath(ofile, mustWork = FALSE)
+  lut = .build_ws_lut(ws)
+  if (is.null(lut))
+    return(.APISTAGES$multichm(res, ws, min_height, layer_thickness, dist_2d, dist_3d, use_max, filter, ofile, numeric(0), 0, 0.5,
+                               depth_max, near_2d, zmin, zmin_surface, lit_union, cover_min, report))
+
+  .APISTAGES$multichm(res, 0, min_height, layer_thickness, dist_2d, dist_3d, use_max, filter, ofile, lut$lut, lut$min, lut$step,
+                      depth_max, near_2d, zmin, zmin_surface, lit_union, cover_min, report)
 }
 
 # ===== N ====
@@ -737,7 +905,7 @@ local_maximum_raster = function(raster, ws, min_height = 2, filter = "", ofile =
 #'
 #' @param metrics Character vector. "min", "max" and "count" are accepted as well as many others
 #' (see \link{metric_engine}). If `NULL` nothing is computed.
-#' @param neighborhood Currently support only a "local_maximum" stage.
+#' @param neighborhood A stage producing tree tops, i.e. "local_maximum" or "multichm".
 #' @param k,r integer and numeric respectively for k-nearest neighbours and radius of the neighborhood
 #' sphere. If k is given and r is missing, computes with the knn, if r is given and k is missing
 #' computes with a sphere neighborhood, if k and r are given computes with the knn and a limit on the
@@ -757,7 +925,7 @@ local_maximum_raster = function(raster, ws, min_height = 2, filter = "", ofile =
 neighborhood_metrics = function(neighborhood, metrics, k = 10, r = 0, ofile = tempgpkg())
 {
   nn = .APIOPERATIONS$get_stage_info(neighborhood)
-  if (nn$name != "local_maximum") stop("the stage must be a local_maximum stage")
+  if (!nn$name %in% c("local_maximum", "multichm")) stop("the stage must be a stage producing tree tops")
   ofile = normalizePath(ofile, mustWork = FALSE)
   .APISTAGES$neighborhood_metrics(nn[["uid"]], metrics, k, r, ofile)
 }
@@ -811,6 +979,56 @@ pit_fill = function(raster, lap_size = 3L, thr_lap = 0.1, thr_spk = -0.1, med_si
 }
 
 # ===== R =====
+
+#' Random walker
+#'
+#' Random walker segmentation of individual trees based on Grady (2006) algorithm (see reference).
+#' Each seed is a marker and each pixel of the canopy is assigned to the marker that a random walker
+#' released from this pixel is the most likely to reach first. The probabilities are obtained by
+#' solving a Dirichlet problem on the graph of the pixels, where the weight of an edge decreases with
+#' the difference of height between the two pixels. This is not a growing algorithm: without a stop
+#' criterion the crowns tile the whole canopy, so `th_cr` truncates each crown at a fraction of the
+#' height of its own apex like in \link{region_growing}.
+#'
+#' @param raster LASRalgoritm. A stage producing a raster.
+#' @param seeds LASRalgoritm. A stage producing points used as seeds.
+#' @param th_tree numeric. Threshold below which a pixel cannot be a tree. Default is 2.
+#' @param th_cr numeric. A pixel assigned to a tree is discarded if its height is lower than the
+#' height of the apex of this tree multiplied by this value. It should be between 0 and 1. Use 0 to
+#' get the original algorithm, which labels every pixel of the canopy. Default is 0.55.
+#' @param max_cr numeric. Maximum value of the crown diameter of a detected tree **(in data units)**.
+#' A tree cannot be assigned a pixel farther than `max_cr/2`. Default is 20.
+#' @param beta numeric. Weight of an edge of the graph. The heights are normalized between 0 and 1
+#' before computing the weights, so that `beta` does not depend on the range of the heights. With
+#' `beta = 0` all the edges are equivalent and the walker ignores the canopy. Default is 1.
+#' @template param-ofile
+#'
+#' @template return-raster
+#'
+#' @references
+#' Grady, L. (2006). Random walks for image segmentation. IEEE Transactions on Pattern Analysis and
+#' Machine Intelligence, 28(11), 1768-1783. doi:10.1109/TPAMI.2006.233
+#'
+#' @export
+#'
+#' @examples
+#' f <- system.file("extdata", "MixedConifer.las", package="lasR")
+#'
+#' reader <- reader(filter = keep_first())
+#' chm <- rasterize(1, "max")
+#' lmx <- local_maximum_raster(chm, 5)
+#' tree <- random_walker(chm, lmx, max_cr = 10)
+#' u <- exec(reader + chm + lmx + tree, on = f)
+#'
+#' # terra::plot(u$random_walker, col = rainbow(150))
+#' @md
+random_walker = function(raster, seeds, th_tree = 2, th_cr = 0.55, max_cr = 20, beta = 1, ofile = temptif())
+{
+  rinfo = .APIOPERATIONS$get_stage_info(raster)
+  sinfo = .APIOPERATIONS$get_stage_info(seeds)
+  ofile = normalizePath(ofile, mustWork = FALSE)
+  .APISTAGES$random_walker(rinfo[["uid"]], sinfo[["uid"]], th_tree, th_cr, max_cr, beta, ofile)
+}
 
 #' Rasterize a point cloud
 #'
@@ -956,7 +1174,8 @@ rasterize = function(res, operators = "max", filter = "", ofile = temptif(), ...
 #' nothing if it is not associated to another processing stage.
 #' It only initializes the pipeline. `reader()` is the main function that dispatches into to other
 #' functions. `reader_coverage()` processes the entire point cloud. `reader_circles()` and
-#' `reader_rectangles()` read and process only some selected regions of interest. If the chosen
+#' `reader_rectangles()` read and process only some selected regions of interest. `reader_polygons()`
+#' does the same with arbitrary polygons instead of rectangles. If the chosen
 #' reader has no options i.e. using `reader()` it can be omitted.
 #'
 #' Supported input formats: LAS, LAZ, COPC, PCD, and EPT (Entwine Point Tiles).
@@ -967,6 +1186,12 @@ rasterize = function(res, operators = "max", filter = "", ofile = temptif(), ...
 #' @template param-filter
 #' @param xc,yc,r numeric. Circle centres and radius or radii.
 #' @param xmin,ymin,xmax,ymax numeric. Coordinates of the rectangles
+#' @param aoi Area of interest read and processed by `reader_polygons()`. Either a WKT
+#' `POLYGON`/`MULTIPOLYGON` string, an `sf`/`sfc` object, or a list of coordinate rings given as
+#' two-column matrices, one list per polygon for a multipolygon. Coordinates are expected in the CRS
+#' of the point cloud: no reprojection is performed. The bounding box of each polygon defines a
+#' chunk, like the queries of `reader_rectangles()`, and the polygons clip the points of their own
+#' chunk.
 #' @param select character. Unused. Reserved for future versions.
 #' @param depth integer. Maximum octree depth level for COPC or EPT data. Depth is 0-indexed.
 #' When NULL (default), all levels are read.
@@ -999,7 +1224,7 @@ rasterize = function(res, operators = "max", filter = "", ofile = temptif(), ...
 #' # terra::plot(ans)
 #' @export
 #' @md
-reader = function(filter = "", select = "*", depth = NULL, ...)
+reader = function(filter = "", select = "*", depth = NULL, aoi = NULL, ...)
 {
   p <- list(...)
   circle <- !is.null(p$xc)
@@ -1009,6 +1234,7 @@ reader = function(filter = "", select = "*", depth = NULL, ...)
   # otherwise they spill into copc_depth/ept_depth slots and corrupt argument matching.
   if (circle) return(reader_circles(filter = filter, select = select, depth = depth, ...))
   if (rectangle) return(reader_rectangles(filter = filter, select = select, depth = depth, ...))
+  if (!is.null(aoi)) return(reader_polygons(aoi, filter = filter, select = select, depth = depth, ...))
   return(reader_coverage(filter = filter, select = select, depth = depth, ...))
 }
 
@@ -1039,6 +1265,16 @@ reader_rectangles = function(xmin, ymin, xmax, ymax, filter = "", select = "*", 
   depth <- resolve_depth(depth, ...)
   if (is.null(depth)) depth = -1
   .APISTAGES$reader_rectangles(xmin, ymin, xmax, ymax, filter, select, depth)
+}
+
+#' @export
+#' @rdname reader
+reader_polygons = function(aoi, filter = "", select = "*", depth = NULL, ...)
+{
+  validate_filter(filter, TRUE)
+  depth <- resolve_depth(depth, ...)
+  if (is.null(depth)) depth = -1
+  .APISTAGES$reader_polygons(resolve_aoi(aoi), filter, select, depth)
 }
 
 #' Region growing
@@ -1127,6 +1363,64 @@ set_crs = function(x)
 {
   if (is.numeric(x)) { return(.APISTAGES$set_crs_epsg(x)) }
   if (is.character(x)) { return(.APISTAGES$set_crs_wkt(x)) }
+  stop("Invalid argument")
+}
+
+#' Reproject the point cloud
+#'
+#' Reproject (transform) the point cloud from its current CRS to a target CRS. Unlike
+#' \link{set_crs}, which only **assigns** a CRS without modifying the coordinates, this stage
+#' **reprojects** every point using PROJ/GDAL. The horizontal X and Y coordinates are
+#' reprojected, the scale factors and offsets are adapted to the target CRS (e.g. switching
+#' between metres and degrees), the bounding box is updated and the target CRS is assigned to
+#' the data and to all subsequent stages of the pipeline.
+#'
+#' When the target does not describe the heights, only the horizontal coordinates are
+#' reprojected: **Z (elevation) is preserved unchanged**, matching the behaviour of
+#' `gdaltransform`, `sf` and `terra` for 2D targets. The vertical CRS of the source is carried
+#' over to the output, which then reads e.g. `WGS 84 / UTM zone 17N + NAVD88 height`: the
+#' heights are unchanged, so the vertical CRS that describes them is unchanged too.
+#'
+#' When the target does describe the heights — a compound CRS such as `"EPSG:32617+5703"` or a
+#' 3D CRS such as `4979` — Z is reprojected as well, applying the geoid model that separates
+#' the two vertical datums. This requires the source to describe its own heights: assign them
+#' with \link{set_crs} if the files do not carry a vertical CRS, rather than have the stage
+#' guess and shift the heights by tens of metres.
+#'
+#' PROJ falls back to a *ballpark* vertical transformation when the geoid grid it needs is not
+#' installed. Such a transformation leaves Z untouched and reports success, which would label
+#' heights with a vertical CRS that does not describe them, so it is refused instead. Missing
+#' grids can be obtained from \url{https://cdn.proj.org}.
+#'
+#' The source CRS is the CRS carried by the files being read or the one assigned with
+#' \link{set_crs} earlier in the pipeline. The stage therefore typically appears after the
+#' \link{reader}. A point that falls outside the domain of the transformation is dropped.
+#'
+#' A collection may hold files that do not share a CRS. Each file is then reprojected from
+#' its own CRS, and the extents of the collection are expressed in the CRS of the first file
+#' so that the coverage, the chunking and the neighbour search stay meaningful. A query that
+#' spans files of different CRS is refused: such files are merged in a single read and their
+#' points cannot be reprojected together.
+#'
+#' @param crs integer or string. EPSG code or WKT string of the **target** CRS, understood by GDAL.
+#' @export
+#' @md
+#' @examples
+#' \dontrun{
+#' f = system.file("extdata", "Topography.las", package="lasR")
+#'
+#' # Reproject from the file CRS to WGS 84 (lon/lat) and write the result
+#' pipeline = reader_las() + transform_crs(4326) + write_las()
+#' exec(pipeline, on = f)
+#'
+#' # Reproject then rasterize: the output raster is in the target CRS
+#' pipeline = reader_las() + transform_crs(32619) + rasterize(10, "max")
+#' exec(pipeline, on = f)
+#' }
+transform_crs = function(crs)
+{
+  if (is.numeric(crs)) { return(.APISTAGES$transform_crs_epsg(crs)) }
+  if (is.character(crs)) { return(.APISTAGES$transform_crs_wkt(crs)) }
   stop("Invalid argument")
 }
 
@@ -1286,6 +1580,14 @@ spikefree = function(res = 0.5, freeze_distance = 1, height_buffer = 0.5, filter
 #' It also produces an histogram of Z and Intensity attributes for the **entiere point cloud**.
 #' It can also compute some metrics **for each file or chunk** with the same metric engine than \link{rasterize}.
 #' This stage does not modify the point cloud. It produces a summary as a `list`.
+#'
+#' The returned list includes `npoints`, `npoints_per_return`, `npoints_per_class`,
+#' the Z and Intensity histograms, the `crs`/`epsg`, and the coverage `area` (the
+#' sum of the processed bounding boxes, buffer excluded) together with `density`
+#' (point density = `npoints / area`) and `pulse_density` (pulse density =
+#' first returns / `area`). Following the convention used by `lidR`, the number
+#' of pulses is the number of first returns (`ReturnNumber == 1`); it is not
+#' derived from `gpstime`-based pulse identification.
 #'
 #' @param zwbin,iwbin numeric. Width of the bins for the histograms of Z and Intensity.
 #' @param metrics Character vector. "min", "max" and "count" are accepted as well

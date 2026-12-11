@@ -12,11 +12,11 @@ class LASRsummary: public Stage
 {
 public:
   LASRsummary();
+  bool set_chunk(Chunk& chunk) override;
   bool process(Point*& p) override;
   bool process(PointCloud*& las) override;
   bool is_streamable() const override { return !metrics_engine.active(); }
   bool set_parameters(const nlohmann::json&) override;
-  bool set_chunk(Chunk& chunk) override;
   std::string get_name() const override { return "summary"; }
 
   // multi-threading
@@ -48,6 +48,7 @@ private:
   uint64_t nsingle;
   uint64_t nwithheld;
   uint64_t nsynthetic;
+  double area;
   double zwbin;
   double iwbin;
   std::map<int, uint64_t> npoints_per_return;
