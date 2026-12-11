@@ -375,3 +375,51 @@ test_that("transform_crs refuses a ballpark vertical transformation",
 
   expect_match(conditionMessage(attr(res, "condition")), "no vertical transformation")
 })
+
+test_that("transform_crs gives the same coordinates under concurrent_files as sequentially",
+{
+  # Between a NAD83 and a WGS84 based CRS, PROJ has several candidate coordinate operations, and a
+  # transformation built in another thread may use another one: the points of the tiles processed
+  # by that thread then moved by about 0.4 m. Every thread must use the operation chosen once, on
+  # the main thread, so the points of every tile move exactly as they do sequentially.
+  skip_if_not(has_omp_support())
+  invisible(requireNamespace("terra", quietly = TRUE))
+
+  f <- system.file("extdata", "Megaplot.las", package = "lasR") # NAD83 / UTM zone 17N
+
+  strategy <- get_parallel_strategy()
+  on.exit(if (is.null(strategy)) unset_parallel_strategy() else set_parallel_strategy(strategy), add = TRUE)
+
+  td <- tempfile("transform_crs_cf_")
+  dir.create(td)
+  on.exit(unlink(td, recursive = TRUE), add = TRUE)
+
+  set_parallel_strategy(sequential())
+  exec(reader_las() + write_las(file.path(td, "tile_*.las")), on = f, chunk = 60)
+  tiles <- list.files(td, pattern = "^tile_.*\\.las$", full.names = TRUE)
+  exec(write_lax(), on = tiles)
+  expect_gt(length(tiles), 4)
+  n <- exec(summarise(), on = tiles)$npoints
+
+  xyzt <- function(x) exec(callback(function(d) d, expose = "xyzt", no_las_update = TRUE), on = x)
+
+  run <- function(strategy, k)
+  {
+    set_parallel_strategy(strategy)
+    tpl <- file.path(td, paste0("out", k, "_*.las"))
+    s <- exec(reader_las() + transform_crs(32617) + summarise() + write_las(tpl), on = tiles)
+    set_parallel_strategy(sequential())
+    outs <- sort(list.files(td, pattern = paste0("^out", k, "_.*\\.las$"), full.names = TRUE))
+    list(npoints = s$summary$npoints, points = do.call(rbind, lapply(outs, xyzt)))
+  }
+
+  ref <- run(sequential(), 0)
+  expect_equal(nrow(ref$points), n)
+
+  for (k in 1:2)
+  {
+    cf <- run(concurrent_files(4), k)
+    expect_equal(cf$npoints, ref$npoints)
+    expect_identical(cf$points, ref$points)
+  }
+})
