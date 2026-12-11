@@ -215,13 +215,15 @@ bool LASRcallback::process(PointCloud*& las)
     SET_VECTOR_ELT(data_frame, i, v);
   }
 
-  // Assign names to the data_frame
+  // Assign names to the data_frame. Set while they are protected: past the UNPROTECT below, only the
+  // data.frame keeps them from the garbage collector
   SEXP list_names = PROTECT(Rf_allocVector(STRSXP, nattr)); nsexpprotected++;
   for (int i = 0; i < nattr; i++)
   {
     std::string name = names[i];
     SET_STRING_ELT(list_names, i, Rf_mkChar(name.c_str()));
   }
+  Rf_setAttrib(data_frame, R_NamesSymbol, list_names);
 
   // Protecting the data.frame, protects its content
   UNPROTECT(nsexpprotected); nsexpprotected = 0;
@@ -291,7 +293,6 @@ bool LASRcallback::process(PointCloud*& las)
   SEXP bbox = PROTECT(Rf_allocVector(REALSXP, 4)); nsexpprotected++;
   REAL(bbox)[0] = xmin; REAL(bbox)[1] = ymin; REAL(bbox)[2] = xmax; REAL(bbox)[3] = ymax;
   Rf_setAttrib(data_frame, R_ClassSymbol, Rf_ScalarString(Rf_mkChar("data.frame")));
-  Rf_setAttrib(data_frame, R_NamesSymbol, list_names);
   Rf_setAttrib(data_frame, Rf_install("bbox"), bbox);
 
   // Name the rows (see https://stackoverflow.com/questions/37069149/creating-a-r-data-frame-in-c-c)
@@ -324,9 +325,11 @@ bool LASRcallback::process(PointCloud*& las)
     UNPROTECT(nsexpprotected); // unprotect all the vectors (ncols) + 5 objects created in this function;
     nsexpprotected = 0;
 
-    if (verbose)  print(" Output the result\n");
-
+    // Before printing: Rprintf() can allocate (a sink() to a text connection, the event handlers it
+    // runs when it checks for an interrupt)
     PROTECT(res); nsexpprotected++;
+
+    if (verbose)  print(" Output the result\n");
 
     int i = Rf_length(ans);
     SEXP new_ans = PROTECT(Rf_lengthgets(ans, i + 1));

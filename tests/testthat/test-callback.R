@@ -320,3 +320,21 @@ test_that("callback lets R free its results once they are no longer used",
   gc()
   expect_true(freed)
 })
+
+test_that("callback gives the function the names of the columns when R collects at every allocation",
+{
+  # The names were set on the data.frame after allocations that could collect them: the function got
+  # another object as names (the bbox) or the run failed ("'names' attribute [4] must be the same
+  # length as the vector [3]"). gctorture() makes R collect at every allocation: tiny input only
+  skip_on_cran()
+
+  f <- system.file("extdata", "Example.las", package = "lasR")
+  p <- reader_las() + callback(function(d) names(d), expose = "xyz")
+
+  on.exit(gctorture(FALSE), add = TRUE)
+  gctorture(TRUE)
+  ans <- tryCatch(exec(p, on = f, progress = FALSE), error = conditionMessage)
+  gctorture(FALSE)
+
+  expect_equal(ans, c("X", "Y", "Z"))
+})
