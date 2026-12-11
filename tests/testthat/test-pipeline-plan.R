@@ -381,9 +381,9 @@ test_that("an in-memory cloud ignores a chunk size and is left unchanged",
 
 test_that("an in-memory point cloud read by several queries plans as it runs",
 {
-  # read_cloud() serves every query of a reader, like a file: the plan is valid with one chunk per query.
-  # A data.frame or a lidR LAS is read as a single chunk (execution returns the first query only), so
-  # several queries stay an error for them
+  # read_cloud() serves every query of a reader, like a file: the plan is valid with one chunk per query
+  # when no stage changes the points. A data.frame or a lidR LAS is read as a single chunk (execution
+  # returns the first query only), so several queries stay an error for them
   f <- system.file("extdata", "Topography.las", package = "lasR")
   cloud <- read_cloud(f, progress = FALSE)
   pipeline <- reader_circles(c(273400, 273500), c(5274400, 5274500), 20) + summarise()
@@ -397,6 +397,48 @@ test_that("an in-memory point cloud read by several queries plans as it runs",
   expect_length(report$chunks, 2L)
   expect_length(plan_diagnostics(report, "unsupported_chunking"), 0L)
   expect_identical(pipeline_plan(pipeline, on = f)$status, "valid")
+
+  # Stages that only read the points keep the plan valid
+  tri <- triangulate(filter = keep_ground())
+  readonly <- reader_circles(c(273400, 273500), c(5274400, 5274500), 20) + tri + rasterize(1, tri) +
+    hulls(tri) + local_maximum(3) + write_las(file.path(tempdir(), "*.las"))
+  report <- pipeline_plan(readonly, on = cloud)
+  expect_identical(report$status, "valid")
+  expect_length(report$chunks, 2L)
+
+  # But the queries are read from the same cloud one after the other: what a stage changed in the points
+  # for a query is what the next one reads. hag() adds HAG for the first circle and cannot add it again
+  # for the second. Planning does not model that, and a run changes the cloud: each run gets a new one
+  p2 <- reader_circles(c(273400, 273500), c(5274400, 5274500), 20) + hag() + summarise()
+  report <- pipeline_plan(p2, on = read_cloud(f, progress = FALSE))
+  expect_identical(report$status, "incomplete")
+  expect_null(report$valid)
+  expect_length(report$chunks, 2L)
+  expect_length(plan_diagnostics(report, severity = "deferred"), 1L)
+  expect_length(plan_diagnostics(report, "shared_in_memory_cloud", "deferred"), 1L)
+  expect_identical(validate_pipeline(p2, on = read_cloud(f, progress = FALSE), stop_on_error = TRUE)$status,
+                   "incomplete")
+  expect_error(exec(p2, on = read_cloud(f, progress = FALSE), ncores = sequential()), "second attribute")
+
+  # local_maximum() only reads the points unless it flags the maxima in an attribute, and a stage placed
+  # after a stop_if() still counts
+  circles <- reader_circles(c(273400, 273500), c(5274400, 5274500), 20)
+  for (p in list(circles + local_maximum(3, store_in_attribute = "UserData"),
+                 circles + stop_if_chunk_id_below(2) + hag() + summarise()))
+  {
+    report <- pipeline_plan(p, on = read_cloud(f, progress = FALSE))
+    expect_identical(report$status, "incomplete")
+    expect_length(plan_diagnostics(report, "shared_in_memory_cloud", "deferred"), 1L)
+  }
+
+  # One query is read once: the plan is the one of a file
+  p1 <- reader_circles(273400, 5274400, 20) + hag() + summarise()
+  report <- pipeline_plan(p1, on = read_cloud(f, progress = FALSE))
+  expect_identical(report$status, "valid")
+  expect_length(report$chunks, 1L)
+  expect_length(plan_diagnostics(report, "shared_in_memory_cloud"), 0L)
+  expect_equal(exec(p1, on = read_cloud(f, progress = FALSE), ncores = sequential())$npoints,
+               exec(p1, on = f, ncores = sequential())$npoints)
 
   if (requireNamespace("lidR", quietly = TRUE))
   {

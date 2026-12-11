@@ -635,6 +635,21 @@ bool Engine::is_chunk_agnostic()
   return chained_buffer() <= need_buffer();
 }
 
+// True when no stage of the pipeline changes the points it is given (Stage::leaves_points_unchanged).
+// An in-memory point cloud is handed as it is to every chunk of a run (LASRreaderxptr): what a stage
+// changes in it for a chunk is what the chunks after it read. The reader of that cloud is left out:
+// it only flags the points against the chunk it reads, again for every chunk.
+bool Engine::leaves_points_unchanged() const
+{
+  for (auto&& stage : pipeline)
+  {
+    if (stage->get_name() == "reader_externalptr") continue;
+    if (!stage->leaves_points_unchanged()) return false;
+  }
+
+  return true;
+}
+
 // The buffer a chunk must be read with for every stage to return, on a chunk cut in several, what
 // it returns on the whole: how far from the chunk the points read must be the ones of the whole.
 //

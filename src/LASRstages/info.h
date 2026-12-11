@@ -15,6 +15,7 @@ public:
   bool set_chunk(Chunk& chunk) override;
   bool process(Header*& header) override;
   bool is_streamable() const override { return true; }
+  bool leaves_points_unchanged() const override { return true; };
   std::string get_name() const override { return "info"; }
 
   // multi-threading

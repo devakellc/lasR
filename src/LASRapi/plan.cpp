@@ -992,12 +992,20 @@ json make_plan(const json& config, Report& report)
   }
   // A data.frame (or a lidR LAS) is read as one chunk: with a reader of several queries execution returns the
   // first query only, so several chunks are an error for it. An in-memory point cloud (lasrcloud) serves every
-  // query of a reader, like a file; only a catalog that itself carries a chunk size, which the API never writes
-  // for an in-memory input, is not supported: execution does not clip the cloud to such tiles
-  if (catalog && catalog->get_number_chunks() > 1 &&
-      (catalog->get_format() == DATAFRAME ||
-       (catalog->get_format() == XPTR && run_options::catalog<double>(parse_stages[0], "chunk") > 0)))
-    report.add("error", "unsupported_chunking", "Multiple processing chunks for an in-memory input are not supported");
+  // query of a reader, but from the same cloud, one query after the other: what a stage changed in the points
+  // for a query is what the queries after it read (a second HAG attribute, a ground added twice), where a file
+  // is read anew for each. Its plan is the one of a file when no stage changes the points, and is deferred
+  // otherwise. A catalog that itself carries a chunk size, which the API never writes for an in-memory input, is
+  // not supported: execution does not clip the cloud to such tiles. The chunks a query is split into on the
+  // memory, below, are deferred on their own (memory_sized_chunks)
+  if (catalog && catalog->get_number_chunks() > 1)
+  {
+    const bool cloud = catalog->get_format() == XPTR;
+    if (catalog->get_format() == DATAFRAME || (cloud && run_options::catalog<double>(parse_stages[0], "chunk") > 0))
+      report.add("error", "unsupported_chunking", "Multiple processing chunks for an in-memory input are not supported");
+    else if (cloud && !engine.leaves_points_unchanged())
+      report.add("deferred", "shared_in_memory_cloud", "The queries of an in-memory point cloud are read from the same cloud one after the other: a stage that changes the points changes them for the queries that follow, which planning does not model");
+  }
   // The API gives the catalog of an in-memory input no chunk size, whatever was asked for
   const bool chunk_ignored = requested_chunk > 0 && run_options::ignores_chunk(run_options::catalog<std::string>(parse_stages[0], "type"));
   if (chunk_ignored)

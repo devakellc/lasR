@@ -19,6 +19,7 @@ public:
   bool write() override;
   bool finish() override;
   bool is_streamable() const override { return false; };
+  bool leaves_points_unchanged() const override { return true; };
   void clear(bool last) override;
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "write_pcd"; }

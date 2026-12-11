@@ -30,6 +30,7 @@ public:
   bool usable_by(const Stage* consumer, const std::list<std::unique_ptr<Stage>>& pipeline) const;
 
   double need_buffer() const override { return 20.0; }
+  bool leaves_points_unchanged() const override { return true; };
 
   // Per point: the coordinates delaunator triangulates, the vertex and the value the mesh keeps
   // of it, the delaunator arrays, and the second index that interpolating at the points builds
