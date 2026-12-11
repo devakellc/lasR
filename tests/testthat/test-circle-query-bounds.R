@@ -429,3 +429,155 @@ test_that("a reprojected circular raster is masked with the requested circle",
   expect_gt(mean(in_buffered[in_core]), 0.95)
   expect_lt(sum(in_buffered), 1.1 * sum(in_core))
 })
+
+# The circles of the third review of this change: 30 random circles fully
+# inside each of two sample files, drawn with set.seed(7) for Megaplot.las and
+# then for MixedConifer.las, with the points of the files. The random numbers
+# of the session are left as they were.
+review_circles <- function()
+{
+  seed <- if (exists(".Random.seed", globalenv())) get(".Random.seed", globalenv())
+  on.exit(if (is.null(seed)) rm(".Random.seed", envir = globalenv())
+          else assign(".Random.seed", seed, envir = globalenv()))
+  set.seed(7)
+
+  circles <- list()
+  for (file in c("Megaplot.las", "MixedConifer.las"))
+  {
+    f <- system.file("extdata", file, package = "lasR")
+    p <- read_las(f, "xytr")
+    w <- min(diff(range(p$X)), diff(range(p$Y)))
+    for (i in 1:30)
+    {
+      r <- runif(1, 5, w / 2 - 1)
+      cx <- runif(1, min(p$X) + r, max(p$X) - r)
+      cy <- runif(1, min(p$Y) + r, max(p$Y) - r)
+      circles[[length(circles) + 1]] <- list(file = f, points = p,
+                                             circle = c(cx, cy, r))
+    }
+  }
+  circles
+}
+
+# Moves each circle with the stage 'move(circle)' and compares, point by point
+# (gpstime and return number), the points of the circle with those the stages
+# downstream count. Without a buffer the reader hands over the points of the
+# circle and no other, and summarise() must count them all. With a buffer of
+# 1 m, write_las() must write every point of the circle and no point further
+# than 'reach' outside it. Returns the number of points of the circles that
+# were left out and of points counted from further than 'reach'.
+check_moved_circles <- function(circles, move, reach)
+{
+  key <- function(data) paste(data$gpstime, data$ReturnNumber)
+  lost <- far <- 0
+  for (case in circles)
+  {
+    circle <- case$circle
+    p <- case$points
+    distance <- sqrt((p$X - circle[1])^2 + (p$Y - circle[2])^2)
+    inside <- key(p)[distance <= circle[3]]
+    near <- key(p)[distance <= circle[3] + reach]
+    query <- reader_circles(circle[1], circle[2], circle[3])
+
+    ans <- exec(query + move(circle) + summarise(), on = case$file,
+                progress = FALSE)
+    if (!is.null(ans$summary)) ans <- ans$summary
+    lost <- lost + length(inside) - ans$npoints
+
+    ans <- exec(query + move(circle) + summarise() +
+                write_las(tempfile(fileext = ".las")), on = case$file,
+                buffer = 1, progress = FALSE)
+    counted <- key(read_las(ans$write_las, "tr"))
+    expect_equal(ans$summary$npoints, length(counted))
+    lost <- lost + sum(!inside %in% counted)
+    far <- far + sum(!counted %in% near)
+    unlink(ans$write_las)
+  }
+  c(lost = lost, far = far)
+}
+
+test_that("a rotated circle keeps the points stored next to the edge of its image",
+{
+  # The rotated coordinates are stored rounded to the centimetre, the scale
+  # factor of both files: a point of the circle within a centimetre of its
+  # edge may be stored just outside the rotated circle. It is still a point of
+  # the circle. The stages downstream count with the circle what is stored
+  # within half a centimetre of it on each axis, so a point is counted only if
+  # it lies within hypot(1 cm, 1 cm) of the circle. Two rotations in a row
+  # round twice, and the first rounding is moved by the second rotation: the
+  # margin and the bound add up.
+  circles <- review_circles()
+  about <- function(angle, circle)
+  {
+    m <- diag(4)
+    m[1:2, 1:2] <- matrix(c(cos(angle), sin(angle),
+                            -sin(angle), cos(angle)), nrow = 2)
+    m[1:2, 4] <- circle[1:2] - m[1:2, 1:2] %*% circle[1:2]
+    m
+  }
+
+  for (angles in list(pi / 6, 0.05, c(pi / 6, 0.05)))
+  {
+    move <- function(circle)
+    {
+      Reduce(`+`, lapply(angles, function(a) transform_with(about(a, circle))))
+    }
+    reach <- length(angles) * sqrt(2) * 0.01 + 1e-6
+    expect_equal(check_moved_circles(circles, move, reach),
+                 c(lost = 0, far = 0),
+                 info = paste("angles", paste(angles, collapse = " ")))
+  }
+})
+
+test_that("a reprojected circle keeps the points stored next to the edge of its image",
+{
+  # NAD83 / Statistics Canada Lambert, from the NAD83 / UTM zones of both
+  # files: no change of datum, nothing beyond the database of PROJ. Its grid is
+  # rotated against the grids of the files, and the reprojected coordinates are
+  # stored rounded to the centimetre. The projection is conformal: the circle
+  # stays a circle, and the bound of the rotation holds within a few
+  # millimetres for its scale factor and its curvature over the circles.
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+  usable <- try(exec(reader_circles(684876.6, 5017902, 1) + transform_crs(3347) +
+                     summarise(), on = f, progress = FALSE), silent = TRUE)
+  skip_if(inherits(usable, "try-error"), "PROJ cannot use EPSG:3347")
+
+  circles <- review_circles()
+  move <- function(circle) transform_crs(3347)
+  expect_equal(check_moved_circles(circles, move, 0.02), c(lost = 0, far = 0))
+})
+
+test_that("callback() writes its edits back to the points it exposed after a move",
+{
+  # After a move the stages count with a circle the buffer points stored
+  # within half a storage unit of it, where callback() exposes the points its
+  # reader did not flag as buffer points. The edits must go back to those
+  # points. Z numbers the points, the callback copies it into Intensity.
+  points <- expand.grid(X = 0:40 + 0.25, Y = 0:40 + 0.75)
+  points$Z <- as.numeric(seq_len(nrow(points)))
+  f <- exec(write_las(tempfile(fileext = ".las")), on = points,
+            progress = FALSE)
+  on.exit(unlink(f))
+
+  # Twelve points lie 5 m away from the centre, 3 mm outside the circle
+  center <- c(20.25, 20.75)
+  radius <- 4.997
+  inside <- (points$X - center[1])^2 + (points$Y - center[2])^2 <= radius^2
+  angle <- pi / 6
+  rotation <- diag(4)
+  rotation[1:2, 1:2] <- matrix(c(cos(angle), sin(angle),
+                                 -sin(angle), cos(angle)), nrow = 2)
+  rotation[1:2, 4] <- center - rotation[1:2, 1:2] %*% center
+  copy <- function(data) { data$Intensity <- as.integer(data$Z); data }
+
+  ans <- exec(reader_circles(center[1], center[2], radius) +
+              transform_with(rotation) +
+              callback(copy, expose = "zi", drop_buffer = TRUE) +
+              write_las(tempfile(fileext = ".las")), on = f, buffer = 1,
+              progress = FALSE)
+  written <- read_las(ans$write_las, "zi")
+  edited <- written$Intensity != 0
+  expect_equal(written$Intensity[edited], as.integer(written$Z[edited]))
+  expect_setequal(written$Z[edited], points$Z[inside])
+  unlink(ans$write_las)
+})
