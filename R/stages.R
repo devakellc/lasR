@@ -591,8 +591,11 @@ keep_attributes = function(names){ .APISTAGES$keep_attributes(names) }
 #' the only cover.
 #'
 #' The acquisitions must reach the same chunk to be compared, which is the case for a query —
-#' \link{reader_polygons} or \link{reader_rectangles}. Reading a collection file by file gives
-#' each file its own chunk and there is nothing to resolve.
+#' \link{reader_polygons} or \link{reader_rectangles}. Reading a collection file by file does not
+#' resolve the overlap of two files: the chunk of each file also reads the files that overlap it,
+#' so the most recent acquisition is kept in the chunk of each of them. With
+#' `independent_files = TRUE` each file is read alone, there is nothing to compare and the stage is
+#' refused.
 #'
 #' @param res numeric. Size of the cells in which the acquisitions are compared. A large cell is
 #' won entirely by the most recent acquisition, so it trims the older one along the seam.
