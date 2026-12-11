@@ -400,11 +400,18 @@ bool COPCspill::spill_cell(const EPTkey& key, CellBuffer& cell)
 
   if (!open_spill_log_if_needed()) return false;
 
-  if (!cell.ram.empty())
+  // An extent records its size on 32 bits. With a RAM budget above 4 GiB a
+  // single cell can hold more than that (every point of an output written as
+  // one chunk): it is written as several extents, each a whole number of
+  // points, as stream_octant() requires.
+  const std::size_t max_extent = ((std::size_t)1 << 30) / point_size * point_size;
+  for (std::size_t done = 0; done < cell.ram.size(); )
   {
+    const std::size_t n = std::min(max_extent, cell.ram.size() - done);
     U64 off = 0;
-    if (!append_to_spill_log(cell.ram.data(), cell.ram.size(), off)) return false;
-    cell.extents.push_back(Extent{off, (U32)cell.ram.size()});
+    if (!append_to_spill_log(cell.ram.data() + done, n, off)) return false;
+    cell.extents.push_back(Extent{off, (U32)n});
+    done += n;
   }
 
   // Subtract the cell's vector CAPACITY, not its logical size. Capacity
