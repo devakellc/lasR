@@ -108,7 +108,7 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress)
 
   // A local file that cannot be read is discarded like an empty one. A remote one may be a network failure
   int discarded = 0;
-  auto discard = [&discarded](const std::string& f) { warning("File %s cannot be read and was discarded: %s\n", f.c_str(), last_error.c_str()); discarded++; };
+  auto discard = [&discarded, this](const std::string& f) { warning("File %s cannot be read and was discarded: %s\n", f.c_str(), last_error.c_str()); discarded++; unreadable.push_back(f); };
 
   for (auto& file : files)
   {
@@ -1366,6 +1366,7 @@ void FileCollection::clear()
   headers.clear();
   noprocess.clear();
   files.clear();
+  unreadable.clear();
 
   for (auto p : queries) delete p;
   queries.clear();
