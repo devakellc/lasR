@@ -164,3 +164,20 @@ test_that("an area of interest prunes the EPT octree traversal",
   one_node <- exec(reader() + summarise(), on = ofile4)
   expect_equal(one_node$npoints, 4474)
 })
+
+test_that("an EPT tile that cannot be read is an error that names it",
+{
+  # Every tile is broken and the hierarchy has a second page. The reader used to try every tile
+  # and every page (all of a remote hierarchy) before an error that named none of them
+  src <- system.file("extdata", "ept-test-multi", package = "lasR")
+  d <- tempfile("ept_broken_")
+  dir.create(d)
+  file.copy(src, d, recursive = TRUE)
+  ept <- file.path(d, "ept-test-multi")
+  for (f in list.files(file.path(ept, "ept-data"), full.names = TRUE))
+    writeLines(rep("this is not a LAZ file", 100), f)
+  writeLines('{"1-0-0-0": 18806, "1-1-0-0": -1}', file.path(ept, "ept-hierarchy", "0-0-0-0.json"))
+  writeLines('{"1-1-0-0": 20250}', file.path(ept, "ept-hierarchy", "1-1-0-0.json"))
+
+  expect_error(suppressWarnings(exec(reader() + summarise(), on = file.path(ept, "ept.json"))), "cannot read the tile .*1-0-0-0\\.laz")
+})

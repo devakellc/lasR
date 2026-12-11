@@ -93,12 +93,18 @@ void EPTio::open(const std::string& endpoint)
 
 void EPTio::find_probe_tile()
 {
-  // Walk the hierarchy (BFS) until we find a real tile we can open, and record
-  // its path for later use by populate_header(). Descend into sub-hierarchy
-  // pages (point_count == -1) as needed so sparse/deep hierarchies still yield
-  // a usable result. Fail loudly rather than leave probe_tile_path empty.
+  // Walk the hierarchy (BFS) until we find a real tile, and record its path
+  // for later use by populate_header(). Descend into sub-hierarchy pages
+  // (point_count == -1) as needed so sparse/deep hierarchies still yield a
+  // usable result. Fail loudly rather than leave probe_tile_path empty.
+  //
+  // A tile the hierarchy lists but that cannot be opened is an error, raised
+  // with its own message: the other tiles are read the same way and would fail
+  // the same way, and trying them meant fetching every page of the hierarchy of
+  // a remote dataset, without a word, before failing anyway.
   std::deque<EPTkey> pages_to_visit;
   pages_to_visit.push_back(EPTkey(0, 0, 0, 0));
+  std::string page_error;
 
   while (!pages_to_visit.empty())
   {
@@ -108,7 +114,11 @@ void EPTio::find_probe_tile()
     std::string hier_path = hierarchy_path(page_key);
     std::string json_str;
     try { json_str = read_file_contents(hier_path); }
-    catch (...) { continue; }
+    catch (const std::exception& e)
+    {
+      if (page_error.empty()) page_error = std::string(": ") + e.what();
+      continue;
+    }
 
     nlohmann::json hierarchy = nlohmann::json::parse(json_str);
 
@@ -133,7 +143,10 @@ void EPTio::find_probe_tile()
         probe_tile_path = path;
         return;
       }
-      catch (...) { continue; }
+      catch (const std::exception& e)
+      {
+        throw std::runtime_error("cannot read the tile " + path + " of the EPT dataset " + base_path + ": " + e.what());
+      }
     }
 
     // Second pass: queue any sub-hierarchy pages for further traversal
@@ -147,7 +160,7 @@ void EPTio::find_probe_tile()
     }
   }
 
-  throw std::runtime_error("EPT dataset has no readable tiles to derive schema from: " + base_path);
+  throw std::runtime_error("EPT dataset has no readable tiles to derive schema from: " + base_path + page_error);
 }
 
 void EPTio::parse_ept_json()

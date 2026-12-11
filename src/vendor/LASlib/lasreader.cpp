@@ -2807,11 +2807,11 @@ BOOL LASreadOpener::add_file_name_recursive(const std::string& pattern, BOOL uni
 
 
 BOOL LASreadOpener::add_file_name(const CHAR* file_name, BOOL unique) {
-#ifdef USING_R
   // rlas: R gives exact paths. Add them verbatim, without glob(): '[', '*' and '?' are valid in file
   // names, a remote path (GDAL virtual file system) is not on the disk, and a missing file must fail at open.
+  // lasR: in every build, not only with USING_R. pylasr gives exact paths too (lasR expands folders
+  // itself) and glob() dropped its http(s) and /vsi* paths.
   return add_file_name_single(file_name, unique);
-#endif
 
   BOOL r = FALSE;
 

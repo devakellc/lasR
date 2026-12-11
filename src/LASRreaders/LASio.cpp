@@ -10,6 +10,7 @@
 #include "lasquadtree.hpp"
 
 #include <cstring>
+#include <set>
 #include <string>
 
 // Splits a LAStools command line on spaces and parses it with LASreadOpener::parse(), as the
@@ -116,6 +117,12 @@ bool LASio::query(const std::vector<std::string>& main_files, const std::vector<
   for (auto& file : main_files) lasreadopener->add_file_name(file.c_str(), TRUE);
   for (auto& file : neighbour_files) lasreadopener->add_file_name(file.c_str(), TRUE);
 
+  // LASlib skips a name it cannot add without a word: the query would read fewer files
+  std::set<std::string> names(main_files.begin(), main_files.end());
+  names.insert(neighbour_files.begin(), neighbour_files.end());
+  if (lasreadopener->get_file_name_number() != names.size())
+    throw std::runtime_error("LASlib cannot read the files of the chunk starting with " + main_files[0]);
+
   if (circle)
     lasreadopener->set_inside_circle((xmin+xmax)/2, (ymin+ymax)/2,  (xmax-xmin)/2 + buffer + EPSILON);
   else
@@ -168,6 +175,8 @@ void LASio::open(const std::string& file)
 
   lasreadopener = new LASreadOpener;
   lasreadopener->add_file_name(file.c_str());
+  if (lasreadopener->get_file_name_number() != 1)
+    throw std::runtime_error("LASlib cannot read " + file); // a name it cannot add is skipped without a word
   lasreadopener->set_copc_stream_ordered_by_chunk();
   lasreader = lasreadopener->open();
 
