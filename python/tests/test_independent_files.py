@@ -1,6 +1,7 @@
 """File isolation must be shared by the Python and JSON execution paths."""
 
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -196,6 +197,48 @@ class TestIndependentFiles(unittest.TestCase):
         lines = log.read_text().splitlines()
         self.assertIn("  Chunks not sized: independent files", lines)
         self.assertIn("  Chunks: 2", lines)
+
+    def test_ept_endpoints(self):
+        source = Path(__file__).resolve().parents[2] / "inst/extdata/ept-test-multi"
+        if not (source / "ept.json").exists():
+            self.skipTest("EPT test endpoint not found")
+        endpoints = []
+        for name in ["first", "second"]:
+            shutil.copytree(source, self.root / name)
+            endpoints.append(str(self.root / name / "ept.json"))
+
+        def npoints(files, independent):
+            pipeline = pylasr.summarise()
+            pipeline.set_sequential_strategy()
+            pipeline.set_independent_files(independent)
+            return self.stage_result(pipeline.execute(files), "summary")["npoints"]
+
+        # A LAS file holding the same points as the endpoint
+        las = str(self.root / "copy.las")
+        self.assertTrue(pylasr.write_las(las).execute(endpoints[0])["success"])
+        one_endpoint = npoints(endpoints[0], False)
+        one_file = npoints(las, False)
+
+        # Read as a spatial collection, the file and the endpoint are merged in each other's chunk.
+        # Each endpoint is one independent job
+        self.assertEqual(npoints([las, endpoints[0]], False), 2 * (one_file + one_endpoint))
+        self.assertEqual(npoints([las, endpoints[0]], True), one_file + one_endpoint)
+        self.assertEqual(npoints(endpoints, True), 2 * one_endpoint)
+
+        output = self.root / "output"
+        output.mkdir()
+        pipeline = pylasr.write_las(str(output / "*.laz"))
+        pipeline.set_sequential_strategy()
+        pipeline.set_independent_files(True)
+        files = self.stage_result(pipeline.execute([las, endpoints[0]]), "write_las")
+        self.assertEqual([Path(file).name for file in files], ["copy.laz", "ept.laz"])
+        for file in files:
+            os.remove(file)
+
+        # Two endpoints are both named 'ept' and cannot share a wildcard output
+        with self.assertRaisesRegex(ValueError, "Every EPT endpoint is named 'ept'"):
+            pipeline.execute(endpoints)
+        self.assertEqual(list(output.iterdir()), [])
 
 
 if __name__ == "__main__":

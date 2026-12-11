@@ -360,3 +360,39 @@ test_that("independent files are never tiled on the memory",
     expect_equal(ans$summary$npoints, 18)
   })
 })
+
+test_that("an EPT endpoint is one independent job",
+{
+  with_independent_file_fixture(function(files, root)
+  {
+    ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+    count <- function(...) exec(summarise(), ..., ncores = sequential())$npoints
+
+    # A LAS file holding the same points as the endpoint, and a second endpoint
+    las <- file.path(root, "copy.las")
+    exec(reader() + write_las(las), on = ept, noread = TRUE, ncores = sequential())
+    other <- file.path(root, "other", "ept.json")
+    dir.create(dirname(other))
+    file.copy(list.files(dirname(ept), full.names = TRUE), dirname(other), recursive = TRUE)
+
+    # Read as a spatial collection, the file and the endpoint are merged in each other's chunk
+    expect_equal(count(c(las, ept)), 2 * (count(las) + count(ept)))
+    expect_equal(count(c(las, ept), independent_files = TRUE), count(las) + count(ept))
+    expect_equal(count(c(ept, other), independent_files = TRUE), 2 * count(ept))
+
+    # The endpoint is a job named 'ept' next to the one of the file
+    output <- file.path(root, "output")
+    dir.create(output)
+    ans <- exec(write_las(file.path(output, "*.laz")), c(las, ept), independent_files = TRUE,
+                ncores = sequential())
+    expect_equal(basename(ans), c("copy.laz", "ept.laz"))
+    expect_equal(count(ans[1]), count(las))
+    expect_equal(count(ans[2]), count(las))
+
+    # Two endpoints are both named 'ept' and cannot share a wildcard output
+    unlink(ans)
+    expect_error(exec(write_las(file.path(output, "*.laz")), c(ept, other), independent_files = TRUE),
+                 "Every EPT endpoint is named 'ept'", fixed = TRUE)
+    expect_length(list.files(output), 0)
+  })
+})
