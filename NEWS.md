@@ -10,6 +10,8 @@
 - Fix: VPC output declares the point cloud extension version 2, which supports
   its point count and type without requiring encoding or per-dimension schemas.
 - Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
+- Fix: #270 reusing a triangulation after modifying or deleting points no longer crashes or changes the original surface.
+- Change: a triangulation can no longer be used by a stage placed after `transform_crs()`, where its surface would stay in the source CRS. The pipeline is rejected with an error: add the `triangulate()` stage after the reprojection.
 - Fix: #267 `transform_with()` and `rasterize()` on a triangulation no longer return invalid values, such as heights of -21474836.48 after a normalization, where ground points share the same XY or are aligned: a triangle without area is ignored, a triangle too thin to be interpolated reliably only gives a value where no other triangle does, and no value leaves the range of the three vertices of its triangle
 
 # lasR 0.21.1
