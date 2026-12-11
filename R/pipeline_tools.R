@@ -170,8 +170,8 @@ pipeline_plan = function(pipeline, on = NULL, with = list(), ...)
           message = conditionMessage(error)
         )),
         stages = list(),
-        capabilities = setNames(list(), character()),
-        processing = setNames(list(), character()),
+        capabilities = stats::setNames(list(), character()),
+        processing = stats::setNames(list(), character()),
         inputs = list(),
         chunks = NULL,
         outputs = list()

@@ -1314,7 +1314,7 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
   // With an R data.frame there is no file and thus no neighboring files. We can exit.
   if (use_dataframe)
   {
-    chunk.main_files.push_back("dataframe");
+    chunk.main_files.push_back("data.frame");
     chunk.name = "data.frame";
     return true;
   }

@@ -109,7 +109,10 @@ is `"valid"`, `"invalid"`, or `"incomplete"`; `valid` is respectively `True`,
 incomplete when no error was found. Warnings may accompany any status.
 
 Planning does not invoke callbacks or download remote inputs. Unknown schemas,
-opaque stages, and unavailable bounds remain explicit in the report. A valid
+opaque stages, and unavailable bounds remain explicit in the report. Each stage
+of the report has `modeled`: a stage or an option the planner has no model for
+is named in a deferred `unmodeled_stage` or `unmodeled_option` diagnostic and
+the plan is incomplete, never valid. A valid
 plan confirms the checks performed; it does not guarantee successful execution
 or reserve output paths. Review diagnostics and execute with the same inputs
 and settings. See the

@@ -585,7 +585,7 @@ test_that("every stage the engine registers is modeled by the planner or planned
   for (name in registered)
   {
     # A bare stage is enough: whether the planner knows a stage does not depend on its options
-    stage <- lasR:::.APIOPERATIONS$make_stage(name, list())
+    stage <- lasR:::.APIOPERATIONS$make_stage(name, stats::setNames(list(), character()))
     report <- pipeline_plan(stage, on = plan_fixture())
     unassessed <- Filter(function(x) identical(x$stage, name),
                          plan_diagnostics(report, "unmodeled_stage", "deferred"))
@@ -859,4 +859,84 @@ test_that("outputs are matched with inputs and with each other under any of thei
 
   expect_identical(tools::md5sum(c(input, first)), before)
   expect_identical(list.files(directory), contents)
+})
+
+test_that("the stage constructors emit no stage and no option the planner has no model for",
+{
+  # A new argument of a stage reaches the planner as an option it has no model for. This fails
+  # until the model of the stage accounts for it, or the stage is planned as unassessed on purpose.
+  input <- plan_fixture()
+  dtm <- tempfile(fileext = ".tif")
+  on.exit(unlink(dtm), add = TRUE)
+  exec(rasterize(1, "max", ofile = dtm), on = input, ncores = sequential())
+  chm <- rasterize(1, "max")
+  tops <- local_maximum(3)
+  mesh <- triangulate()
+  window <- function(z) { z * 0.1 + 2 }
+  pipelines <- list(
+    add_extrabytes("double", "HAG", "Height above ground"), add_rgb(), rasterize(2, mean(Z)),
+    callback(function(data) data), classify_with_sor(), classify_with_ipf(), classify_with_ivf(),
+    classify_with_csf(), classify_with_ptd(), geometry_features(8, 0, "a"),
+    delete_points(keep_z_above(1)), edit_attribute(attribute = "Classification", value = 2),
+    filter_with_grid(2), chm + focal(chm, 3), hulls(), mesh + hulls(mesh), info(),
+    keep_attributes("Intensity"), keep_latest(), load_raster(dtm), load_matrix(diag(4)), tops,
+    local_maximum(window), chm + local_maximum_raster(chm, 3), multichm(), multichm(ws = window),
+    tops + lasR:::neighborhood_metrics(tops, "z_mean"), lasR:::nothing(), chm + pit_fill(chm),
+    chm + tops + random_walker(chm, tops), mesh + rasterize(1, mesh), rasterize(c(1, 3), "z_mean"),
+    reader(), reader_circles(1, 1, 1), reader_rectangles(0, 0, 1, 1),
+    reader_polygons("POLYGON((0 0,0 1,1 1,1 0,0 0))"), chm + tops + region_growing(chm, tops),
+    remove_attribute("Intensity"), remove_attributes("Intensity"), remove_rgb(), set_crs(2154),
+    set_crs("EPSG:2154"), transform_crs(2154), transform_crs("EPSG:2154"), sampling_voxel(),
+    sampling_pixel(), sampling_poisson(), stop_if_outside(0, 0, 1, 1), stop_if_chunk_id_below(1),
+    sort_points(), spikefree(), summarise(), summarise(metrics = "z_mean"),
+    mesh + transform_with(mesh), write_las(), write_las(version = 4, pdrf = 6), write_copc(),
+    write_pcd(), write_vpc(tempfile(fileext = ".vpc")), write_lax(), lasR:::.APISTAGES$xptr())
+  seen <- character()
+  for (pipeline in pipelines)
+  {
+    # Without inputs: only the declaration is looked at
+    report <- pipeline_plan(pipeline)
+    expect_identical(report$status, "incomplete")
+    expect_length(plan_diagnostics(report, "unmodeled_stage"), 0L)
+    expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
+    seen <- union(seen, vapply(report$stages, function(x) x$name, character(1)))
+  }
+  # Every registered stage has a constructor above, but the catalog the inputs are given through
+  # and the legacy keep_attributes name
+  expect_setequal(setdiff(lasR:::.APITEST$registered_stages(), seen), c("build_catalog", "keep_attributes"))
+
+  # The catalogs and readers of the in-memory inputs
+  cloud <- read_cloud(input, progress = FALSE)
+  points <- data.frame(X = c(0, 1, 2), Y = c(0, 1, 2), Z = c(1, 2, 3))
+  for (on in list(input, cloud, points))
+  {
+    report <- pipeline_plan(summarise(), on = on)
+    expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
+  }
+})
+
+test_that("tiles that only differ by the quantization of their coordinates are one layout",
+{
+  # Same attributes, another scale and offset for X, Y and Z: the readers requantize those
+  inputs <- c(plan_fixture(), plan_fixture("Megaplot.las"))
+  report <- pipeline_plan(summarise(), on = inputs)
+  expect_identical(report$status, "valid")
+  expect_false(identical(report$inputs[[1]]$attributes[[2]]$offset, report$inputs[[2]]$attributes[[2]]$offset))
+  expect_length(plan_diagnostics(report, "schema_variation"), 0L)
+
+  # Another set of attributes still is a variation
+  report <- pipeline_plan(summarise(), on = c(plan_fixture(), plan_fixture("extra_byte.las")))
+  expect_gt(length(plan_diagnostics(report, "schema_variation", "warning")), 0L)
+})
+
+test_that("a data.frame read through a query participates in its plan",
+{
+  points <- expand.grid(X = seq(0.5, 7.5, by = 1), Y = seq(0.5, 7.5, by = 1))
+  points$Z <- 1
+  report <- pipeline_plan(reader_circles(4, 4, 2) + summarise(), on = points)
+  expect_false(identical(report$status, "invalid"))
+  expect_length(report$chunks, 1L)
+  expect_true(report$inputs[[1]]$participates)
+  report <- pipeline_plan(summarise(), on = points)
+  expect_true(report$inputs[[1]]$participates)
 })

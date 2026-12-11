@@ -970,12 +970,21 @@ json make_plan(const json& config, Report& report)
         report.add("deferred", "unknown_schema", "Input attribute schema is unavailable in inspected metadata", 0, "", file);
     }
     // Different schemas are allowed by the reader, but can lose fields/types
-    // when a chunk merges multiple files under the first file's layout.
+    // when a chunk merges multiple files under the first file's layout. The
+    // coordinates are not concerned: tiles usually have their own offset, and
+    // the readers requantize the coordinates of the files they merge.
+    auto layout = [](const AttributeSchema& schema)
+    {
+      json attributes = describe_schema(schema);
+      for (auto& a : attributes)
+        if (a.at("name") == "X" || a.at("name") == "Y" || a.at("name") == "Z") { a.erase("scale"); a.erase("offset"); }
+      return attributes;
+    };
     const Input* reference = nullptr;
     for (const auto& input : inputs) if (input.participates && input.known)
     {
       if (!reference) reference = &input;
-      else if (describe_schema(reference->schema) != describe_schema(input.schema))
+      else if (layout(reference->schema) != layout(input.schema))
         report.add("warning", "schema_variation", "Participating input schemas differ; merged readers may use the first input's attribute layout", 0, "", input.path);
     }
   }
