@@ -1,5 +1,7 @@
 #include "checkpoint_files.h"
 
+#include <cerrno>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -107,7 +109,15 @@ void publish(const fs::path& source, const fs::path& destination, bool replace)
   {
     // link() atomically refuses an output created after preflight by another job.
     if (link(source.c_str(), destination.c_str()) != 0)
-      fail("cannot publish without overwriting an existing output: " + destination.string());
+    {
+      // Any other failure is not a collision: a filesystem without hard links
+      // (FAT, exFAT, some network mounts) reports EPERM or ENOTSUP here.
+      const int reason = errno;
+      if (reason == EEXIST)
+        fail("cannot publish without overwriting an existing output: " + destination.string());
+      fail("cannot publish " + destination.string() + ": " + std::strerror(reason) +
+           " (publishing an output requires a filesystem with hard links)");
+    }
     fs::remove(source);
   }
   int fd = open(destination.parent_path().c_str(), O_RDONLY | O_DIRECTORY);

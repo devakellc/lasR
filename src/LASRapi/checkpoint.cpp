@@ -429,17 +429,25 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
     }
     if (!fs::exists(receipt_path(i))) continue;
     json receipt = read_json(receipt_path(i));
-    if (receipt.at("chunk") != i || !receipt.at("outputs").is_object() ||
-        receipt["outputs"].size() != outputs[i].size()) fail("invalid chunk receipt");
     bool valid = true;
-    for (const auto& output : outputs[i])
+    try
     {
-      const auto& record = receipt.at("outputs").at(output.uid);
-      if (record.at("path") != output.final || !record.at("present").is_boolean())
-        fail("invalid output receipt");
-      if (record.at("present").get<bool>())
-        valid = valid && fs::is_regular_file(output.final) && fingerprint(output.final) == record.at("fingerprint");
-      else valid = valid && !fs::exists(output.final);
+      if (receipt.at("chunk") != i || !receipt.at("outputs").is_object() ||
+          receipt["outputs"].size() != outputs[i].size()) fail("invalid chunk receipt");
+      for (const auto& output : outputs[i])
+      {
+        const auto& record = receipt.at("outputs").at(output.uid);
+        if (record.at("path") != output.final || !record.at("present").is_boolean())
+          fail("invalid output receipt");
+        if (record.at("present").get<bool>())
+          valid = valid && fs::is_regular_file(output.final) && fingerprint(output.final) == record.at("fingerprint");
+        else valid = valid && !fs::exists(output.final);
+      }
+    }
+    catch (const json::exception&)
+    {
+      // A receipt that parses but lacks a key is as unusable as one that does not.
+      fail("invalid chunk receipt: " + receipt_path(i).string());
     }
     if (valid)
     {
