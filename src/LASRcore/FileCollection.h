@@ -72,7 +72,8 @@ public:
   std::vector<CRS> get_crs_list() const; // the distinct CRS of the files, in the order of the files
   const std::vector<std::filesystem::path>& get_files() const;
   const std::vector<Header>& get_headers() const { return headers; };
-  // The files read() left out of the collection (unreadable, empty), each with the reason
+  // The files read() left out of the collection (unreadable, empty) with a warning, each with the
+  // reason. The plan of a pipeline names them and a checkpointed run refuses them
   const std::vector<std::pair<std::string, std::string>>& get_discarded_files() const { return discarded_files; };
   bool has_complete_bounds() const;
   // The name of the chunk of a file read whole, which replaces the '*' of an output path

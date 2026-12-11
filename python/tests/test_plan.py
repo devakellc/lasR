@@ -436,6 +436,27 @@ class TestPipelinePlan(unittest.TestCase):
         self.assertEqual(first.read_bytes(), b"an existing raster")
         self.assertEqual(source.read_bytes(), self.fixture.read_bytes())
 
+    def test_checkpoint_options_defer_the_plan_only_when_they_are_set(self):
+        output = str(self.root / "*.las")
+        job = self.root / "job"
+        pipeline = pylasr.write_las(output)
+        self.assertEqual(pipeline.plan(self.input_file)["status"], "valid")
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                pipeline.set_checkpoint(str(job), resume)
+                report = pipeline.plan(self.input_file)
+                self.assertEqual(report["status"], "incomplete")
+                self.assertEqual([item["code"] for item in self.diagnostics(report, severity="deferred")],
+                                 ["checkpoint_validation_deferred"])
+                self.assertFalse(self.diagnostics(report, "unmodeled_option"))
+        # 'resume' without a checkpoint is refused by execution itself
+        pipeline.set_checkpoint("", True)
+        report = pipeline.plan(self.input_file)
+        self.assert_error(report, "invalid_configuration")
+        self.assertIn("'resume' requires a checkpoint directory",
+                      self.diagnostics(report, "invalid_configuration")[0]["message"])
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_planning_builds_no_transformation_that_could_download_grids(self):
         # Two files in datums that PROJ relates with grids it does not ship (NAD27 and NAD83)
         nad27 = self.root / "nad27.las"

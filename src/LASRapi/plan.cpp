@@ -3,7 +3,6 @@
 #include "PCDio.h"
 
 #include "api.h"
-#include "ChunkMemory.h"
 #include "Engine.h"
 #include "FileCollection.h"
 #include "GDALdataset.h"
@@ -879,10 +878,14 @@ json make_plan(const json& config, Report& report)
     {"buffer", requested_buffer}, {"chunk", requested_chunk},
     {"concurrent_files", (strategy == "concurrent-files" || strategy == "nested") ? ncores[0] : 1},
     {"concurrent_points", strategy == "nested" ? ncores[1] : strategy == "concurrent-points" ? ncores[0] : 1}};
-  // Checkpoint/resume is an optional companion feature. Inspect the whole
-  // declared pipeline without reading or changing saved job state; never
-  // certify its additional admission and resume checks as part of this plan.
-  if (!processing.value("checkpoint", "").empty() || processing.value("resume", false))
+  // A checkpointed run is another executor (execute_checkpoint()), with its own admission checks,
+  // chunk sizing and saved state. The plan inspects the whole declared pipeline without reading
+  // or changing that state, and never certifies those checks. Unset, the two options change
+  // nothing. 'resume' without a checkpoint is refused by execute() itself.
+  const std::string resume_refused = run_options::resume_refusal(processing);
+  if (!resume_refused.empty())
+    report.add("error", "invalid_configuration", resume_refused, 0, "", "", "", "resume");
+  else if (!run_options::processing<std::string>(processing, "checkpoint").empty())
     report.add("deferred", "checkpoint_validation_deferred", "Checkpoint admission and saved resume state are checked by execution, not by this plan; listed chunks describe the full pipeline");
   if (!check_structure(stages, report)) return report.finish();
 
@@ -925,7 +928,8 @@ json make_plan(const json& config, Report& report)
   // it, on the catalog, and the parser then refuses what execution refuses of it: a buffer or a
   // chunk size, an input that is not a file, a reader with queries or an area of interest,
   // keep_latest, and files that would write the same '*' output.
-  const bool independent = run_options::resolve_independent_files(processing, parse_stages[0]);
+  if (!resolve_independent_files(processing, parse_stages[0])) throw std::invalid_argument(last_error);
+  const bool independent = parse_stages[0].at("independent_files");
   report.data["processing"]["requested"]["independent_files"] = independent;
 
   // The parser asks PROJ for coordinate transformations as execution does: for transform_crs, and
@@ -984,12 +988,12 @@ json make_plan(const json& config, Report& report)
   if (bounds_known)
   {
     // execute() splits the rectangles of a query that do not fit in the memory a chunk may take.
-    // The same split is applied here, but it follows the memory available now: when it changes
-    // the chunks, the plan cannot promise the chunks of a later run. chunk_memory() does not size
-    // the chunks of independent files, for the plan as for execution.
+    // The same split is applied here, from the same auto_chunk(), but it follows the memory
+    // available now: when it changes the chunks, the plan cannot promise the chunks of a later
+    // run. Independent files are never split: the collection leaves them as they are.
     const int queried = catalog->get_number_chunks();
-    const ChunkMemory memory = chunk_memory(engine, *catalog, files);
-    if (memory.known && !catalog->set_auto_chunk(memory.budget, memory.bytes_per_point, memory.bytes_per_area))
+    const AutoChunk sizing = auto_chunk(engine, files);
+    if (sizing.sized && !catalog->set_auto_chunk(sizing.budget, sizing.bytes_per_point, sizing.bytes_per_area))
       throw std::runtime_error(last_error);
     if (catalog->get_number_chunks() != queried)
       report.add("deferred", "memory_sized_chunks", "Queries larger than the memory a chunk may take are split at execution from the memory then available; the listed chunks and per-chunk outputs follow the memory available now");

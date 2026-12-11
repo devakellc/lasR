@@ -699,9 +699,33 @@ test_that("processing and catalog options of a later version are planned as unas
 
   # What checkpoint and resume add. Unset, they change nothing; set, the plan defers to execution
   expect_identical(plan(processing = '"checkpoint": "", "resume": false,')$status, "valid")
-  report <- plan(processing = '"checkpoint": "/data/job", "resume": true,')
-  expect_identical(report$status, "incomplete")
-  expect_identical(codes(report, "deferred"), "checkpoint_validation_deferred")
+  for (resume in c("false", "true"))
+  {
+    report <- plan(processing = sprintf('"checkpoint": "/data/job", "resume": %s,', resume))
+    expect_identical(report$status, "incomplete")
+    expect_identical(codes(report, "deferred"), "checkpoint_validation_deferred")
+    expect_length(plan_diagnostics(report, "unmodeled_option"), 0L)
+  }
+  # 'resume' without a checkpoint is refused by execution itself
+  report <- plan(processing = '"checkpoint": "", "resume": true,')
+  expect_plan_error(report, "invalid_configuration")
+  expect_match(plan_diagnostics(report, "invalid_configuration")[[1]]$message,
+               "'resume' requires a checkpoint directory", fixed = TRUE)
+
+  # The same through the R interface: a plan never creates the checkpoint directory
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  job <- file.path(directory, "job")
+  writer <- write_las(file.path(directory, "*.las"))
+  expect_identical(pipeline_plan(writer, on = plan_fixture())$status, "valid")
+  for (resume in c(FALSE, TRUE))
+  {
+    report <- pipeline_plan(writer, on = plan_fixture(), checkpoint = job, resume = resume)
+    expect_identical(report$status, "incomplete")
+    expect_identical(codes(report, "deferred"), "checkpoint_validation_deferred")
+  }
+  expect_plan_error(pipeline_plan(writer, on = plan_fixture(), resume = TRUE), "invalid_configuration")
+  expect_length(list.files(directory), 0L)
 })
 
 test_that("independent files are planned as the jobs execution runs",

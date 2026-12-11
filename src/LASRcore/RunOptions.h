@@ -1,7 +1,6 @@
 #ifndef LASR_RUNOPTIONS_H
 #define LASR_RUNOPTIONS_H
 
-#include <stdexcept>
 #include <string>
 
 #include "nlohmann/json.hpp"
@@ -17,6 +16,10 @@
 // changes nothing and the plan ignores it; at any other value the plan says it cannot assess it.
 // An option that is read with a default of its own, away from these tables, is unknown to the plan
 // at any value.
+//
+// A checkpointed run (execute_checkpoint()) is another executor and reads its options itself. It
+// starts when 'checkpoint' is set, which execute() reads here: the plan of such a run is deferred
+// as a whole.
 namespace run_options
 {
 
@@ -29,6 +32,8 @@ inline const nlohmann::json& processing_defaults()
     {"buffer", 0.0},
     {"chunk", 0.0},
     {"independent_files", false},
+    {"checkpoint", ""},
+    {"resume", false},
     {"files", nullptr},  // the inputs of a configuration that has no catalog
     {"progress_file", ""},
     {"log_file", ""},
@@ -76,22 +81,12 @@ inline std::string independent_files_refusal(double buffer, double chunk)
   return (buffer != 0 || chunk != 0) ? "independent_files requires buffer = 0 and chunk = 0" : "";
 }
 
-// The independent files mode as a run resolves it: the processing option, else the option of the
-// catalog. The processing option wins without a warning. The result is written on the catalog,
-// which is where Engine::parse() reads it. Throws what a run refuses of the processing options.
-// Shared by execute() and by the plan of a pipeline, which must resolve the mode the same way.
-inline bool resolve_independent_files(const nlohmann::json& processing_options, nlohmann::json& catalog_stage)
+// 'resume' continues the job of a checkpoint directory and means nothing without one. What a run
+// answers to it, empty when it accepts the options
+inline std::string resume_refusal(const nlohmann::json& processing_options)
 {
-  bool independent_files = processing_options.value("independent_files", catalog<bool>(catalog_stage, "independent_files"));
-
-  if (independent_files)
-  {
-    std::string refusal = independent_files_refusal(processing<double>(processing_options, "buffer"), processing<double>(processing_options, "chunk"));
-    if (!refusal.empty()) throw std::invalid_argument(refusal);
-  }
-
-  catalog_stage["independent_files"] = independent_files;
-  return independent_files;
+  const bool orphan = processing<bool>(processing_options, "resume") && processing<std::string>(processing_options, "checkpoint").empty();
+  return orphan ? "'resume' requires a checkpoint directory" : "";
 }
 
 }

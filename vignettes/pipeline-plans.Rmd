@@ -294,12 +294,15 @@ must not be interpreted as a successful check simply because no error was
 found. Planning is independent of execution and does not create a resumable
 job or validate a saved execution state.
 
-In builds that also provide checkpoint/resume, supplying those execution
-options adds a deferred `checkpoint_validation_deferred` diagnostic. The plan
-is incomplete unless another error makes it invalid. Listed chunks describe
-the full pipeline, including chunks that a resumed run might reuse. Planning
-does not read or change checkpoint state; execution checks checkpoint
-eligibility and saved resume state.
+Supplying the `checkpoint` execution option adds a deferred
+`checkpoint_validation_deferred` diagnostic: a checkpointed run has its own
+admission checks, and a resumed job sizes its chunks on what its first run
+recorded. The plan is incomplete unless an error makes it invalid. Listed
+chunks describe the full pipeline, including chunks that a resumed run might
+reuse. Planning does not read, create or change checkpoint state; execution
+checks checkpoint eligibility and saved resume state. Left unset, the two
+options change nothing of a plan. `resume` without a checkpoint directory is
+refused by execution and is an error of the plan.
 
 ## Python
 
