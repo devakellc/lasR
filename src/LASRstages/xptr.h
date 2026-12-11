@@ -10,7 +10,7 @@ class LASRreaderxptr : public Stage
 public:
   LASRreaderxptr(PointCloud* las) { this->las = las; };
   bool process(Header*& header) override { header = this->las->header; return true; };
-  bool process(PointCloud*& las) override { las = this->las; return true; };
+  bool process(PointCloud*& las) override;
   std::string get_name() const override { return "reader_externalptr";  }
   bool use_rcapi() const override { return true; };
   void merge(const Stage* other) override { const LASRreaderxptr* o = dynamic_cast<const LASRreaderxptr*>(other); las = o->las; };

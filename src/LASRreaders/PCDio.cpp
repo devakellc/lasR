@@ -30,16 +30,26 @@ void PCDio::query(const std::vector<std::string>& main_files,
   if (ostream.is_open())
     throw std::logic_error("Internal error: This interface has been created as a writer");
 
-  if (main_files.size() > 1)
-    throw std::invalid_argument("PCD file reader cannot read multiple PCD files yet");
-
-  if (!neighbour_files.empty())
-    throw std::invalid_argument("PCD file reader cannot read buffered PCD files yet");
-
-  if ((filters.size() == 1 && !filters[0].empty()) || filters.size() > 1)
-    throw std::invalid_argument("Filters are not enabled for PCD files yet.");
+  std::string refusal = query_refusal(main_files.size(), neighbour_files.size(), filters);
+  if (!refusal.empty()) throw std::invalid_argument(refusal);
 
   open(main_files[0]);
+}
+
+// What query() does not read yet, empty when it reads the chunk. The read-only plan asks the same
+// question for each chunk without opening a file.
+std::string PCDio::query_refusal(size_t main_files, size_t neighbour_files, const std::vector<std::string>& filters)
+{
+  if (main_files > 1)
+    return "PCD file reader cannot read multiple PCD files yet";
+
+  if (neighbour_files > 0)
+    return "PCD file reader cannot read buffered PCD files yet";
+
+  if ((filters.size() == 1 && !filters[0].empty()) || filters.size() > 1)
+    return "Filters are not enabled for PCD files yet.";
+
+  return "";
 }
 
 void PCDio::open(const std::string& file)

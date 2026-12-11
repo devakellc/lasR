@@ -211,3 +211,52 @@ test_that("callback works with default args",
   expect_equal(ans, 1951.8, tolerance = 0.01)
 })
 
+test_that("callback writes its edits back to the points it exposed",
+{
+  # With drop_buffer = TRUE the data.frame holds the points that are not flagged as buffer, and its
+  # rows must go back to those very points. Each point gets a value made from its own X, so a row
+  # written to another point shows.
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+
+  signature <- function(d) as.integer(round(d$X * 100) %% 50000)
+  read <- reader_circles(684850, 5017900, 20)
+  edit <- callback(function(d) { d$Intensity <- signature(d); d }, expose = "xi", drop_buffer = TRUE)
+  expose <- callback(function(d) d, expose = "xib", no_las_update = TRUE)
+
+  # The points of the circle are edited, those of its buffer are left alone
+  before <- exec(read + expose, on = f, buffer = 10)
+  after <- exec(read + edit + expose, on = f, buffer = 10)
+  buffer <- before$Buffer == 1L
+
+  expect_gt(sum(buffer), 0)
+  expect_gt(sum(!buffer), 0)
+  expect_equal(after$Buffer, before$Buffer)
+  expect_equal(after$Intensity[!buffer], signature(after)[!buffer])
+  expect_equal(after$Intensity[buffer], before$Intensity[buffer])
+
+  # A callback cannot take the flag off the buffer points: its Buffer column can flag more points as
+  # buffer, it cannot turn a buffer point into a point of the chunk. With or without a stage that
+  # moves the points, for callback() as for summarise() and write_las(), they are not exposed, they
+  # keep their flag, and the rows of the others go back to their own points
+  unflag <- callback(function(d) { d$Buffer <- 0L; d }, expose = "b")
+  after <- exec(read + unflag + edit + expose, on = f, buffer = 10)
+
+  expect_equal(nrow(after), nrow(before))
+  expect_equal(after$Buffer, before$Buffer)
+  expect_equal(after$Intensity[!buffer], signature(after)[!buffer])
+  expect_equal(after$Intensity[buffer], before$Intensity[buffer])
+
+  shift <- diag(4)
+  shift[1:2, 4] <- c(1000, -2000)
+  moved <- exec(read + transform_with(shift) + unflag + edit + expose, on = f, buffer = 10)$callback
+
+  expect_equal(nrow(moved), nrow(before))
+  expect_equal(moved$Buffer, before$Buffer)
+  expect_equal(moved$Intensity[!buffer], signature(moved)[!buffer])
+  expect_equal(moved$Intensity[buffer], before$Intensity[buffer])
+
+  # A flag set by a callback counts in both cases
+  flag <- callback(function(d) { d$Buffer <- 1L; d }, expose = "b")
+  expect_equal(exec(read + flag + summarise(), on = f, buffer = 10)$npoints, 0)
+  expect_equal(exec(read + transform_with(shift) + flag + summarise(), on = f, buffer = 10)$summary$npoints, 0)
+})

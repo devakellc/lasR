@@ -177,6 +177,8 @@ public:
   std::string to_string() const;
   std::string write_json(const std::string& path = "") const;
   nlohmann::json generate_json() const;
+  nlohmann::json plan() const;
+  nlohmann::json validate() const;
 
   std::list<Stage>& get_stages() { return stages; };
 
@@ -226,6 +228,8 @@ AutoChunk auto_chunk(const Engine& pipeline, int concurrent_chunks, unsigned lon
 bool resolve_independent_files(const nlohmann::json& processing_options, nlohmann::json& build_catalog);
 
 PipelineInfo pipeline_info(const std::string& config_file);
+nlohmann::json pipeline_plan(const nlohmann::json& config);
+std::vector<std::string> registered_stages(); // every stage the engine parses, by its 'algoname'
 
 Pipeline add_attribute(std::string data_type, std::string name, std::string description, double scale = 1, double offset = 0);
 Pipeline add_rgb();

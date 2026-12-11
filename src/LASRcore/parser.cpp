@@ -1,10 +1,14 @@
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <limits>
+#include <cmath>
+#include <map>
 #include <unordered_map>
 
 #include "Engine.h"
 #include "FileCollection.h"
+#include "RunOptions.h"
 
 #include "addattribute.h"
 #include "addrgb.h"
@@ -81,63 +85,59 @@ static std::unique_ptr<Stage> create_instance()
 // With independent files every file is a job named after its file, and an output path replaces
 // its '*' by that name. Two jobs with the same name would write the same file: the second one
 // overwrites the first, or both write it at once when the files are processed concurrently.
-// Finds two files that are processed and share their name.
-static bool find_same_named_jobs(const FileCollection& catalog, std::string& first, std::string& second, std::string& name)
+// `jobs` holds the name and the file of each job that is processed. Static, and not tied to a
+// collection, because the plan of a pipeline asks it of inputs it does not open.
+std::string Engine::same_output_refusal(const nlohmann::json& stages, const std::vector<std::pair<std::string, std::string>>& jobs)
 {
-  std::unordered_map<std::string, std::string> seen;
-
-  for (int i = 0 ; i < catalog.get_number_chunks() ; i++)
+  for (const auto& stage : stages)
   {
-    Chunk chunk;
-    if (!catalog.get_chunk(i, chunk) || chunk.is_empty() || !chunk.process) continue;
+    std::string output = stage.value("output", "");
+    size_t pos = output.find('*');
+    if (pos == std::string::npos) continue;
 
-    std::string key = chunk.name;
-    #if defined(_WIN32) || defined(__APPLE__)
-    // The file systems these platforms use by default do not tell 'Tile' from 'tile'
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
-    #endif
+    std::unordered_map<std::string, std::string> seen;
 
-    auto res = seen.emplace(key, chunk.main_files[0]);
-    if (!res.second)
+    for (const auto& job : jobs)
     {
-      first = res.first->second;
-      second = chunk.main_files[0];
-      name = chunk.name;
-      return true;
+      std::string key = job.first;
+      #if defined(_WIN32) || defined(__APPLE__)
+      // The file systems these platforms use by default do not tell 'Tile' from 'tile'
+      std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
+      #endif
+
+      auto res = seen.emplace(key, job.second);
+      if (!res.second)
+      {
+        const std::string& first = res.first->second;
+        const std::string& second = job.second;
+
+        std::string refusal = "independent_files: '" + first + "' and '" + second + "' would both write '" + output.replace(pos, 1, job.first) + "'. ";
+        if (is_ept_endpoint(first) && is_ept_endpoint(second))
+          refusal += "Every EPT endpoint is named 'ept': use an output path without '*' or process the endpoints separately";
+        else
+          refusal += "Give the input files distinct names or use an output path without '*'";
+        return refusal;
+      }
     }
+
+    // The names are the same for every output: one output with '*' tells for all
+    break;
   }
 
-  return false;
+  return "";
 }
 
-bool Engine::parse(const nlohmann::json& json, bool progress)
+// Every stage the parser accepts, by its 'algoname'. A stage with a function is built from it. A
+// stage without one is built by its own branch of Engine::parse(), which is only reached for a name
+// listed here: the list is what Engine::stage_names() reports, and no stage can be parsed without
+// being on it.
+static const std::map<std::string, std::function<std::unique_ptr<Stage>()>>& stage_registry()
 {
-  int num_stages = json.size();
-
-  // This is the extent of the coverage.
-  // We don't know it yet. We need to parse a reader first
-  double xmin = 0;
-  double ymin = 0;
-  double xmax = 0;
-  double ymax = 0;
-
-  bool reader = false;
-  bool indexer = false;
-  bool independent_files = false;
-
-  // Tracks the CRS as it flows through the stages while parsing. It is needed so that
-  // stages whose get_extent() depends on the CRS (e.g. transform_crs, which reprojects
-  // the coverage extent) can be resolved before the extent is propagated downstream.
-  CRS parse_crs;
-
-  parsed = false;
-  pipeline.clear();
-
-  // Create a map of type names to functions that create instances
-  std::unordered_map<std::string, std::function<std::unique_ptr<Stage>()>> factory_map =
+  static const std::map<std::string, std::function<std::unique_ptr<Stage>()>> registry =
   {
     {"add_attribute",        create_instance<LASRaddattribute>},
     {"add_rgb",              create_instance<LASRaddrgb>},
+    {"build_catalog",        nullptr},
     {"classify_with_csf",    create_instance<LASRcsf>},
     {"classify_with_ptd",    create_instance<LASRptd>},
     {"classify_with_ipf",    create_instance<LASRipf>},
@@ -158,7 +158,10 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
     {"neighborhood_metrics", create_instance<LASRnnmetrics>},
     {"nothing",              create_instance<LASRnothing>},
     {"pit_fill",             create_instance<LASRpitfill>},
+    {"random_walker",        nullptr},
     {"rasterize",            create_instance<LASRrasterize>},
+    {"reader",               nullptr},
+    {"region_growing",       nullptr},
     {"remove_attribute",     create_instance<LASRremoveattributes>},
     {"remove_attributes",    create_instance<LASRremoveattributes>},
     {"remove_rgb",           create_instance<LASRremovergb>},
@@ -168,12 +171,14 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
     {"spikefree",            create_instance<LASRspikefree>},
     {"set_crs",              create_instance<LASRsetcrs>},
     {"sort",                 create_instance<LASRsort>},
+    {"stop_if",              nullptr},
     {"summarise",            create_instance<LASRsummary>},
     {"svd",                  create_instance<LASRsvd>},
     {"transform_with",       create_instance<LASRtransformwith>},
     {"transform_crs",        create_instance<LASRtransformcrs>},
     {"triangulate",          create_instance<LASRtriangulate>},
     {"write_las",            create_instance<LASRlaswriter>},
+    {"write_lax",            nullptr},
     {"write_vpc",            create_instance<LASRvpcwriter>},
     {"write_pcd",            create_instance<LASRpcdwriter>}
     #ifdef USING_R
@@ -184,6 +189,74 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
     ,{"callback",            create_instance<LASRcallback>}
     #endif
   };
+
+  return registry;
+}
+
+std::vector<std::string> Engine::stage_names()
+{
+  std::vector<std::string> names;
+  for (const auto& entry : stage_registry()) names.push_back(entry.first);
+  return names;
+}
+
+static bool inspection_extent_valid(double xmin, double ymin, double xmax, double ymax)
+{
+  return std::isfinite(xmin) && std::isfinite(ymin) &&
+         std::isfinite(xmax) && std::isfinite(ymax) &&
+         xmin <= xmax && ymin <= ymax;
+}
+
+static bool inspection_grid_valid(double xmin, double ymin, double xmax, double ymax, double res)
+{
+  if (!std::isfinite(res) || res <= 0) return false;
+
+  // Mirror Grid's rounding using doubles before it converts dimensions to int.
+  double left = std::round((xmin - 0.5 * res) / res) * res;
+  double right = std::round((xmax - 0.5 * res) / res) * res + res;
+  double bottom = std::round((ymin - 0.5 * res) / res) * res;
+  double top = std::round((ymax - 0.5 * res) / res) * res + res;
+  double ncols = std::round((right - left) / res);
+  double nrows = std::round((top - bottom) / res);
+  double cells = nrows * ncols;
+  return std::isfinite(ncols) && std::isfinite(nrows) && std::isfinite(cells) &&
+         ncols >= 1 && nrows >= 1 && cells <= std::numeric_limits<int>::max();
+}
+
+bool Engine::parse(const nlohmann::json& json, bool progress, bool inspection)
+{
+  this->inspection = inspection;
+  if (inspection)
+  {
+    clean();
+    catalog.reset();
+    buffer = 0;
+    chunk_size = 0;
+    point_cloud_ownership_transfered = false;
+  }
+
+  int num_stages = json.size();
+
+  // This is the extent of the coverage.
+  // We don't know it yet. We need to parse a reader first
+  double xmin = 0;
+  double ymin = 0;
+  double xmax = 0;
+  double ymax = 0;
+
+  bool reader = false;
+  bool indexer = false;
+  independent_files = false;
+
+  // Tracks the CRS as it flows through the stages while parsing. It is needed so that
+  // stages whose get_extent() depends on the CRS (e.g. transform_crs, which reprojects
+  // the coverage extent) can be resolved before the extent is propagated downstream.
+  CRS parse_crs;
+
+  parsed = false;
+  pipeline.clear();
+
+  const auto& registry = stage_registry();
 
   std::string current_stage;
 
@@ -197,6 +270,13 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
 
       if (name == "reader_las") name = "reader"; // for backward compatibility with Drawflow
 
+      auto iter = registry.find(name);
+      if (iter == registry.end())
+      {
+        last_error = "Unsupported stage: " + std::string(name.c_str()); // # nocov
+        return false; // # nocov
+      }
+
       // keep_latest resolves the acquisitions that meet in a chunk. Independent files never meet:
       // it would silently keep every acquisition
       if (independent_files && name == "keep_latest")
@@ -205,8 +285,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
         return false;
       }
 
-      auto iter = factory_map.find(name);
-      if (iter != factory_map.end())
+      if (iter->second)
       {
         pipeline.push_back(iter->second());
 
@@ -220,14 +299,16 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
         // This is the buffer provided by the user. The actual buffer may be larger
         // depending on the stages in the pipeline. User may provide 0 or 5 but the triangulation
         // stage tells us 50.
-        buffer = stage.value("buffer", 0.0);
-        chunk_size = stage.value("chunk", 0.0);
-        independent_files = stage.value("independent_files", false);
-        std::string type = stage.value("type", "files");
+        // What an option is worth when the stage does not give it is declared in RunOptions.h
+        buffer = run_options::catalog<double>(stage, "buffer");
+        chunk_size = run_options::catalog<double>(stage, "chunk");
+        independent_files = run_options::catalog<bool>(stage, "independent_files");
+        std::string type = run_options::catalog<std::string>(stage, "type");
 
-        if (independent_files && (buffer != 0 || chunk_size != 0))
+        const std::string refused = independent_files ? run_options::independent_files_refusal(buffer, chunk_size) : std::string();
+        if (!refused.empty())
         {
-          last_error = "independent_files requires buffer = 0 and chunk = 0";
+          last_error = refused;
           return false;
         }
         if (independent_files && type != "files")
@@ -236,16 +317,24 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
           return false;
         }
 
+        if (type == "files" && inspection && !stage.contains("files"))
+        {
+          // The plan of a pipeline does not open remote files or EPT endpoints, and can be asked
+          // without any input. It then hands the catalog over without its files: there is no
+          // collection, and what the catalog says of the run (independent files) holds for the
+          // stages that follow as it does at execution
+        }
         // We are processing some files. Otherwise with have a compatibility layer
         // with lidR to process LAS objects
-        if (type == "files")
+        else if (type == "files")
         {
-          std::vector<std::string> files = get_vector<std::string>(stage["files"]);
+          std::vector<std::string> files = get_vector<std::string>(stage.at("files"));
 
           catalog = std::make_shared<FileCollection>();
-          if (!catalog->read(files, progress))
+          if (!catalog->read(files, progress, inspection))
           {
-            last_error = "In the parser while reading the file collection: " + last_error; // # nocov
+            if (!inspection || last_error.rfind("Inspection metadata unavailable:", 0) != 0)
+              last_error = "In the parser while reading the file collection: " + last_error; // # nocov
             return false; // # nocov
           }
           catalog->set_independent_files(independent_files);
@@ -261,10 +350,13 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
           }
 
           // The catalog read all the files, we now know the extent of the coverage
-          xmin = catalog->get_xmin();
-          ymin = catalog->get_ymin();
-          xmax = catalog->get_xmax();
-          ymax = catalog->get_ymax();
+          if (!inspection || catalog->has_complete_bounds())
+          {
+            xmin = catalog->get_xmin();
+            ymin = catalog->get_ymin();
+            xmax = catalog->get_xmax();
+            ymax = catalog->get_ymax();
+          }
         }
         #ifdef USING_R
         else if (type == "dataframe")
@@ -273,6 +365,67 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
           SEXP dataframe = string_address_to_sexp(address_dataframe_str);
 
           std::string wkt = stage.at("crs");
+
+          if (inspection)
+          {
+            if (TYPEOF(dataframe) != VECSXP || Rf_xlength(dataframe) < 3)
+            {
+              last_error = "Dataframe input must contain X, Y and Z coordinate columns";
+              return false;
+            }
+            SEXP names = Rf_getAttrib(dataframe, R_NamesSymbol);
+            if (TYPEOF(names) != STRSXP || Rf_xlength(names) != Rf_xlength(dataframe))
+            {
+              last_error = "Dataframe input must have named columns";
+              return false;
+            }
+            SEXP coordinates[3] = {R_NilValue, R_NilValue, R_NilValue};
+            for (R_xlen_t k = 0; k < Rf_xlength(names); ++k)
+            {
+              if (STRING_ELT(names, k) == NA_STRING) continue;
+              std::string name = CHAR(STRING_ELT(names, k));
+              int axis = (name == "X") ? 0 : (name == "Y") ? 1 : (name == "Z") ? 2 : -1;
+              if (axis < 0) continue;
+              if (coordinates[axis] != R_NilValue)
+              {
+                last_error = "Dataframe coordinate column names must be unique";
+                return false;
+              }
+              coordinates[axis] = VECTOR_ELT(dataframe, k);
+            }
+            if (TYPEOF(coordinates[0]) != REALSXP || TYPEOF(coordinates[1]) != REALSXP ||
+                (TYPEOF(coordinates[2]) != REALSXP && TYPEOF(coordinates[2]) != INTSXP))
+            {
+              last_error = "Dataframe input requires double X and Y columns and a numeric Z column";
+              return false;
+            }
+            R_xlen_t count = Rf_xlength(coordinates[0]);
+            if (count == 0 || count > std::numeric_limits<int>::max())
+            {
+              last_error = "Dataframe coordinates must have a nonzero supported row count";
+              return false;
+            }
+            for (R_xlen_t k = 0; k < Rf_xlength(dataframe); ++k)
+            {
+              if (Rf_xlength(VECTOR_ELT(dataframe, k)) != count)
+              {
+                last_error = "Dataframe columns must have equal lengths";
+                return false;
+              }
+            }
+            for (SEXP coordinate : coordinates)
+            {
+              for (R_xlen_t k = 0; k < count; ++k)
+              {
+                bool finite = TYPEOF(coordinate) == REALSXP ? std::isfinite(REAL(coordinate)[k]) : INTEGER(coordinate)[k] != NA_INTEGER;
+                if (!finite)
+                {
+                  last_error = "Dataframe coordinates must be finite and nonmissing";
+                  return false;
+                }
+              }
+            }
+          }
 
           // Compute the bounding box. We assume that the data.frame has element named X and Y.
           // This is not checked at R level. Anyway get_element() will throw an exception
@@ -299,6 +452,8 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
           std::string address_ptr = stage.at("externalptr");
           SEXP sexplas = string_address_to_sexp(address_ptr);
           las = static_cast<PointCloud*>(R_ExternalPtrAddr(sexplas));
+          // Inspection borrows the cloud even if parsing stops before the reader.
+          if (inspection) point_cloud_ownership_transfered = true;
           if (las == nullptr)
           {
             last_error = "invalid external pointer";
@@ -408,8 +563,10 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
             {
               if (!catalog->set_aoi(wkt)) return false;
 
+              // An inspected collection without complete bounds has no extent to narrow: xmin..ymax
+              // are still the placeholder the stages are told not to rely on
               const PolygonShape* shape = catalog->get_aoi();
-              if (shape->intersects(xmin, ymin, xmax, ymax))
+              if ((!inspection || catalog->has_complete_bounds()) && shape->intersects(xmin, ymin, xmax, ymax))
               {
                 xmin = MAX(xmin, shape->xmin());
                 ymin = MAX(ymin, shape->ymin());
@@ -491,13 +648,19 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
             }
           }
 
-          if (has_valid_query)
+          if (has_valid_query && (!inspection || catalog->has_complete_bounds()))
           {
             xmin = temp_xmin;
             ymin = temp_ymin;
             xmax = temp_xmax;
             ymax = temp_ymax;
           }
+        }
+        else if (inspection)
+        {
+          // A reader with no inputs still has meaningful stage capabilities.
+          // No file is opened until its execution-only set_chunk() method.
+          pipeline.push_back(std::make_unique<LASRlasreader>());
         }
       }
       else if (name  == "random_walker")
@@ -559,6 +722,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
         it->set_uid(uid);
         it->set_ncpu(ncpu);
         it->set_verbose(verbose);
+        it->set_inspection(inspection, catalog && catalog->has_complete_bounds());
         it->set_extent(xmin, ymin, xmax, ymax);
 
         if (stage.contains("connect"))
@@ -568,9 +732,45 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
           if (!b) return false;
         }
 
+        if (inspection)
+        {
+          if ((name == "reader" || name == "reader_las") && catalog && catalog->get_format() == DATAFRAME)
+          {
+            const auto accuracy = get_vector<double>(stage.at("accuracy"));
+            if (accuracy.size() != 3 || std::any_of(accuracy.begin(), accuracy.end(), [](double value) { return !std::isfinite(value) || value < 0; }))
+            {
+              last_error = "Dataframe coordinate accuracy must contain three finite nonnegative values";
+              return false;
+            }
+          }
+
+          if (!inspection_extent_valid(xmin, ymin, xmax, ymax))
+          {
+            last_error = "Invalid input extent for stage " + it->get_name();
+            return false;
+          }
+
+          if (name == "rasterize" || name == "aggregate" || name == "spikefree")
+          {
+            double res = (name == "spikefree") ? stage.value("res", 1.0) : stage.at("res").get<double>();
+            if (!inspection_grid_valid(xmin, ymin, xmax, ymax, res))
+            {
+              last_error = "Invalid raster grid in stage " + it->get_name() +
+                           ": resolution must be finite and positive, and grid dimensions must fit in an integer";
+              return false;
+            }
+          }
+        }
+
         if (!it->set_parameters(stage))
         {
           last_error = "Invalid parameters in stage " + it->get_name() + ": " + last_error;
+          return false;
+        }
+
+        if (inspection && (!std::isfinite(it->need_buffer()) || it->need_buffer() < 0))
+        {
+          last_error = "Invalid required buffer in stage " + it->get_name() + ": buffer must be finite and nonnegative";
           return false;
         }
 
@@ -582,6 +782,12 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
         parse_crs = it->get_crs();
 
         it->get_extent(xmin, ymin, xmax, ymax);
+
+        if (inspection && !inspection_extent_valid(xmin, ymin, xmax, ymax))
+        {
+          last_error = "Invalid output extent from stage " + it->get_name();
+          return false;
+        }
 
         // If we intend to actually process the point cloud we check that a reader stage is present if needed
         if (catalog != nullptr && it->need_points() && !reader)
@@ -599,54 +805,66 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
     // but can't be executed and won't be executed. This happens only in get_pipeline_info()
     // that parses the pipeline in order to know if a buffer is needed or if the pipeline is
     // streamable.
-    if (catalog != nullptr)
+    if (catalog != nullptr || inspection)
     {
-      if (!reader)
+      if (catalog != nullptr && !reader)
       {
         last_error = "The pipeline must have a readers stage";
         return false;
       }
 
-      num_stages--;
-      catalog->set_buffer(need_buffer()); // We parsed the pipeline so we know if we need a buffer
-      //catalog->build_index(); // The catalog is built, we have the bbox of all the LAS files. We can build a spatial index
-      if (!catalog->set_chunk_size(chunk_size)) return false;
+      if (catalog != nullptr)
+      {
+        num_stages--;
+        catalog->set_inspection(inspection);
+        // We parsed the pipeline so we know if we need a buffer.
+        const double effective_buffer = need_buffer();
+        if (inspection && (!std::isfinite(effective_buffer) || effective_buffer < 0 ||
+            (catalog->has_complete_bounds() &&
+             (!std::isfinite(catalog->get_xmin() - effective_buffer) ||
+              !std::isfinite(catalog->get_ymin() - effective_buffer) ||
+              !std::isfinite(catalog->get_xmax() + effective_buffer) ||
+              !std::isfinite(catalog->get_ymax() + effective_buffer)))))
+        {
+          last_error = "Invalid effective buffer: buffer and expanded input bounds must be finite";
+          return false;
+        }
+        catalog->set_buffer(effective_buffer);
+        // Missing metadata must not be replaced by a fabricated chunk grid.
+        if ((!inspection || catalog->has_complete_bounds()) && !catalog->set_chunk_size(chunk_size)) return false;
+      }
 
       // One output per independent file needs one name per file. Checked before the loop below
       // creates any output file
-      if (catalog->get_independent_files())
+      if (catalog != nullptr && catalog->get_independent_files())
       {
-        for (auto& [key, stage] : json.items())
+        // The jobs are the chunks execute() processes, under the name the writers give their output
+        std::vector<std::pair<std::string, std::string>> jobs;
+        for (int i = 0 ; i < catalog->get_number_chunks() ; i++)
         {
-          std::string output = stage.value("output", "");
-          size_t pos = output.find('*');
-          if (pos == std::string::npos) continue;
+          Chunk chunk;
+          if (!catalog->get_chunk(i, chunk) || chunk.is_empty() || !chunk.process) continue;
+          jobs.push_back({chunk.name, chunk.main_files[0]});
+        }
 
-          std::string first, second, jobname;
-          if (find_same_named_jobs(*catalog, first, second, jobname))
-          {
-            last_error = "independent_files: '" + first + "' and '" + second + "' would both write '" + output.replace(pos, 1, jobname) + "'. ";
-            if (is_ept_endpoint(first) && is_ept_endpoint(second))
-              last_error += "Every EPT endpoint is named 'ept': use an output path without '*' or process the endpoints separately";
-            else
-              last_error += "Give the input files distinct names or use an output path without '*'";
-            return false;
-          }
-
-          break;
+        std::string refusal = same_output_refusal(json, jobs);
+        if (!refusal.empty())
+        {
+          last_error = refusal;
+          return false;
         }
       }
 
       // We iterate over all the stage again to assign the filter, the crs and the output file.
       // This is done here because set_output_file() does create a file on disk and we want
       // it to happen only if we plan to actually process something
-      CRS current_crs = catalog->get_crs();
+      CRS current_crs = catalog ? catalog->get_crs() : CRS();
       auto it = pipeline.begin();
       int i = 0;
       for (auto& [key, stage] : json.items())
       {
         // Skip first stage that is build_catalog
-        if (i == 0)
+        if ((!inspection && i == 0) || (inspection && stage.value("algoname", "") == "build_catalog"))
         {
           i++;
           continue;
@@ -677,7 +895,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
 
         std::string output = stage.value("output", "");
 
-        if (catalog->file_exists(output))
+        if (!inspection && catalog && catalog->file_exists(output))
         {
           last_error = "Cannot override a file used as a source of point-cloud: " + output;
           return false;
@@ -703,7 +921,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
 
       // Write lax is the very first stage. Even before read_las. It is called
       // only if needed.
-      if (!catalog->check_spatial_index() && !indexer && (catalog->get_format() == LASFILE || catalog->get_format() == MIXEDFILE))
+      if (!inspection && catalog && !catalog->check_spatial_index() && !indexer && (catalog->get_format() == LASFILE || catalog->get_format() == MIXEDFILE))
       {
         bool onthefly = catalog->get_number_files() > 1;
         auto v = std::make_unique<LASRlaxwriter>(false, false, onthefly);

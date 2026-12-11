@@ -196,7 +196,9 @@ bool LASRcallback::process(PointCloud*& las)
   int skipped = 0;
   while (las->read_point())
   {
-    bool buffer = las->point.get_buffered();
+    // The buffer points are told as every stage tells them (Stage::is_buffer_point()), and the edits
+    // go back below by the same test
+    bool buffer = is_buffer_point(&las->point);
     if (drop_buffer && buffer)
     {
       skipped++;
@@ -351,9 +353,9 @@ bool LASRcallback::process(PointCloud*& las)
       int i = 0;
       while (las->read_point())
       {
-        // Honor the reader-set buffered flag first: a strict-clip reader (EPT partitions) flags the
-        // points of a seam another chunk owns, which the geometric test would call core
-        bool buffer = las->point.get_buffered() || las->point.inside_buffer(xmin, ymin, xmax, ymax, circular) || !aoi_contains(las->point.get_x(), las->point.get_y());
+        // The test that filled the data.frame above: row i must go back to the i-th point that
+        // passed it
+        bool buffer = is_buffer_point(&las->point);
         if (drop_buffer && buffer) continue;
 
         // for each element of the list
@@ -388,7 +390,10 @@ bool LASRcallback::process(PointCloud*& las)
             else
               val = (double)INTEGER(vector)[i];
 
-            las->point.set_buffered(val > 0);
+            // The Buffer column can flag more points as buffer; it cannot turn a buffer point into a
+            // point of the chunk, or what the next stages keep would depend on whether a stage moved
+            // the points in between (the flag alone tells them after a move, the region before it)
+            las->point.set_buffered(val > 0 || buffer);
             continue;
           }
 
@@ -664,13 +669,14 @@ bool LASRcallback::process(PointCloud*& las)
 
     while (las->read_point())
     {
-      bool buffer = las->point.get_buffered();
+      // See the R callback above
+      bool buffer = is_buffer_point(&las->point);
       if (drop_buffer && buffer)
         continue;
 
       for (auto& column : columns)
       {
-        double value = column.is_buffer ? static_cast<double>(buffer) : column.accessor(&las->point);
+        double value = column.is_buffer ? static_cast<double>(las->point.get_buffered()) : column.accessor(&las->point);
         column.values.push_back(value);
       }
     }
@@ -757,7 +763,7 @@ bool LASRcallback::process(PointCloud*& las)
     py::ssize_t i = 0;
     while (las->read_point())
     {
-      bool buffer = las->point.get_buffered();
+      bool buffer = is_buffer_point(&las->point);
       if (drop_buffer && buffer)
         continue;
 
@@ -766,7 +772,7 @@ bool LASRcallback::process(PointCloud*& las)
         auto values = column.values.unchecked<1>();
         double value = values(i);
         if (column.is_buffer)
-          las->point.set_buffered(value != 0.0);
+          las->point.set_buffered(value != 0.0 || buffer); // as in the R callback: the flag of a buffer point stays
         else if (column.is_withheld)
           las->point.set_deleted(value != 0.0);
         else

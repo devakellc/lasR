@@ -77,6 +77,11 @@ public:
   static int get_point_data_record_length(int point_data_format, int num_extrabytes = 0);
   static int get_header_size(int minor_version);
   static int guess_point_data_format(bool has_gps, bool has_rgb, bool has_nir, bool has_overlap);
+  // The minor version and the point data format a file is written with: each as asked for, or at
+  // 0xFF the format the attributes need and the version that format needs. Returns what init()
+  // refuses of the pair, empty when it can be written. Static: the plan of a pipeline asks it of
+  // the attributes that reach a writer, before any file exists
+  static std::string resolve_format(const AttributeSchema& schema, int& version_minor, int& point_data_format);
 
   // For lasr library only.
   bool query(const std::vector<std::string>& main_files,

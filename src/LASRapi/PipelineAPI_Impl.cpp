@@ -2,6 +2,7 @@
 #include <iostream>
 
 #include "api.h"
+#include "RunOptions.h"
 
 namespace api
 {
@@ -127,6 +128,39 @@ std::string Pipeline::write_json(const std::string& path) const
   return temp_file.string();
 }
 
+nlohmann::json Pipeline::plan() const
+{
+  try
+  {
+    return pipeline_plan(generate_json());
+  }
+  catch (const std::exception& error)
+  {
+    return {
+      {"schema_version", 1},
+      {"status", "invalid"},
+      {"valid", false},
+      {"scope", (!files.empty() || has_catalog()) ? "inputs" : "pipeline"},
+      {"diagnostics", nlohmann::json::array({{
+        {"severity", "error"},
+        {"code", "invalid_configuration"},
+        {"message", error.what()}
+      }})},
+      {"stages", nlohmann::json::array()},
+      {"capabilities", nlohmann::json::object()},
+      {"processing", nlohmann::json::object()},
+      {"inputs", nlohmann::json::array()},
+      {"chunks", nullptr},
+      {"outputs", nlohmann::json::array()}
+    };
+  }
+}
+
+nlohmann::json Pipeline::validate() const
+{
+  return plan();
+}
+
 nlohmann::json Pipeline::generate_json() const
 {
   // Create a temporary copy of the pipeline since this function is `const`
@@ -147,8 +181,8 @@ nlohmann::json Pipeline::generate_json() const
   }
 
   // If files were specified, we need to ensure the presence of a 'build_catalog' stage.
-  // If not, assume generate_json() was called without set_file(), which is allowed
-  // for parsing or inspection purposes, though execution would fail.
+  // Without files, an R compatibility catalog may already carry an input.
+  // Otherwise leave the catalog absent for pipeline-only inspection.
   if (!files.empty())
   {
     // Normally, the 'build_catalog' stage should not exist yet and is added here.
@@ -164,13 +198,17 @@ nlohmann::json Pipeline::generate_json() const
         catalog.set("noprocess", opt_noprocess);
       p.stages.push_front(catalog);
     }
-    else
-    {
-      // Update the existing 'build_catalog' stage with current options.
-      auto it = p.stages.begin();
-      it->set("buffer", opt_buffer);
-      it->set("chunk", opt_chunk);
-    }
+  }
+
+  // R data.frame and cloud inputs use an injected catalog and an empty file
+  // list. Their options must follow the same preparation path as file inputs,
+  // but for the chunk size, which an in-memory input ignores.
+  if (has_catalog())
+  {
+    auto it = p.stages.begin();
+    const std::string type = it->has("type") ? std::get<std::string>(it->get("type")) : run_options::catalog_defaults().at("type").get<std::string>();
+    it->set("buffer", opt_buffer);
+    it->set("chunk", run_options::ignores_chunk(type) ? 0.0 : opt_chunk);
   }
 
   // This also covers catalogs injected by the R compatibility layer.

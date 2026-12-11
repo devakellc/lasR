@@ -136,19 +136,7 @@ bool LASRsummary::process(Point*& p)
 {
   if (p->get_deleted()) return true;
   if (pointfilter.filter(p)) return true;
-  // Avoid counting buffer points. The readers flag as buffered the points outside the disc
-  // inscribed in the extent, which is not the disc of a query that crosses the coverage edge: a
-  // circle is tested on its own disc below, and on the area of interest. A circle is never cut
-  // into strict-clip parts, whose seams are the other points the readers flag.
-  if ((!circular && p->get_buffered()) || p->inside_buffer(xmin, ymin, xmax, ymax)) return true;
-  if (circular)
-  {
-    // The disc of the query, see set_chunk()
-    double dx = p->get_x() - disc_x;
-    double dy = p->get_y() - disc_y;
-    if (dx * dx + dy * dy > disc_r * disc_r) return true;
-  }
-  if (!aoi_contains(p->get_x(), p->get_y())) return true;
+  if (is_buffer_point(p)) return true; // avoid counting buffer points and points outside the area of interest
 
   npoints++;
   npoints_per_return[get_returnnumber(p)]++;

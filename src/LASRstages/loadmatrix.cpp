@@ -2,7 +2,7 @@
 
 bool LASRloadmatrix::set_parameters(const nlohmann::json& stage)
 {
-  std::vector<double> M = get_vector<double>(stage["matrix"]);
+  std::vector<double> M = get_vector<double>(stage.at("matrix"));
   bool check = stage.value("check", true);
 
   if (M.size() != 16)
