@@ -100,6 +100,26 @@ test_that("two merged COPC outputs that cannot be finished fail the run with the
   expect_false(file.exists(b))
 })
 
+test_that("a COPC file that cannot be written on a full disk says so",
+{
+  skip_on_cran()
+  # LASzip does not report a write that failed: the position of the file went back, and the size
+  # of the chunk, negative, read as 18446744073709549736 bytes, more than a hierarchy entry holds
+  f = system.file("extdata", "bcts", "bcts_1.laz", package = "lasR")
+  skip_if(f == "", "bcts_1.laz not available")
+  d = tempfile("copc-")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  d = normalizePath(d)
+  o = file.path(d, "b.copc.laz")
+  child = run_in_child(exec_and_report(sprintf("write_copc(%s, experimental_writer = TRUE)", deparse(o)), f), limit = 64)
+
+  expect_equal(child$status, 0L, info = child$output)
+  expect_length(child$error, 1L)
+  expect_match(child$error, "^in 'write_las' while finishing the output: COPC writer failed at close: .*could not be written to the output file", info = child$output)
+  expect_false(file.exists(o))
+})
+
 test_that("a checkpointed chunk whose outputs cannot be written keeps the error of the writer",
 {
   skip_on_cran()

@@ -1666,6 +1666,18 @@ bool COPCwriter::finalize_and_write()
       return false;
     }
     const I64 chunk_size = writer_las->tell() - chunk_offset;
+    // LASzip does not report a write that failed (a full disk): the position
+    // of the file then stops, or goes back, and a negative size would read as
+    // an enormous one in the hierarchy check below
+    if (chunk_offset < 0 || chunk_size <= 0)
+    {
+      char msg[256];
+      std::snprintf(msg, sizeof(msg),
+        "COPC writer: the chunk at depth=%d x=%d y=%d z=%d could not be written "
+        "to the output file", (int)o.key.d, (int)o.key.x, (int)o.key.y, (int)o.key.z);
+      fail(msg);
+      return false;
+    }
     if (!record_hierarchy_entry(o.key, (U64)chunk_offset, (U64)chunk_size, o.point_count)) return false;
 
     // Release spill resources for this octant.
