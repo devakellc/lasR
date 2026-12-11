@@ -746,6 +746,15 @@ EPTio::TileFetch EPTio::fetch_tile(const std::string& url, const std::string& la
     return fetched;
   }
 
+  // VSIFileFromMemBuffer() makes the directory of the file when it is missing (before the first
+  // tile of a process, or after something removed it) with a stat then a mkdir, which is not
+  // atomic: of two threads staging at once, one finds the directory the other made in between, and
+  // its registration fails. VSIMkdir() checks and creates under GDAL's lock: once it returns,
+  // having made the directory or found it there (EEXIST), VSIFileFromMemBuffer() has nothing to
+  // make. Done for every tile rather than once per process, so that nothing relies on the
+  // directory staying.
+  VSIMkdir(fetched.vsimem_path.substr(0, fetched.vsimem_path.rfind('/')).c_str(), 0755);
+
   // With bTakeOwnership = TRUE the file owns the buffer from here on: VSIUnlink() frees it
   VSILFILE* mem = VSIFileFromMemBuffer(fetched.vsimem_path.c_str(), bytes.get(), size, TRUE);
   if (mem == nullptr)

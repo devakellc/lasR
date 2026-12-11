@@ -330,6 +330,39 @@ test_that("remote EPT tiles are fetched by a few threads that are reused and lea
   }
 })
 
+test_that("remote EPT tiles staged at once in a directory that does not exist yet are all read",
+{
+  skip_if_not_installed("httpuv")
+
+  # The fetch threads stage the tiles in /vsimem/lasR_ept/, which does not exist before the first
+  # read of a process. GDAL makes a missing directory with a stat then a mkdir: of two threads that
+  # staged at the same moment, one failed and its tile was skipped with a warning. The directory is
+  # removed before each read, so that every read is a first one. About one read in 15 lost a tile
+  # that way: each of 50 runs of the 200 reads below lost at least 7
+  ept_local <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  port   <- httpuv::randomPort()
+  server <- httpuv::startServer("127.0.0.1", port, list(staticPaths = list("/" = dirname(ept_local))))
+  on.exit(httpuv::stopServer(server), add = TRUE)
+  url <- paste0("http://127.0.0.1:", port, "/ept.json")
+
+  old <- Sys.getenv("LASR_EPT_PREFETCH", unset = NA)
+  on.exit(if (is.na(old)) Sys.unsetenv("LASR_EPT_PREFETCH") else Sys.setenv(LASR_EPT_PREFETCH = old), add = TRUE)
+  Sys.setenv(LASR_EPT_PREFETCH = "4")
+
+  removed <- logical(200)
+  npoints <- numeric(200)
+  for (i in seq_along(npoints))
+  {
+    removed[i] <- lasR:::.APITEST$cpp_ept_remove_staging_dir()
+    npoints[i] <- lasR:::.APITEST$cpp_ept_read(url, -1)$npoints
+  }
+
+  # Each read found no directory, and left one for the next to remove
+  expect_true(all(removed[-1]))
+  expect_equal(sum(npoints != jsonlite::fromJSON(ept_local)$points), 0L)
+  expect_length(lasR:::.APITEST$cpp_ept_staged_tiles(), 0L)
+})
+
 test_that("a remote EPT tile that cannot be fetched is skipped with a warning that hides the query string",
 {
   skip_if_not_installed("httpuv")
