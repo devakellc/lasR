@@ -543,6 +543,9 @@ bool matchExtension(const std::string& filename, std::string ext) {
 
 // checks if given file is a las/laz file
 bool IsLasLazFile(std::string fn) {
+  // lasR: the format of a URL is in its path, before a query string or a fragment: a signed URL
+  // ends with '?token=...' (and so does an EPT tile of a signed endpoint)
+  if (is_remote_path(fn.c_str())) fn = fn.substr(0, fn.find_first_of("?#"));
   return HasFileExt(fn, "las") || HasFileExt(fn, "laz");
 }
 

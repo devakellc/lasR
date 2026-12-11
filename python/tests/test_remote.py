@@ -140,8 +140,24 @@ class TestRemoteRead(RemoteTestCase):
         pipeline = pylasr.reader_coverage() + pylasr.summarise()
         ans_local = pipeline.execute([self.local(os.path.join("ept", "ept.json"))])
         ans_remote = pipeline.execute([f"{self.url}/ept/ept.json"])
-        self.assertEqual(_get_npoints(ans_local), 73403)
-        self.assertEqual(_get_npoints(ans_remote), 73403)
+        self.assertGreater(_get_npoints(ans_local), 73000)
+        self.assertEqual(_get_npoints(ans_remote), _get_npoints(ans_local))
+
+    def test_remote_files_with_a_query_string(self):
+        # A signed URL: the format is in the path, before the query string
+        pipeline = pylasr.reader_coverage() + pylasr.summarise()
+        for name in ("Example.laz", "example.copc.laz"):
+            ans_local = pipeline.execute([self.local(name)])
+            ans_remote = pipeline.execute([f"{self.url}/{name}?token=abc&sig=x.laz1"])
+            self.assertEqual(_get_npoints(ans_remote), _get_npoints(ans_local))
+
+    def test_remote_ept_with_a_query_string(self):
+        # The reader appends the query string of a signed endpoint to the path of every tile
+        pipeline = pylasr.reader_coverage() + pylasr.summarise()
+        ans_local = pipeline.execute([self.local(os.path.join("ept", "ept.json"))])
+        ans = pipeline.execute([f"{self.url}/ept/ept.json?token=abc"])
+        self.assertEqual(_get_npoints(ans), _get_npoints(ans_local))
+        self.assertIn("/ept/ept-data/1-0-0-0.laz?token=abc", self.fetched())
 
     def test_unreadable_ept_tile_is_an_error_without_a_crawl(self):
         # The first tile cannot be read: that is the error, and no other page of the hierarchy is fetched

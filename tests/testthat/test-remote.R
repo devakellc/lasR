@@ -154,3 +154,27 @@ test_that("remote EPT with depth works",
 
   expect_equal(ans_d1$npoints, ans_full$npoints)
 })
+
+test_that("remote files and EPT endpoints with a query string are read",
+{
+  skip_if_not_installed("httpuv")
+
+  # A signed URL ends with a query string: the format is in the path, before it. The EPT reader
+  # appends the query string of the endpoint to the path of every tile
+  data_dir <- system.file("extdata", package = "lasR")
+  port <- httpuv::randomPort()
+  server <- httpuv::startServer("127.0.0.1", port, list(staticPaths = list("/" = data_dir)))
+  on.exit(httpuv::stopServer(server), add = TRUE)
+  url <- paste0("http://127.0.0.1:", port)
+
+  for (name in c("Example.laz", "example.copc.laz"))
+  {
+    remote <- exec(reader() + summarise(), on = paste0(url, "/", name, "?token=abc&sig=x.laz1"))
+    local <- exec(reader() + summarise(), on = file.path(data_dir, name))
+    expect_equal(remote$npoints, local$npoints)
+  }
+
+  remote <- exec(reader() + summarise(), on = paste0(url, "/ept-test-multi/ept.json?token=abc"))
+  local <- exec(reader() + summarise(), on = file.path(data_dir, "ept-test-multi", "ept.json"))
+  expect_equal(remote$npoints, local$npoints)
+})
