@@ -847,7 +847,8 @@ local_maximum_raster = function(raster, ws, min_height = 2, filter = "", ofile =
 #' is closed. 0 closes every stand, a negative value closes none and keeps the distance filter. The
 #' cover and the first return density used by the column are measured on the chunk's own extent, so
 #' the gate needs return numbers and is sensitive to the chunk size. A chunk that holds no first
-#' return has no cover to test and is treated as an open stand rather than as an error.
+#' return has no cover to test: it is not an error, and it is an open stand unless `cover_min` is 0.
+#' Every chunk of a point cloud without return numbers is such a chunk.
 #' @param report character. "z" records the height of the candidate, "zrep" the top of the contiguous
 #' column of returns above it.
 #'
