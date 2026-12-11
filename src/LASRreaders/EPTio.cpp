@@ -752,8 +752,10 @@ EPTio::TileFetch EPTio::fetch_tile(const std::string& url, const std::string& la
   // its registration fails. VSIMkdir() checks and creates under GDAL's lock: once it returns,
   // having made the directory or found it there (EEXIST), VSIFileFromMemBuffer() has nothing to
   // make. Done for every tile rather than once per process, so that nothing relies on the
-  // directory staying.
-  VSIMkdir(fetched.vsimem_path.substr(0, fetched.vsimem_path.rfind('/')).c_str(), 0755);
+  // directory staying. GDAL 3.8 to 3.12 have the race; 3.13 lets VSIFileFromMemBuffer() accept a
+  // directory another thread made first, so this call can go once 3.13 is the oldest GDAL
+  // supported. Its result is not an error to report: -1 with EEXIST is the usual case.
+  CPL_IGNORE_RET_VAL(VSIMkdir(fetched.vsimem_path.substr(0, fetched.vsimem_path.rfind('/')).c_str(), 0755));
 
   // With bTakeOwnership = TRUE the file owns the buffer from here on: VSIUnlink() frees it
   VSILFILE* mem = VSIFileFromMemBuffer(fetched.vsimem_path.c_str(), bytes.get(), size, TRUE);

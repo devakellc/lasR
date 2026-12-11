@@ -335,10 +335,11 @@ test_that("remote EPT tiles staged at once in a directory that does not exist ye
   skip_if_not_installed("httpuv")
 
   # The fetch threads stage the tiles in /vsimem/lasR_ept/, which does not exist before the first
-  # read of a process. GDAL makes a missing directory with a stat then a mkdir: of two threads that
-  # staged at the same moment, one failed and its tile was skipped with a warning. The directory is
-  # removed before each read, so that every read is a first one. About one read in 15 lost a tile
-  # that way: each of 50 runs of the 200 reads below lost at least 7
+  # read of a process. GDAL 3.8 to 3.12 makes a missing directory with a stat then a mkdir: of two
+  # threads that staged at the same moment, one failed and its tile was skipped with a warning. The
+  # directory is removed before each read, so that every read is a first one. With such a GDAL and
+  # three cores or more, about one read in 15 lost a tile that way, and the 200 reads below always
+  # lost some; with two cores, or another GDAL, the old code can pass this test
   ept_local <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
   port   <- httpuv::randomPort()
   server <- httpuv::startServer("127.0.0.1", port, list(staticPaths = list("/" = dirname(ept_local))))
