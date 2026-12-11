@@ -327,7 +327,7 @@ bool FileCollection::read_vpc(const std::string& filename)
         file_path = std::filesystem::weakly_canonical(parent_folder / file_path).string();
       }
 
-      int pccount = feature["properties"]["pc:count"].get<int>();
+      uint64_t pccount = feature["properties"]["pc:count"].get<uint64_t>();
 
       // Get the CRS either in WKT or EPSG
       std::string wkt = feature["properties"].value("proj:wkt2", "");
@@ -566,7 +566,7 @@ bool FileCollection::write_vpc(const std::string& vpcfile, const CRS& crs, bool 
     output << "    \"type\": \"Feature\"," << std::endl;
     output << "    \"stac_version\": \"1.0.0\"," << std::endl;
     output << "    \"stac_extensions\": [" << std::endl;
-    output << "      \"https://stac-extensions.github.io/pointcloud/v1.0.0/schema.json\"," << std::endl;
+    output << "      \"https://stac-extensions.github.io/pointcloud/v2.0.0/schema.json\"," << std::endl;
     output << "      \"https://stac-extensions.github.io/projection/v1.1.0/schema.json\"" << std::endl;
     output << "     ]," << std::endl;
     output << "    \"id\": " << autoquote(id) << "," << std::endl;
@@ -960,6 +960,15 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
       continue;
     }
 
+    // A query outside the collection reads nothing, even when its buffer reaches a file. An EPT
+    // hierarchy counts the points of that buffer: sized on them the query could be tiled, and no
+    // tile fits outside the collection. It is kept whole for get_chunk_with_query() to report it
+    if (q->xmin() > xmax || q->xmax() < xmin || q->ymin() > ymax || q->ymax() < ymin)
+    {
+      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      continue;
+    }
+
     double width  = q->xmax() - q->xmin();
     double height = q->ymax() - q->ymin();
     double area = width*height;
@@ -1159,7 +1168,10 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
 
   // Search if there is a match
   std::vector<int> indexes = file_index.get_overlaps(minx - buffer, miny - buffer,  maxx + buffer, maxy + buffer);
-  if (indexes.empty())
+  // A buffer can overlap a file even when the query itself is entirely outside
+  // the collection. Clipping that query would produce inverted chunk bounds.
+  bool outside = minx > xmax || maxx < xmin || miny > ymax || maxy < ymin;
+  if (indexes.empty() || outside)
   {
     // There is no match, create a placeholder that won't be read
     chunk.clear();
