@@ -8,6 +8,16 @@
 #include <limits>
 #include <vector>
 
+namespace
+{
+class ScopedQuietErrorHandler
+{
+public:
+  ScopedQuietErrorHandler() { CPLPushErrorHandler(CPLQuietErrorHandler); }
+  ~ScopedQuietErrorHandler() { CPLPopErrorHandler(); }
+};
+}
+
 CRS::CRS()
 {
   valid = false;
@@ -20,13 +30,12 @@ CRS::CRS(int code, bool err)
   epsg = code;
   if (epsg == 0) return;
 
-  CPLPushErrorHandler(CPLQuietErrorHandler);
+  ScopedQuietErrorHandler error_handler;
 
   if (oSRS.importFromEPSG(epsg) != OGRERR_NONE)
   {
     char buffer[512];
     snprintf(buffer, sizeof(buffer), "EPSG:%d %s\n", epsg, CPLGetLastErrorMsg());
-    CPLPopErrorHandler();
     if (err) throw std::runtime_error(buffer);
     return;
   }
@@ -43,7 +52,6 @@ CRS::CRS(int code, bool err)
   CPLFree(pszNewWKT);
   CSLDestroy(papszOptions);
 
-  CPLPopErrorHandler();
 }
 
 CRS::CRS(const std::string& str, bool err)
@@ -53,7 +61,7 @@ CRS::CRS(const std::string& str, bool err)
   wkt = str;
   if (wkt.empty()) return;
 
-  CPLPushErrorHandler(CPLQuietErrorHandler);
+  ScopedQuietErrorHandler error_handler;
 
   // May not be WKT but still something GDAL understands, such as "EPSG:3857+5703". The
   // limitations keep SetFromUserInput() from treating an unreadable string as a filename to
@@ -63,7 +71,6 @@ CRS::CRS(const std::string& str, bool err)
   {
     char buffer[2048];
     snprintf(buffer, sizeof(buffer), "WKT string: %s", CPLGetLastErrorMsg());
-    CPLPopErrorHandler();
     if (err) throw std::runtime_error(buffer);
     return;
   }
@@ -85,8 +92,6 @@ CRS::CRS(const std::string& str, bool err)
   wkt = std::string(pszNewWKT);
   CPLFree(pszNewWKT);
   CSLDestroy(papszOptions);
-
-  CPLPopErrorHandler();
 }
 
 OGRSpatialReference CRS::get_crs() const
@@ -249,6 +254,17 @@ bool reproject_bbox(OGRCoordinateTransformation* ct, double& xmin, double& ymin,
   return true;
 }
 
+
+const char* const PROJ_NETWORK_REFUSAL = "Inspection PROJ network: PROJ networking is enabled and a coordinate transformation that may download grids is not built";
+
+bool proj_network_enabled()
+{
+#if GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3, 4, 0)
+  return OSRGetPROJEnableNetwork() != 0;
+#else
+  return true;
+#endif
+}
 
 CRS make_compound(const CRS& horizontal, const CRS& vertical)
 {

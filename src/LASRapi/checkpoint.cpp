@@ -4,6 +4,7 @@
 #include "Engine.h"
 #include "FileCollection.h"
 #include "Progress.h"
+#include "RunOptions.h"
 #include "error.h"
 #include "print.h"
 
@@ -241,7 +242,7 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   auto& options = config["processing"];
   auto& stages = config["pipeline"];
   const std::string directory = local_path(options.at("checkpoint"));
-  const bool resume = options.value("resume", false);
+  const bool resume = run_options::processing<bool>(options, "resume");
   normalize_pipeline(stages);
   // execute() hands a checkpointed run over before it resolves independent_files: it is resolved
   // here the same way. It then sits in the build_catalog stage, which the engine reads and the
@@ -250,20 +251,24 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   if (!resolve_independent_files(options, stages[0])) throw std::invalid_argument(last_error);
 
   Engine pipeline;
-  if (!pipeline.parse(stages, options.value("progress", false))) fail(last_error);
+  if (!pipeline.parse(stages, run_options::processing<bool>(options, "progress"))) fail(last_error);
   FileCollection* catalog = pipeline.get_catalog();
   // A collection of LAS files and EPT endpoints is MIXEDFILE: not local files.
   if (!catalog || (catalog->get_format() != LASFILE && catalog->get_format() != PCDFILE))
     fail("only local point-cloud catalogs are supported");
   // The catalog reads on without a local file it cannot open, with a warning.
   // Its checksum would still be part of the job, which would then be recorded
-  // complete without it and refused on resume once the file reads again.
-  if (!catalog->get_unreadable_files().empty())
-    fail("input cannot be read: " + catalog->get_unreadable_files().front() +
+  // complete without it and refused on resume once the file reads again. A
+  // file that holds no point is left out as without a checkpoint.
+  const auto& discarded = catalog->get_discarded_files();
+  const auto unreadable = std::find_if(discarded.begin(), discarded.end(),
+                                       [](const DiscardedFile& file) { return file.unreadable; });
+  if (unreadable != discarded.end())
+    fail("input cannot be read: " + unreadable->path +
          "; repair it or leave it out of the inputs");
 
   auto ncores = get_vector<int>(options.value("ncores", json::array({1, 0})));
-  std::string strategy = options.value("strategy", "concurrent-points");
+  std::string strategy = run_options::processing<std::string>(options, "strategy");
   if (ncores.empty() || ncores[0] < 1) fail("invalid thread count");
   int outer = 1, inner = 1;
   if (strategy == "concurrent-files") outer = ncores[0];
@@ -348,7 +353,7 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
 
   json plan = {{"pipeline", stages}, {"inputs", inputs}, {"chunks", json::array()},
                {"ncores", options.value("ncores", json::array({1, 0}))},
-               {"strategy", options.value("strategy", "concurrent-points")}};
+               {"strategy", strategy}};
   std::vector<std::vector<Output>> outputs(n);
   std::set<std::string> output_paths;
   for (int i = 0; i < n; ++i)
@@ -386,7 +391,7 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   // Logs must not overwrite inputs, outputs, or the checkpoint's own metadata.
   for (const char* key : {"log_file", "progress_file", "profile_file"})
   {
-    std::string path = options.value(key, "");
+    std::string path = run_options::processing<std::string>(options, key);
     if (path.empty()) continue;
     path = local_path(path);
     if (input_paths.count(path) || output_paths.count(path) || inside(path, directory) ||
@@ -470,16 +475,16 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   if (outer > 1 && inner > 1) omp_set_max_active_levels(2);
   pipeline.set_ncpu(inner);
   pipeline.set_ncpu_concurrent_files(outer);
-  pipeline.set_verbose(options.value("verbose", false));
+  pipeline.set_verbose(run_options::processing<bool>(options, "verbose"));
   Progress progress;
   progress.set_prefix("Overall");
   progress.set_total(n);
-  progress.set_display(options.value("progress", false));
+  progress.set_display(run_options::processing<bool>(options, "progress"));
   progress.set_ncpu(outer);
   progress.create_subprocess();
   pipeline.set_progress(&progress);
   std::ofstream log;
-  if (!options.value("log_file", "").empty())
+  if (!run_options::processing<std::string>(options, "log_file").empty())
   {
     log.open(options.at("log_file").get<std::string>(), std::ios::app);
     if (!log) fail("cannot open log file");
@@ -487,7 +492,7 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   auto update_progress = [&]() {
     progress.update(done, true);
     progress.show();
-    std::string path = options.value("progress_file", "");
+    std::string path = run_options::processing<std::string>(options, "progress_file");
     if (!path.empty())
     {
       std::ofstream stream(path);
@@ -495,7 +500,7 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
       if (!stream) fail("cannot write progress file");
     }
   };
-  if (options.value("verbose", false)) print("Checkpoint: %d/%d chunks already complete\n", done, n);
+  if (run_options::processing<bool>(options, "verbose")) print("Checkpoint: %d/%d chunks already complete\n", done, n);
   update_progress();
   if (Progress::interrupted()) fail("execution interrupted; unfinished chunks will be retried");
   if (done < n && !pipeline.pre_run()) fail(last_error);
@@ -597,7 +602,7 @@ ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
   pipeline.checkpoint_restore(all_outputs);
   for (const auto& profile : profiles)
     pipeline.profiler.profiles.insert(pipeline.profiler.profiles.end(), profile.begin(), profile.end());
-  pipeline.profiler.write(options.value("profile_file", ""));
+  pipeline.profiler.write(run_options::processing<std::string>(options, "profile_file"));
   progress.done(true);
 #ifdef USING_R
   return pipeline.to_R();

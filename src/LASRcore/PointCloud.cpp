@@ -900,12 +900,20 @@ void PointCloud::set_index(float res)
 }*/
 
 
-bool PointCloud::add_rgb()
+// The attributes add_rgb() adds. The read-only plan describes the stage with the same ones
+std::vector<Attribute> PointCloud::rgb_attributes()
 {
   Attribute R("R", AttributeType::INT16, 0, 0, "Red channel");
   Attribute G("G", AttributeType::INT16, 0, 0, "Green channel");
   Attribute B("B", AttributeType::INT16, 0, 0, "Blue channe");
-  add_attributes({R,G,B});
+  return {R,G,B};
+}
+
+// A cloud that already has colours keeps them as they are: add_attributes() stops at the first
+// attribute that exists with another definition, and adding colours is not a failure for that
+bool PointCloud::add_rgb()
+{
+  add_attributes(rgb_attributes());
   return true;
 }
 

@@ -31,7 +31,8 @@ public:
   void reset_accessor() override;
   int64_t p_count() override;
 
-  // For lasr library only.
+  // For lasr library only. query_refusal() tells what query() does not read yet
+  static std::string query_refusal(size_t main_files, size_t neighbour_files, const std::vector<std::string>& filters);
   void query(const std::vector<std::string>& main_files,
              const std::vector<std::string>& neighbour_files,
              double xmin, double ymin, double xmax, double ymax,
