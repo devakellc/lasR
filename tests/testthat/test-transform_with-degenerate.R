@@ -87,13 +87,14 @@ test_that("normalization of collinear ground points also handles lidR LAS input"
   expect_false(file.exists(output))
 })
 
-test_that("thin triangles do not produce invalid heights at UTM-sized coordinates",
+test_that("thin triangles do not produce invalid heights at UTM or longitude/latitude coordinates",
 {
   # A real coordinate is scale * X + offset rounded to a double. Three points on an oblique line
   # then make a triangle about 1e-9 m thick rather than a triangle of zero area, and a point one
   # centimetre off a line makes a triangle a few hundredths of a millimetre thick. A point within
   # 0.14 mm of such a triangle is interpolated in it: extrapolated, it was off by metres in the
-  # second case and by hundreds of kilometres in the first.
+  # second case and by hundreds of kilometres in the first. The same lattice is also placed at
+  # longitude/latitude, where that tolerance is about 15 m.
   # Centimetres from (273000, 5274000).
   ground = matrix(byrow = TRUE, ncol = 3, data = c(
     # South edge of the hull: three points on one line of direction (3.07 m, 0.01 m). Once
@@ -151,19 +152,29 @@ test_that("thin triangles do not produce invalid heights at UTM-sized coordinate
     PointSourceID = seq_len(nground + nrow(canopy))
   )
   source = exec(write_las(tempfile(fileext = ".las")), on = points)
+  # One unit of the lattice is 1e-7 degree (about 1 cm) on both axes: the collinear points stay
+  # collinear and the north edge keeps its thin triangle.
+  lonlat = points
+  lonlat$X = -70.92 + c(ground[, 1], canopy[, 1]) * 1e-7
+  lonlat$Y = 47.60 + c(ground[, 2], canopy[, 2]) * 1e-7
+  attr(lonlat, "accuracy") = c(1e-7, 1e-7, 0.01)
   zrange = range(ground[, 3])/100
   outside = nground + c(1L, 15L)
   twins = 10:11
-  # A point next to a thin triangle takes the ground elevation of the triangles around it, which
-  # follows the ground points of the south line and of the north edge. The second of the three
-  # points next to the north chord is 0.13 mm outside the hull: only the thin triangle holds it
-  # and it takes the elevation of the chord.
+  # A point next to a thin triangle takes the ground elevation of the triangle that contains it,
+  # which follows the ground points of the south line and of the north edge. A point outside the
+  # hull takes the value of the triangle that extrapolates it the least. The second of the three
+  # points next to the north chord is 0.13 mm outside the hull: in metres only the thin triangle
+  # reaches it and it takes the elevation of the chord; in degrees the triangle on the other side
+  # of the thin one reaches it too, extrapolates it less and gives the elevation of their edge.
   near = nground + c(2:8, 10:12)
   near_elevation = c(1470.13, 1470.85, 1470.84, 1470.85, 1470.13, 1470.13, 1470.84,
                      1469.86, 1469.05, 1473.10)
+  near_elevation_lonlat = replace(near_elevation, 9, 1472.30)
 
-  for (input in list(points, source))
+  for (input in list(points, source, lonlat))
   {
+    expected = if (identical(input, lonlat)) near_elevation_lonlat else near_elevation
     for (attribute in c("", "HAG"))
     {
       mesh = triangulate(filter = keep_ground())
@@ -186,7 +197,7 @@ test_that("thin triangles do not produce invalid heights at UTM-sized coordinate
       # A ground point is at height 0, or at the height of the other return at its XY.
       expect_equal(height[id <= nground & !id %in% twins], rep(0, nground - 2L))
       expect_lte(max(abs(height[id %in% twins])), 0.341)
-      expect_lte(max(abs(elevation[match(near, id)] - near_elevation)), 0.011)
+      expect_lte(max(abs(elevation[match(near, id)] - expected)), 0.011)
     }
   }
 
@@ -199,4 +210,46 @@ test_that("thin triangles do not produce invalid heights at UTM-sized coordinate
   expect_true(all(is.finite(dtm)))
   expect_gte(min(dtm), zrange[1] - 0.001)
   expect_lte(max(dtm), zrange[2] + 0.001)
+})
+
+test_that("normalization gives the same heights in metres and in degrees",
+{
+  # A smooth sloped terrain in UTM coordinates, and the same points reprojected to longitude/latitude.
+  # Validity criteria that are lengths in coordinate units would differ by five orders of magnitude.
+  side = 30
+  r2 = function(n, offset) cbind((offset + 0.7548776662466927 * seq_len(n)) %% 1,
+                                 (offset + 0.5698402909980532 * seq_len(n)) %% 1)
+  ground = r2(side^2, 0.5) * side
+  other = 1 + r2(side^2 / 2, 0.25) * (side - 2)
+  x = c(ground[, 1], other[, 1])
+  y = c(ground[, 2], other[, 2])
+  above = c(rep(0, nrow(ground)), 5 + 20 * other[, 1] / side)
+  points = data.frame(
+    X = round(500000 + x, 2),
+    Y = round(5000000 + y, 2),
+    Z = round(100 + 0.35 * x + 8 * sin(x / 23) + 6 * cos(y / 17) + above, 2),
+    Classification = rep(c(2L, 1L), c(nrow(ground), nrow(other))),
+    ReturnNumber = 1L,
+    NumberOfReturns = 1L,
+    gpstime = as.numeric(seq_along(x))
+  )
+  projected = exec(set_crs(32618) + write_las(tempfile(fileext = ".las")), on = points)
+  geographic = exec(transform_crs(4326) + write_las(tempfile(fileext = ".las")), on = projected)
+
+  height = function(file)
+  {
+    mesh = triangulate(filter = keep_ground())
+    result = read_las(exec(mesh + transform_with(mesh) + write_las(tempfile(fileext = ".las")), on = file))
+    setNames(result$Z, result$gpstime)
+  }
+  metres = height(projected)
+  degrees = height(geographic)
+
+  expect_equal(length(metres), nrow(points))
+  expect_setequal(names(degrees), names(metres))
+  # The two triangulations differ slightly (a degree of longitude is shorter than a degree of
+  # latitude), so a few heights differ by a centimetre.
+  difference = abs(degrees[names(metres)] - metres)
+  expect_lte(unname(quantile(difference, 0.99)), 0.02)
+  expect_lte(max(difference), 0.1)
 })

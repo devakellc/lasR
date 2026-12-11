@@ -32,7 +32,7 @@
   pipelines and rechecks the target for each input chunk (#243).
 - Fix: summaries retain rows for loaded chunks emptied by preceding stages.
   Empty metrics are missing values, with zero counts, instead of raster nodata.
-- Fix: #267 `transform_with()` and `rasterize()` on a triangulation no longer return invalid values, such as heights of -21474836.48 after a normalization, where ground points share the same XY or are aligned: a triangle without area is ignored, a triangle too thin to be interpolated reliably only gives a value where no other triangle does, and no value leaves the range of the three vertices of its triangle
+- Fix: #267 `transform_with()` and `rasterize()` on a triangulation no longer return invalid values, such as heights of -21474836.48 after a normalization, where ground points share the same XY or are aligned: a triangle without area, up to the rounding of its coordinates, is ignored, a point takes its value from a triangle that contains it, a value extrapolated from a neighbouring triangle only fills a point that no triangle contains, and no value leaves the range of the three vertices of its triangle. These rules do not depend on the unit of the coordinates: in longitude/latitude, where the tolerance of the point-in-triangle test is about 15 m, a point no longer takes the value extrapolated by a neighbouring triangle
 
 # lasR 0.21.1
 
