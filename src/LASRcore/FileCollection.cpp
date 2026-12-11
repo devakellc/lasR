@@ -4,6 +4,7 @@
 #include "error.h"
 #include "print.h"
 #include "Grid.h"
+#include "GridPartition.h"
 #include "PointSchema.h"
 
 // To read the header of files
@@ -16,6 +17,7 @@
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
+#include <set>
 #include <filesystem>
 #include <cmath>
 
@@ -33,6 +35,13 @@ inline void gmtime_r(const time_t* timep, std::tm* result)
   gmtime_s(result, timep);
 }
 #endif
+
+bool is_ept_endpoint(const std::string& path)
+{
+  std::string p = path.substr(0, path.find('?'));
+  size_t sep = p.find_last_of("/\\");
+  return (sep == std::string::npos ? p : p.substr(sep + 1)) == "ept.json";
+}
 
 static bool is_remote_path(const std::string& path)
 {
@@ -64,6 +73,27 @@ static std::string filename_from_url(const std::string& url)
   return name;
 }
 
+// A group of the spatial index: a node of its map and the heap block of its intervals
+#define GROUP_BYTES 64
+
+// How many times a layout may be shrunk on the density of its densest tile
+#define AUTO_CHUNK_PASSES 4
+
+// Bytes a chunk holds per square metre it covers, at a given density of points
+static double bytes_per_m2(double density, double bytes_per_point, double bytes_per_area)
+{
+  double bytes = density*bytes_per_point + bytes_per_area;
+
+  // A point cloud that is held is also indexed
+  if (bytes_per_point > 0)
+  {
+    double res = GridPartition::guess_resolution_from_density(density);
+    bytes += MIN(density, 1.0/(res*res))*GROUP_BYTES + density*sizeof(Interval);
+  }
+
+  return bytes;
+}
+
 bool FileCollection::read(const std::vector<std::string>& files, bool progress, bool inspection)
 {
   this->inspection = inspection;
@@ -78,6 +108,10 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
   pb.set_prefix("Read files headers");
   pb.set_display(progress);
 
+  // A local file that cannot be read is discarded like an empty one. A remote one may be a network failure
+  int discarded = 0;
+  auto discard = [&discarded](const std::string& f) { warning("File %s cannot be read and was discarded: %s\n", f.c_str(), last_error.c_str()); discarded++; };
+
   for (auto& file : files)
   {
     pb++;
@@ -87,7 +121,11 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
     // A LAS, LAZ, or remote LAS/LAZ file
     if (type == PathType::LASFILE || type == PathType::REMOTELASFILE)
     {
-      if (!add_las_file(file)) return false;
+      if (!add_las_file(file))
+      {
+        if (type == PathType::REMOTELASFILE) return false;
+        discard(file);
+      }
     }
     else if (type == PathType::EPTFILE || type == PathType::REMOTEEPTFILE)
     {
@@ -95,7 +133,7 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
     }
     else if (type == PathType::PCDFILE)
     {
-      if (!add_pcd_file(file)) return false;
+      if (!add_pcd_file(file)) discard(file);
     }
     // A virtual point cloud file
     else if (type == PathType::VPCFILE)
@@ -134,7 +172,7 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
             return false;
           }
 
-          if (!success) return false;
+          if (!success) discard(f);
         }
       }
     }
@@ -152,17 +190,22 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
 
   pb.done();
 
-  // Fix #160 with empty folders
+  // Fix #160 with empty folders. When every file was discarded the reason of the last one is the error
   if (this->files.size() == 0)
   {
-    last_error = "There is no file to read";
+    if (discarded == 0) last_error = "There is no file to read";
     return false;
   }
 
-  // Check if all headers have the same signature
-  const std::string& referenceSignature = headers[0].signature; // Take the CRS of the first header
-  bool allSameSignature = std::all_of(headers.begin(), headers.end(), [&referenceSignature](const Header& h) { return h.signature == referenceSignature; });
-  if (!allSameSignature)
+  // Check the signatures. A collection holds one format, or LAS mixed with EPT.
+  // LASF covers both .las and .laz: the file signature is the same for both, the
+  // compression lives in point_data_format, not in this field.
+  std::set<std::string> signatures;
+  for (const auto& h : headers) signatures.insert(h.signature);
+
+  bool valid = signatures.size() == 1 ||
+               (signatures.size() == 2 && signatures.count("LASF") && signatures.count("EPTF"));
+  if (!valid)
   {
     last_error = "Impossible to mix different file formats";
     return false;
@@ -171,8 +214,58 @@ bool FileCollection::read(const std::vector<std::string>& files, bool progress, 
   // Check if all headers have the same CRS
   const CRS& referenceCRS = headers[0].crs; // Take the CRS of the first header
   bool allSameCRS = std::all_of(headers.begin(), headers.end(), [&referenceCRS](const Header& h) { return h.crs == referenceCRS; });
-  if (!allSameCRS) warning("mix CRS found. First one retained\n");
   crs = referenceCRS;
+  if (!allSameCRS)
+  {
+    warning("mix CRS found. The extents are expressed in the CRS of the first file\n");
+    if (!harmonize_extents()) return false;
+  }
+
+  return true;
+}
+
+// Express the collection bbox and the spatial index in the CRS of the collection. The
+// headers keep their native extent: that is what the reader queries the files with.
+bool FileCollection::harmonize_extents()
+{
+  if (!crs.is_valid())
+  {
+    last_error = "mixed CRS but the first file has no CRS to express the extents in";
+    return false;
+  }
+
+  xmin = std::numeric_limits<double>::max();
+  ymin = std::numeric_limits<double>::max();
+  xmax = std::numeric_limits<double>::lowest();
+  ymax = std::numeric_limits<double>::lowest();
+
+  for (size_t i = 0 ; i < headers.size() ; i++)
+  {
+    const Header& h = headers[i];
+    double x0 = h.min_x, y0 = h.min_y, x1 = h.max_x, y1 = h.max_y;
+
+    if (!(h.crs == crs))
+    {
+      if (!h.crs.is_valid())
+      {
+        last_error = "mixed CRS but '" + files[i].string() + "' has no CRS";
+        return false;
+      }
+
+      if (!reproject_bbox(h.crs, crs, x0, y0, x1, y1))
+      {
+        last_error = "cannot express the extent of '" + files[i].string() + "' in the CRS of the collection";
+        return false;
+      }
+    }
+
+    file_index.set(i, x0, y0, x1, y1);
+
+    if (xmin > x0) xmin = x0;
+    if (ymin > y0) ymin = y0;
+    if (xmax < x1) xmax = x1;
+    if (ymax < y1) ymax = y1;
+  }
 
   return true;
 }
@@ -535,6 +628,28 @@ void FileCollection::add_query(double xcenter, double ycenter, double radius)
   queries.push_back(circ);
 }
 
+bool FileCollection::set_aoi(const std::string& wkt)
+{
+  if (wkt.empty())
+  {
+    aoi = nullptr;
+    return true;
+  }
+
+  std::string error;
+  PolygonShape* shape = PolygonShape::from_wkt(wkt, error);
+
+  if (shape == nullptr)
+  {
+    last_error = "Invalid area of interest: " + error;
+    return false;
+  }
+
+  aoi.reset(shape);
+
+  return true;
+}
+
 bool FileCollection::add_las_file(std::string file, bool noprocess)
 {
   std::replace(file.begin(), file.end(), '\\', '/' );
@@ -608,28 +723,24 @@ bool FileCollection::add_ept_endpoint(std::string path, bool noprocess)
     return false;
   }
 
-  if (files.size() > 0)
-  {
-    last_error = "Only a single EPT endpoint is supported";
-    return false;
-  }
-
   std::replace(path.begin(), path.end(), '\\', '/');
 
   Header header;
-  EPTio reader;
+  auto reader = std::make_unique<EPTio>();
 
   try
   {
-    reader.open(path);
-    reader.populate_header(&header);
-    reader.close();
+    reader->open(path);
+    reader->populate_header(&header);
   }
   catch (const std::exception& e)
   {
     last_error = e.what();
     return false;
   }
+
+  // Left open: estimate_points() queries it directly instead of re-parsing ept.json each time
+  ept_readers[path] = std::move(reader);
 
   add_header(header, noprocess);
   files.push_back(path);
@@ -694,6 +805,36 @@ bool FileCollection::set_noprocess(const std::vector<bool>& b)
   return true;
 }
 
+void FileCollection::tile_extent(double exmin, double eymin, double exmax, double eymax, double size, std::vector<Shape*>& tiles) const
+{
+  double gxmin = MAX(xmin, exmin);
+  double gymin = MAX(ymin, eymin);
+  double gxmax = MIN(xmax, exmax);
+  double gymax = MIN(ymax, eymax);
+
+  if (gxmin > gxmax || gymin > gymax) return;
+
+  Grid grid(gxmin, gymin, gxmax, gymax, size);
+  for (int i = 0 ; i < grid.get_ncells() ; i++)
+  {
+    double x = grid.x_from_cell(i);
+    double y = grid.y_from_cell(i);
+    double hsize = size/2;
+
+    // The grid snaps to a lattice of its own resolution, so the border tiles overflow the extent
+    double txmin = MAX(x-hsize, gxmin);
+    double tymin = MAX(y-hsize, gymin);
+    double txmax = MIN(x+hsize, gxmax);
+    double tymax = MIN(y+hsize, gymax);
+
+    if (txmin >= txmax || tymin >= tymax) continue;
+    if (!file_index.has_overlap(txmin, tymin, txmax, tymax)) continue;
+    if (aoi != nullptr && !aoi->intersects(txmin, tymin, txmax, tymax)) continue;
+
+    tiles.push_back(new Rectangle(txmin, tymin, txmax, tymax));
+  }
+}
+
 bool FileCollection::set_chunk_size(double size)
 {
   if (inspection && !has_complete_bounds())
@@ -712,7 +853,9 @@ bool FileCollection::set_chunk_size(double size)
 
   if (size > 0)
   {
-    if (queries.size() > 0)
+    // The queries of an area of interest are the bounding boxes of its polygons: they are ours to
+    // tile. Any other query is a region the user asked for and must be read as it is.
+    if (queries.size() > 0 && aoi == nullptr)
     {
       last_error = "Impossible to set chunk size with queries";
       return false;
@@ -739,17 +882,200 @@ bool FileCollection::set_chunk_size(double size)
 
     chunk_size = size;
 
-    Grid grid(xmin, ymin, xmax, ymax, chunk_size);
-    for (int i = 0 ; i < grid.get_ncells() ; i++)
-    {
-      double x = grid.x_from_cell(i);
-      double y = grid.y_from_cell(i);
-      double hsize = size/2;
+    // Each polygon is tiled in its own bounding box. Tiling the bounding box of the whole area of
+    // interest instead would walk a grid spanning the gaps between distant polygons.
+    std::vector<Shape*> tiles;
 
-      if (file_index.has_overlap(x-hsize, y-hsize, x+hsize, y+hsize))
-        add_query(x-hsize, y-hsize, x+hsize, y+hsize);
-    }
+    if (aoi == nullptr)
+      tile_extent(xmin, ymin, xmax, ymax, size, tiles);
+    else
+      for (const auto q : queries) tile_extent(q->xmin(), q->ymin(), q->xmax(), q->ymax(), size, tiles);
+
+    // An area of interest outside the collection keeps its own empty chunk
+    if (tiles.empty()) return true;
+
+    for (auto p : queries) delete p;
+    queries = tiles;
   }
+
+  return true;
+}
+
+size_t FileCollection::get_point_size() const
+{
+  return headers.empty() ? 0 : headers[0].schema.total_point_size;
+}
+
+size_t FileCollection::estimate_points(double qxmin, double qymin, double qxmax, double qymax)
+{
+  density_nodes.clear();
+
+  double npoints = 0;
+  for (size_t i = 0 ; i < headers.size() ; i++)
+  {
+    const Header& h = headers[i];
+    if (h.max_x < qxmin - buffer || h.min_x > qxmax + buffer || h.max_y < qymin - buffer || h.min_y > qymax + buffer)
+      continue;
+
+    // An EPT header counts no point. Its hierarchy knows exactly how many the nodes of a query hold
+    auto ept = ept_readers.find(files[i].string());
+    if (h.signature == "EPTF" && ept != ept_readers.end())
+    {
+      try
+      {
+        EPTio* ept_reader = ept->second.get();
+        ept_reader->query(files[i].string(), qxmin, qymin, qxmax, qymax, buffer, false, {});
+        for (const auto& n : ept_reader->get_queried_nodes())
+          density_nodes.push_back({n.xmin, n.ymin, n.xmax, n.ymax, n.npoints});
+        npoints += ept_reader->get_queried_points();
+        continue;
+      }
+      catch (const std::exception&)
+      {
+        // fall back on the header
+      }
+    }
+
+    // Elsewhere the points of a file are assumed to spread evenly over its bounding box
+    density_nodes.push_back({h.min_x, h.min_y, h.max_x, h.max_y, (size_t)h.number_of_point_records});
+
+    double area = (h.max_x - h.min_x) * (h.max_y - h.min_y);
+    double ox = MIN(qxmax, h.max_x) - MAX(qxmin, h.min_x);
+    double oy = MIN(qymax, h.max_y) - MAX(qymin, h.min_y);
+    if (area > 0 && ox > 0 && oy > 0) npoints += (double)h.number_of_point_records * (ox*oy) / area;
+  }
+
+  return (size_t)npoints;
+}
+
+size_t FileCollection::count_points(double qxmin, double qymin, double qxmax, double qymax) const
+{
+  // Counting a straddling node whole would make a clipped border tile the densest thing around
+  double npoints = 0;
+  for (const auto& n : density_nodes)
+  {
+    double area = (n.xmax - n.xmin)*(n.ymax - n.ymin);
+    if (area <= 0) continue;
+
+    double ox = MIN(qxmax, n.xmax) - MAX(qxmin, n.xmin);
+    double oy = MIN(qymax, n.ymax) - MAX(qymin, n.ymin);
+    if (ox <= 0 || oy <= 0) continue;
+
+    npoints += (double)n.npoints * (ox*oy) / area;
+  }
+
+  return (size_t)npoints;
+}
+
+double FileCollection::peak_density(const Shape* query, double side) const
+{
+  std::vector<Shape*> tiles;
+  tile_extent(query->xmin(), query->ymin(), query->xmax(), query->ymax(), side, tiles);
+
+  double peak = 0;
+  for (const auto t : tiles)
+  {
+    // A tile holds what it reads, its own extent grown by the buffer
+    double rxmin = t->xmin() - buffer;
+    double rymin = t->ymin() - buffer;
+    double rxmax = t->xmax() + buffer;
+    double rymax = t->ymax() + buffer;
+    double area = (rxmax - rxmin)*(rymax - rymin);
+
+    if (area > 0)
+    {
+      double density = (double)count_points(rxmin, rymin, rxmax, rymax)/area;
+      if (density > peak) peak = density;
+    }
+
+    delete t;
+  }
+
+  return peak;
+}
+
+bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point, double bytes_per_area)
+{
+  if (chunk_size > 0 || budget_bytes <= 0 || queries.empty()) return true;
+
+  std::vector<Shape*> tiles;
+  bool tiled = false;
+
+  for (const auto q : queries)
+  {
+    // A circle carries its shape to the point filter. Rectangles would read the corners it excludes
+    if (q->type() != ShapeType::RECTANGLE)
+    {
+      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      continue;
+    }
+
+    double width  = q->xmax() - q->xmin();
+    double height = q->ymax() - q->ymin();
+    double area = width*height;
+    size_t npoints = estimate_points(q->xmin(), q->ymin(), q->xmax(), q->ymax());
+
+    if (area <= 0 || npoints == 0)
+    {
+      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      continue;
+    }
+
+    double density = (double)npoints/area;
+    double cost = bytes_per_m2(density, bytes_per_point, bytes_per_area);
+
+    if (cost <= 0)
+    {
+      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      continue;
+    }
+
+    // A chunk is measured on what it reads, its own extent plus the buffer
+    if ((width + 2*buffer)*(height + 2*buffer) <= budget_bytes/cost)
+    {
+      tiles.push_back(new Rectangle(q->xmin(), q->ymin(), q->xmax(), q->ymax()));
+      continue;
+    }
+
+    double side = std::sqrt(budget_bytes/cost) - 2*buffer;
+
+    // An average density hides the tiles denser than it, and one tile over budget ends the run.
+    // The side only ever decreases, so this settles
+    for (int pass = 0 ; pass < AUTO_CHUNK_PASSES && side > 2*buffer ; pass++)
+    {
+      double peak = peak_density(q, side);
+      if (peak <= density) break;
+
+      double shrunk = std::sqrt(budget_bytes/bytes_per_m2(peak, bytes_per_point, bytes_per_area)) - 2*buffer;
+      if (shrunk >= side) break;
+
+      side = shrunk;
+      density = peak;
+      cost = bytes_per_m2(density, bytes_per_point, bytes_per_area);
+    }
+
+    // Past this a chunk reads four times the points it owns, so the budget gives way to the buffer
+    if (side < 2*buffer)
+    {
+      side = 2*buffer;
+      double held = cost*(side + 2*buffer)*(side + 2*buffer);
+      warning("Chunks of %.0lf m hold %.0lf MB, more than the %.0lf MB they can afford. Reduce the buffer, the number of concurrent files, or the resolution.\n", side, held/1e6, budget_bytes/1e6);
+    }
+
+    size_t before = tiles.size();
+    tile_extent(q->xmin(), q->ymin(), q->xmax(), q->ymax(), side, tiles);
+
+    if (tiles.size() > before + 1) tiled = true;
+  }
+
+  if (!tiled)
+  {
+    for (auto p : tiles) delete p;
+    return true;
+  }
+
+  for (auto p : queries) delete p;
+  queries = tiles;
 
   return true;
 }
@@ -799,6 +1125,14 @@ bool FileCollection::get_chunk(int i, Chunk& chunk) const
     chunk.process = true;
   }
 
+  // The area of interest does not drive the chunking. It clips every chunk and rules out those it
+  // does not reach. Those remain available to buffer their neighbours
+  if (aoi != nullptr)
+  {
+    chunk.aoi = aoi;
+    if (!aoi->intersects(chunk.xmin, chunk.ymin, chunk.xmax, chunk.ymax)) chunk.process = false;
+  }
+
   chunk.id = i;
 
   return success;
@@ -825,6 +1159,9 @@ bool FileCollection::has_complete_bounds() const
 PathType FileCollection::get_format() const
 {
   const std::string& signature = headers[0].signature;
+
+  for (const auto& h : headers)
+    if (h.signature != signature) return MIXEDFILE;
 
   if (signature == "LASF")
     return LASFILE;
@@ -874,14 +1211,18 @@ bool FileCollection::get_chunk_regular(int i, Chunk& chunk) const
   }
 
   chunk.buffer = buffer;
+  chunk.crs = h.crs;
 
   // Perform a query to find the files that encompass the buffered region
-  std::vector<int> indexes = file_index.get_overlaps(h.min_x - buffer, h.min_y - buffer, h.max_x + buffer, h.max_y + buffer);
+  const Rectangle& b = file_index.get(i);
+  std::vector<int> indexes = file_index.get_overlaps(b.xmin() - buffer, b.ymin() - buffer, b.xmax() + buffer, b.ymax() + buffer);
   for (auto index : indexes)
   {
     std::string file = files[index].string();
     if (chunk.main_files[0] != file)
     {
+      // A neighbour in another CRS cannot be merged with the main file in a single read
+      if (!(headers[index].crs == h.crs)) continue;
       chunk.neighbour_files.push_back(file);
     }
   }
@@ -927,8 +1268,16 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
   if (chunk.xmax > xmax) chunk.xmax = xmax;
   if (chunk.ymin < ymin) chunk.ymin = ymin;
   if (chunk.ymax > ymax) chunk.ymax = ymax;
+  chunk.is_query = true;
   chunk.buffer = buffer;
   chunk.shape = q->type();
+
+  // The query's own rectangle, taken before the clamp above: a circle or a polygon reaching past the
+  // files would otherwise be read and clipped as a smaller, shifted one
+  chunk.qxmin = minx;
+  chunk.qymin = miny;
+  chunk.qxmax = maxx;
+  chunk.qymax = maxy;
 
   // With an R data.frame there is no file and thus no neighboring files. We can exit.
   if (use_dataframe)
@@ -943,6 +1292,7 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
   {
     chunk.main_files.push_back(files[0].string());
     chunk.name = files[0].stem().string() + "_" + std::to_string(i);
+    chunk.crs = headers[0].crs;
     return true;
   }
 
@@ -952,14 +1302,33 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
     int index = indexes[0];
     chunk.main_files.push_back(files[index].string());
     chunk.name = files[index].stem().string() + "_" + std::to_string(i);
-    return true;
+    chunk.crs = headers[index].crs;
+  }
+  else
+  {
+    // There are multiple files. All the files are part of the main
+    chunk.crs = headers[indexes[0]].crs;
+    for (auto index : indexes)
+    {
+      // The files of a query are merged in a single read. Points of two CRS cannot be mixed
+      if (!(headers[index].crs == chunk.crs))
+      {
+        last_error = "the query at [" + std::to_string(minx) + ", " + std::to_string(miny) + ", " + std::to_string(maxx) + ", " + std::to_string(maxy) + "] spans files with different CRS";
+        return false;
+      }
+
+      chunk.main_files.push_back(files[index].string());
+      if (chunk.name.empty()) chunk.name = files[index].stem().string() + "_" + std::to_string(i);
+    }
   }
 
-  // There are multiple files. All the files are part of the main
-  for (auto index : indexes)
+  // The query is expressed in the CRS of the collection, harmonized from the first file. A
+  // matched file in another CRS would need that query reprojected before reading, which is
+  // not supported yet: refuse rather than read the wrong location.
+  if (crs.is_valid() && chunk.crs.is_valid() && !(chunk.crs == crs))
   {
-    chunk.main_files.push_back(files[index].string());
-    if (chunk.name.empty()) chunk.name = files[index].stem().string() + "_" + std::to_string(i);
+    last_error = "the query at [" + std::to_string(minx) + ", " + std::to_string(miny) + ", " + std::to_string(maxx) + ", " + std::to_string(maxy) + "] targets a file whose CRS differs from the collection's";
+    return false;
   }
 
   // We search the file that contains the centroid of the query to assign a name to the query
@@ -978,6 +1347,9 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
     for (auto index : indexes)
     {
       std::string file = files[index].string();
+
+      // A neighbour in another CRS cannot be merged with the main file in a single read
+      if (!(headers[index].crs == chunk.crs)) continue;
 
       // if the file is not part of the main files
       auto it = std::find(chunk.main_files.begin(), chunk.main_files.end(), file);
@@ -1008,6 +1380,16 @@ int FileCollection::get_number_chunks() const
 int FileCollection::get_number_files() const
 {
   return files.size();
+}
+
+std::vector<CRS> FileCollection::get_crs_list() const
+{
+  std::vector<CRS> list;
+  for (const auto& h : headers)
+  {
+    if (std::find(list.begin(), list.end(), h.crs) == list.end()) list.push_back(h.crs);
+  }
+  return list;
 }
 
 int FileCollection::get_number_indexed_files() const
@@ -1054,9 +1436,8 @@ PathType FileCollection::parse_path(const std::string& path)
   // Check for EPT endpoint (remote or local ept.json)
   if (is_remote_path(path))
   {
-    // Check if URL path ends with ept.json (strip query params first)
     std::string url_path = path.substr(0, path.find('?'));
-    if (url_path.size() >= 8 && url_path.substr(url_path.size() - 8) == "ept.json")
+    if (is_ept_endpoint(path))
       return PathType::REMOTEEPTFILE;
 
     // Validate remote file has a LAS/LAZ extension
@@ -1079,7 +1460,7 @@ PathType FileCollection::parse_path(const std::string& path)
     if (std::filesystem::is_regular_file(file_path))
     {
       // Check for local EPT endpoint
-      if (file_path.filename() == "ept.json")
+      if (is_ept_endpoint(path))
         return PathType::EPTFILE;
 
       std::string ext = file_path.extension().string();
@@ -1119,6 +1500,11 @@ FileCollection::~FileCollection()
 void FileCollectionIndex::add(double xmin, double ymin, double xmax, double ymax)
 {
   bboxes.emplace_back(xmin, ymin, xmax, ymax);
+}
+
+void FileCollectionIndex::set(int i, double xmin, double ymin, double xmax, double ymax)
+{
+  bboxes[i] = Rectangle(xmin, ymin, xmax, ymax);
 }
 
 bool FileCollectionIndex::has_overlap(double xmin, double ymin, double xmax, double ymax) const

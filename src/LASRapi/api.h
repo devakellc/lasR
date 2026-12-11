@@ -48,6 +48,7 @@ bool is_indexed(std::string);
 
 // RAM tools
 unsigned long long getAvailableRAM();
+unsigned long long getMemoryLimit();
 unsigned long long getTotalRAM();
 
 // OpenMP tools
@@ -206,16 +207,20 @@ Pipeline focal(std::string connect_uid, double size, std::string fun = "mean", s
 Pipeline hull(std::string ofile = "");
 Pipeline hull_triangulation(std::string connect_uid, std::string ofile = "");
 Pipeline info();
+Pipeline keep_latest(double res = 5, double window = 3600, std::string use_attribute = "gpstime", std::vector<std::string> filter = {""});
 Pipeline load_raster(std::string file, int band = 1L);
 Pipeline load_matrix(std::vector<double> matrix, bool check = true);
-Pipeline local_maximum(double ws, double min_height = 2, std::vector<std::string> filter = {""}, std::string ofile = "", std::string use_attribute = "Z", bool record_attributes = false, std::string store_in_attribute = "");
-Pipeline local_maximum_raster(std::string connect_uid, double ws, double min_height = 2, std::vector<std::string> filter = {""}, std::string ofile = "");
+Pipeline local_maximum(double ws, double min_height = 2, std::vector<std::string> filter = {""}, std::string ofile = "", std::string use_attribute = "Z", bool record_attributes = false, std::string store_in_attribute = "", std::vector<double> ws_lut = {}, double ws_lut_min = 0, double ws_lut_step = 0.5);
+Pipeline local_maximum_raster(std::string connect_uid, double ws, double min_height = 2, std::vector<std::string> filter = {""}, std::string ofile = "", std::vector<double> ws_lut = {}, double ws_lut_min = 0, double ws_lut_step = 0.5);
+Pipeline multichm(double res = 1, double ws = 3, double min_height = 2, double layer_thickness = 0.5, double dist_2d = 3, double dist_3d = 5, bool use_max = false, std::vector<std::string> filter = {""}, std::string ofile = "", std::vector<double> ws_lut = {}, double ws_lut_min = 0, double ws_lut_step = 0.5, double depth_max = 0, double near_2d = 0, double zmin = 0, double zmin_surface = 0, bool lit_union = false, double cover_min = -1, std::string report = "z");
 Pipeline pit_fill(std::string connect_uid, int lap_size = 3, double thr_lap = 0.1, double thr_spk = -0.1, int med_size = 3, int dil_radius = 0, std::string ofile = "");
+Pipeline random_walker(std::string connect_uid_raster, std::string connect_uid_seeds, double th_tree = 2, double th_cr = 0.55, double max_cr = 20, double beta = 1, std::string ofile = "");
 Pipeline rasterize(double res, double window, std::vector<std::string> operators = {"max"}, std::vector<std::string> filter = {""}, std::string ofile = "", double default_value = -99999);
 Pipeline rasterize_triangulation(std::string connect_uid, double res, std::string ofile = "");
 Pipeline reader_coverage(std::vector<std::string> filter = {""}, std::string select = "*", int depth = -1);
 Pipeline reader_circles(std::vector<double> xc, std::vector<double> yc, std::vector<double> r, std::vector<std::string> filter = {""}, std::string select = "*", int depth = -1);
 Pipeline reader_rectangles(std::vector<double> xmin, std::vector<double> ymin, std::vector<double> xmax, std::vector<double> ymax, std::vector<std::string> filter = {""}, std::string select = "*", int depth = -1);
+Pipeline reader_polygons(std::string aoi, std::vector<std::string> filter = {""}, std::string select = "*", int depth = -1);
 Pipeline region_growing(std::string connect_uid_raster, std::string connect_uid_seeds, double th_tree = 2, double th_seed = 0.45, double th_cr = 0.55, double max_cr = 20, std::string ofile = "");
 Pipeline remove_attribute(std::string name);
 Pipeline remove_attributes(std::vector<std::string> names);
@@ -223,6 +228,8 @@ Pipeline remove_rgb();
 Pipeline keep_attributes(std::vector<std::string> names);
 Pipeline set_crs_epsg(int epsg);
 Pipeline set_crs_wkt(std::string wkt);
+Pipeline transform_crs_epsg(int epsg);
+Pipeline transform_crs_wkt(std::string wkt);
 Pipeline sampling_voxel(double res = 2, std::vector<std::string> filter = {""}, std::string method = "random", int shuffle_size = std::numeric_limits<int>::max());
 Pipeline sampling_pixel(double res = 2,  std::vector<std::string> filter = {""}, std::string method = "random", std::string use_attribute = "Z", int shuffle_size = std::numeric_limits<int>::max());
 Pipeline sampling_poisson(double distance = 2,  std::vector<std::string> filter = {""}, int shuffle_size = std::numeric_limits<int>::max());

@@ -59,7 +59,8 @@ def run_all_tests():
         'test_pipeline', 
         'test_plan',
         'test_functions',
-        'test_integration'
+        'test_integration',
+        'test_aoi_chunks'
     ]
     
     print("RUNNING TEST MODULES")
