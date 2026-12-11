@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <utility>
@@ -146,10 +147,13 @@ namespace
 #endif
   }
 
-  // 32-bit random suffix, drawn once per process at construction time.
+  // 32-bit random suffix. One generator for the process: the writers of a
+  // pipeline that writes one file per thread draw from it at the same time.
   U32 random_suffix()
   {
+    static std::mutex mutex;
     static std::mt19937 gen{(std::mt19937::result_type)std::chrono::steady_clock::now().time_since_epoch().count()};
+    std::lock_guard<std::mutex> lock(mutex);
     std::uniform_int_distribution<U32> dist;
     return dist(gen);
   }
