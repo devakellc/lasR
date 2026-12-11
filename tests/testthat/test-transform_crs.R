@@ -419,3 +419,51 @@ test_that("transform_crs keeps the buffer points of a chunk out of the counts an
       expect_equal(counts(case[[1]], case[[2]], epsg, buffer = case[[3]]), ref)
   }
 })
+
+test_that("transform_crs keeps the buffer points of a point cloud held in memory out of the counts and the outputs",
+{
+  # A data.frame and a point cloud loaded by read_cloud() have their own readers. They must flag
+  # the buffer points like the readers of files do: after transform_crs the flag is all that tells
+  # them, and a reader that does not set it has its buffer, or the whole cloud, counted and written.
+  f <- system.file("extdata", "Megaplot.las", package = "lasR")
+
+  las <- exec(callback(function(d) d, expose = "xyzi", no_las_update = TRUE), on = f)
+  attr(las, "crs") <- read_crs(f)
+  attr(las, "accuracy") <- c(0.01, 0.01, 0.01)
+
+  edit <- callback(function(d) { d$Intensity <- 60000L; d }, expose = "i", drop_buffer = TRUE)
+  edited <- callback(function(d) sum(d$Intensity == 60000L), expose = "i", no_las_update = TRUE)
+
+  counts <- function(reader, on, epsg = NULL)
+  {
+    # The stages modify a point cloud loaded by read_cloud(): each run gets its own
+    input <- function() if (is.null(on)) read_cloud(f, progress = FALSE) else on
+
+    # exec() takes no buffer for these inputs. local_maximum() asks for its 5 m
+    p <- reader + local_maximum(5)
+    if (!is.null(epsg)) p <- p + transform_crs(epsg)
+    o <- tempfile(fileext = ".las")
+    on.exit(unlink(o), add = TRUE)
+    s <- exec(p + summarise() + write_las(o), on = input(), noread = TRUE)
+    e <- exec(p + edit + edited, on = input(), noread = TRUE)
+    c(summarise = s$summary$npoints, write_las = exec(summarise(), on = o)$npoints, edited = e[[length(e)]])
+  }
+
+  readers <- list(
+    reader_rectangles(684800, 5017850, 684860, 5017900),
+    reader_circles(684830, 5017880, 20))
+
+  for (reader in readers)
+  {
+    # What the same query gives on the file: the points of the query, without those of the buffer
+    ref <- counts(reader, f)
+    expect_equal(unname(ref[c("write_las", "edited")]), unname(ref[c("summarise", "summarise")]))
+
+    for (on in list(las, NULL))
+    {
+      expect_equal(counts(reader, on), ref)
+      for (epsg in c(32617, 4326))
+        expect_equal(counts(reader, on, epsg), ref)
+    }
+  }
+})
