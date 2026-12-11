@@ -16,8 +16,9 @@
 // Design:
 //   - Each cell starts RAM-resident: a growing vector<U8> holds raw point bytes.
 //   - Aggregate RAM (capacity-tracked) is bounded by a configurable budget
-//     (default 256 MB). When over budget the largest RAM-resident cells are
-//     spilled in a single batch pass until aggregate < 40% of budget.
+//     (default 256 MB). When a buffer would grow past the budget the largest
+//     RAM-resident cells are spilled in a single batch pass until aggregate
+//     < 40% of budget.
 //     Eviction is one-way: once spilled, a cell stays spilled.
 //   - All spilled bytes append to a single shared spill log file. Each
 //     cell records (offset, byte_size) extents into the log; read_octant()
@@ -30,7 +31,7 @@
 //     allocated lazily on first append after spill. The aggregate
 //     write-buffer capacity across cells is bounded by a separate
 //     budget; the LRU-front cell's buffer is flushed and released when
-//     the budget is exceeded.
+//     a new one would exceed the budget.
 //   - The spill directory is created lazily on the first eviction. Small
 //     inputs that never exceed the RAM budget never touch disk.
 class COPCspill

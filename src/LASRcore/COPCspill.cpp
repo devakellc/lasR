@@ -208,6 +208,21 @@ bool COPCspill::append(const EPTkey& key, const U8* bytes)
 
   CellBuffer& cell = it->second;
 
+  // The budget is checked before a buffer grows, not only every check_cadence
+  // appends: a RAM-resident cell grows by doubling its capacity, and a large
+  // one doubling between two checks would take the spill up to twice its
+  // budget. Past the budget the largest cells are spilled first, and this one
+  // goes to disk instead of growing if that is not enough.
+  if (!cell.spilled && cell.ram.size() + point_size > cell.ram.capacity())
+  {
+    const U64 growth = std::max<U64>(cell.ram.capacity(), point_size);
+    if (agg_ram + growth > ram_budget)
+    {
+      if (!enforce_budget()) return false;
+      if (!cell.spilled && agg_ram + growth > ram_budget && !spill_cell(key, cell)) return false;
+    }
+  }
+
   if (!cell.spilled)
   {
     append_ram(cell, bytes);
@@ -256,6 +271,9 @@ bool COPCspill::append_spilled(const EPTkey& key, CellBuffer& cell, const U8* by
   // from agg_ram, which now bounds only RAM-resident pre-spill buffers).
   if (cell.write_buf.capacity() == 0)
   {
+    // Checked before the allocation, like the RAM budget in append(): many
+    // cells spilled between two checks would each allocate a write buffer.
+    if (agg_write_buf_bytes + write_buf_size > wb_budget && !enforce_write_buf_budget()) return false;
     cell.write_buf.reserve(write_buf_size);
     agg_write_buf_bytes += write_buf_size;
   }

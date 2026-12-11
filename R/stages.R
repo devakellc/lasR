@@ -1910,7 +1910,9 @@ write_las = function(ofile = paste0(tempdir(), "/*.las"), filter = "", keep_buff
 #' }
 #' Defaults are tuned for a few-GB input on a laptop. For multi-billion-point inputs (e.g.
 #' \code{LASR_COPC_MEMORY_BUDGET=4294967296} for a 4 GB total budget) raise the global knob
-#' rather than tuning each component.
+#' rather than tuning each component. The pre-spill RAM and the write buffers are checked before
+#' they grow, and stay within \code{LASR_COPC_RAM_BUDGET} and \code{LASR_COPC_SPILL_WRITE_BUDGET}
+#' (a write buffer takes 64 KiB).
 #'
 #' \strong{What the budgets do not bound.} The budgets bound the memory used for the points, not
 #' the bookkeeping of the octree. Its largest part is a table of one bit per cell of the
