@@ -21,13 +21,20 @@ class LASRtriangulate : public StageVector
 public:
   LASRtriangulate();
   bool process(PointCloud*& las) override;
-  bool interpolate(std::vector<double>& res, const Raster* raster = nullptr);
+  bool interpolate(std::vector<double>& res, PointCloud* las, const Raster* raster = nullptr);
   bool contour(std::vector<Edge>& edges) const;
+
+  // The mesh keeps the coordinates it was built from and does not follow a reprojection of the
+  // point cloud. For the stages that connect to it: false, with last_error set, if transform_crs()
+  // sits between this stage and 'consumer' in the pipeline
+  bool usable_by(const Stage* consumer, const std::list<std::unique_ptr<Stage>>& pipeline) const;
+
   double need_buffer() const override { return 20.0; }
 
-  // Coordinates and an index per point, the delaunator arrays, and the second index interpolating
-  // through them builds alongside. Its buckets follow the cell count and are not counted
-  double memory_per_point() const override { return 2*sizeof(double) + sizeof(int) + 15*sizeof(std::size_t) + sizeof(PointXYI) + sizeof(int); }
+  // Per point: the coordinates delaunator triangulates, the vertex and the value the mesh keeps
+  // of it, the delaunator arrays, and the second index that interpolating at the points builds
+  // alongside. Its buckets follow the cell count and are not counted
+  double memory_per_point() const override { return 2*sizeof(double) + sizeof(PointXYZ) + sizeof(double) + 15*sizeof(std::size_t) + sizeof(PointXYI) + sizeof(int); }
   void clear(bool last) override;
   bool write() override;
   bool set_parameters(const nlohmann::json&) override;
@@ -40,12 +47,11 @@ public:
 private:
   bool keep_large;
   double trim;
-  unsigned int npoints;
   std::vector<double> coords;
-  std::vector<int> index_map;
+  std::vector<PointXYZ> vertices;
+  std::vector<double> values;
   std::string use_attribute;
   delaunator::Delaunator* d;
-  PointCloud* las;
 };
 
 #endif
