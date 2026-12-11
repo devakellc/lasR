@@ -514,12 +514,18 @@ SEXP cpp_test2(std::vector<std::string> on)
   return execute(file);
 }
 
+// With `budget_bytes`, the chunks are then sized on that memory at `bytes_per_point`, as
+// execute.cpp does after it partitioned the endpoint (FileCollection::set_auto_chunk).
 SEXP cpp_ept_partition_inspect(std::string endpoint, int target_partitions,
                                Rcpp::List rects = Rcpp::List(),
-                               Rcpp::List circles = Rcpp::List())
+                               Rcpp::List circles = Rcpp::List(),
+                               double buffer = 0,
+                               double budget_bytes = 0,
+                               double bytes_per_point = 0)
 {
   FileCollection fc;
   if (!fc.read({endpoint})) Rcpp::stop(last_error);
+  fc.set_buffer(buffer);
 
   for (int i = 0; i < rects.size(); ++i) {
     Rcpp::NumericVector r = rects[i];
@@ -533,10 +539,14 @@ SEXP cpp_ept_partition_inspect(std::string endpoint, int target_partitions,
   }
 
   if (!fc.partition_ept(target_partitions)) Rcpp::stop(last_error);
+  if (budget_bytes > 0 && !fc.set_auto_chunk(budget_bytes, bytes_per_point, 0)) Rcpp::stop(last_error);
 
   int n = fc.get_number_chunks();
   Rcpp::NumericMatrix bb(n, 4);
   Rcpp::LogicalVector strict(n);
+  Rcpp::LogicalVector empty(n);
+  Rcpp::IntegerVector part_of(n);
+  Rcpp::NumericVector part_of_area(n);
   Rcpp::CharacterVector shape_type(n);
   Rcpp::NumericVector owner_xmax(n), owner_ymax(n);
   for (int i = 0; i < n; ++i) {
@@ -545,6 +555,9 @@ SEXP cpp_ept_partition_inspect(std::string endpoint, int target_partitions,
     bb(i, 0) = c.xmin; bb(i, 1) = c.ymin;
     bb(i, 2) = c.xmax; bb(i, 3) = c.ymax;
     strict[i] = c.strict_clip;
+    empty[i] = c.is_empty();
+    part_of[i] = c.part_of;
+    part_of_area[i] = c.part_of_area;
     switch (fc.get_query_type(i)) {
       case ShapeType::CIRCLE:    shape_type[i] = "circle";  break;
       case ShapeType::RECTANGLE: shape_type[i] = "rect";    break;
@@ -561,6 +574,9 @@ SEXP cpp_ept_partition_inspect(std::string endpoint, int target_partitions,
     Rcpp::_["nchunks"]     = n,
     Rcpp::_["bbox"]        = bb,
     Rcpp::_["strict_clip"] = strict,
+    Rcpp::_["empty"]       = empty,
+    Rcpp::_["part_of"]     = part_of,
+    Rcpp::_["part_of_area"] = part_of_area,
     Rcpp::_["shape_type"]  = shape_type,
     Rcpp::_["owner_xmax"]  = owner_xmax,
     Rcpp::_["owner_ymax"]  = owner_ymax,
@@ -973,7 +989,10 @@ RCPP_MODULE(tests)
            Rcpp::List::create(Rcpp::_["endpoint"],
                               Rcpp::_["target_partitions"],
                               Rcpp::_["rects"]   = Rcpp::List(),
-                              Rcpp::_["circles"] = Rcpp::List()),
+                              Rcpp::_["circles"] = Rcpp::List(),
+                              Rcpp::_["buffer"]  = 0,
+                              Rcpp::_["budget_bytes"] = 0,
+                              Rcpp::_["bytes_per_point"] = 0),
            "Inspect EPT partition");
   function("cpp_ept_should_auto_partition", &cpp_ept_should_auto_partition, "EPT auto-partition gate");
   function("cpp_strict_clip_decide", &cpp_strict_clip_decide, "Strict-clip decision predicate");

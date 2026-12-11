@@ -1225,3 +1225,41 @@ test_that("a partitioned endpoint returns what the endpoint read in one chunk re
     unlink(f)
   }
 })
+
+test_that("memory-sized chunks keep a query outside a partitioned endpoint", {
+  # Two rectangles: one across the four cells of the endpoint, one beyond the data (they end at
+  # x = 273643) whose buffer alone reaches them
+  inside  <- c(273400, 5274400, 273600, 5274600)
+  outside <- c(273646, 5274490, 273652, 5274510)
+
+  # partition_ept() cuts the first into four cells and passes the second through
+  msg <- capture.output(type = "message",
+    cells <- lasR:::.APITEST$cpp_ept_partition_inspect(ept, 4, list(inside, outside), buffer = 10))
+  expect_match(paste(msg, collapse = "\n"), "cannot find any file in [273646.0, 5274490.0, 273652.0, 5274510.0]", fixed = TRUE)
+  expect_equal(cells$nchunks, 5L)
+  expect_equal(cells$strict_clip, c(TRUE, TRUE, TRUE, TRUE, FALSE))
+  expect_equal(cells$empty, c(FALSE, FALSE, FALSE, FALSE, TRUE))
+  expect_equal(cells$part_of, c(0L, 0L, 0L, 0L, -1L))
+
+  # A budget of 300 kB at 100 bytes per point tiles each cell: the tiles replace the queries, and
+  # the query outside must still be among them for get_chunk_with_query() to report it. It is
+  # nobody's part and was not made strict; the tiles keep what their cell had
+  msg <- capture.output(type = "message",
+    tiles <- lasR:::.APITEST$cpp_ept_partition_inspect(ept, 4, list(inside, outside), buffer = 10, budget_bytes = 3e5, bytes_per_point = 100))
+  expect_match(paste(msg, collapse = "\n"), "cannot find any file in [273646.0, 5274490.0, 273652.0, 5274510.0]", fixed = TRUE)
+  n <- tiles$nchunks
+  expect_gt(n, 8L)
+  expect_equal(sum(tiles$empty), 1L)
+  expect_true(tiles$empty[n])
+  expect_false(tiles$strict_clip[n])
+  expect_equal(tiles$part_of[n], -1L)
+  expect_true(all(tiles$strict_clip[-n]))
+  expect_equal(tiles$part_of[-n], rep(0L, n - 1L))
+  expect_equal(tiles$part_of_area[-n], rep(200 * 200, n - 1L))
+  expect_equal(unique(tiles$owner_xmax[-n]), 273600)
+  expect_equal(unique(tiles$owner_ymax[-n]), 5274600)
+
+  # The tiles cover the rectangle inside once
+  bb <- tiles$bbox[-n, , drop = FALSE]
+  expect_equal(sum((bb[, 3] - bb[, 1]) * (bb[, 4] - bb[, 2])), 200 * 200)
+})
