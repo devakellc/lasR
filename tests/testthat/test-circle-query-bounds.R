@@ -129,20 +129,188 @@ test_that("circular raster crop bounds follow coordinate transformations",
     {
       new_center <- as.vector(mat[1:2, 1:2] %*% center + mat[1:2, 4])
       query <- reader_circles(center[1], center[2], 5)
-      reference <- exec(reader_circles(new_center[1], new_center[2], 5) +
-                        rasterize(1, "max"), on = transformed,
-                        progress = FALSE)
-      for (ofile in c(tempfile(fileext = ".tif"),
-                      paste0(tempfile(), "_*.tif")))
+      # The circular mask is only applied to a buffered raster
+      for (buffer in c(0, 3))
       {
-        actual <- exec(query + transform_with(mat) +
-                       rasterize(1, "max", ofile = ofile), on = points,
-                       progress = FALSE)$rasterize
-        expect_equal(as.vector(terra::ext(actual)),
-                     as.vector(terra::ext(reference)))
-        expect_equal(terra::values(actual), terra::values(reference))
-        unlink(terra::sources(actual))
+        reference <- exec(reader_circles(new_center[1], new_center[2], 5) +
+                          rasterize(1, "max"), on = transformed,
+                          buffer = buffer, progress = FALSE)
+        for (ofile in c(tempfile(fileext = ".tif"),
+                        paste0(tempfile(), "_*.tif")))
+        {
+          actual <- exec(query + transform_with(mat) +
+                         rasterize(1, "max", ofile = ofile), on = points,
+                         buffer = buffer, progress = FALSE)$rasterize
+          expect_equal(as.vector(terra::ext(actual)),
+                       as.vector(terra::ext(reference)))
+          expect_equal(terra::values(actual), terra::values(reference))
+          unlink(terra::sources(actual))
+        }
       }
     }
   }
+})
+
+test_that("a rotated circle keeps its radius",
+{
+  # Every point is more than 5 cm away from the edge of the three circles:
+  # the rotated coordinates are rounded to the centimetre.
+  points <- expand.grid(X = 0:40 + 0.25, Y = 0:40 + 0.75)
+  points$Z <- points$X + 2 * points$Y
+  f <- exec(write_las(tempfile(fileext = ".las")), on = points,
+            progress = FALSE)
+  on.exit(unlink(f))
+  angle <- pi / 6
+  rotation <- diag(4)
+  rotation[1:2, 1:2] <- matrix(c(cos(angle), sin(angle),
+                                 -sin(angle), cos(angle)), nrow = 2)
+  rotation[1:2, 4] <- c(100, 200)
+
+  for (center in list(c(20, 20), c(0, 20), c(38, 3)))
+  {
+    expected <- sum((points$X - center[1])^2 +
+                    (points$Y - center[2])^2 <= 7.65^2)
+    query <- reader_circles(center[1], center[2], 7.65)
+    for (input in list(points, f))
+    {
+      # The box of a rotated box is larger than the circle it was built for:
+      # the points read in the buffer must not be counted with those of the
+      # circle.
+      for (buffer in c(0, 6))
+      {
+        ans <- exec(query + transform_with(rotation) + summarise() +
+                    write_las(tempfile(fileext = ".las")), on = input,
+                    buffer = buffer, progress = FALSE)
+        expect_equal(ans$summary$npoints, expected)
+        expect_equal(exec(summarise(), on = ans$write_las,
+                          progress = FALSE)$npoints, expected)
+        unlink(ans$write_las)
+      }
+    }
+  }
+})
+
+test_that("circular queries keep their geometry on an EPT endpoint",
+{
+  ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  points <- read_las(ept, "xyz")
+
+  # One circle across an edge of the endpoint, one centred past its corner
+  for (circle in list(c(273360, 5274500, 50), c(273650, 5274650, 60)))
+  {
+    expected <- sum((points$X - circle[1])^2 +
+                    (points$Y - circle[2])^2 <= circle[3]^2)
+    expect_gt(expected, 0)
+    query <- reader_circles(circle[1], circle[2], circle[3])
+    for (buffer in c(0, 20))
+    {
+      streamed <- exec(query + summarise(), on = ept, buffer = buffer,
+                       progress = FALSE)
+      loaded <- exec(query + sort_points() + summarise(), on = ept,
+                     buffer = buffer, progress = FALSE)
+      expect_equal(streamed$npoints, expected)
+      expect_equal(loaded$npoints, expected)
+
+      output <- exec(query + write_las(tempfile(fileext = ".las")), on = ept,
+                     buffer = buffer, progress = FALSE)
+      expect_equal(exec(summarise(), on = output, progress = FALSE)$npoints,
+                   expected)
+      unlink(output)
+    }
+  }
+})
+
+test_that("a circular query clipped by an area of interest keeps its geometry",
+{
+  # reader_circles() takes no area of interest and reader_polygons() queries
+  # rectangles, but the engine reads an area of interest next to any query.
+  # It is given here the way a pipeline file gives it.
+  f <- system.file("extdata", "Topography.las", package = "lasR")
+  points <- read_las(f, "xyz")
+  circle <- c(273360, 5274500, 50)
+  aoi <- paste0("POLYGON((273357 5274357, 273400.0005 5274357, ",
+                "273400.0005 5274643, 273357 5274643, 273357 5274357))")
+  expected <- sum((points$X - circle[1])^2 +
+                  (points$Y - circle[2])^2 <= circle[3]^2 &
+                  points$X < 273400.0005)
+  expect_gt(expected, 0)
+
+  for (buffer in c(0, 20))
+  {
+    options <- lasR:::parse_options(f, NULL, buffer = buffer, progress = FALSE)
+    json <- lasR:::.APIOPERATIONS$generate_json(
+      reader_circles(circle[1], circle[2], circle[3]) + summarise(),
+      normalizePath(f), options)
+    pipeline <- paste(readLines(json, warn = FALSE), collapse = "\n")
+    expect_true(grepl('"radius"', pipeline, fixed = TRUE))
+    pipeline <- sub('"radius"', paste0('"aoi": "', aoi, '", "radius"'),
+                    pipeline, fixed = TRUE)
+    writeLines(pipeline, json)
+    expect_equal(exec(json)$npoints, expected)
+    unlink(json)
+  }
+})
+
+test_that("circular queries keep their geometry through a reprojection",
+{
+  f <- system.file("extdata", "Topography.las", package = "lasR")
+  points <- read_las(f, "xyz")
+
+  # The reprojected coordinates are rounded to the centimetre, or to 1e-7
+  # degree: the few points that sit on the edge of a circle may change side.
+  for (circle in list(c(273360, 5274500, 50), c(273650, 5274650, 60)))
+  {
+    expected <- sum((points$X - circle[1])^2 +
+                    (points$Y - circle[2])^2 <= circle[3]^2)
+    expect_gt(expected, 100)
+    query <- reader_circles(circle[1], circle[2], circle[3])
+    for (buffer in c(0, 20))
+    {
+      ans <- exec(query + transform_crs(32619) + summarise() +
+                  write_las(tempfile(fileext = ".las")), on = f,
+                  buffer = buffer, progress = FALSE)
+      expect_lt(abs(ans$summary$npoints - expected), 10)
+      expect_lt(abs(exec(summarise(), on = ans$write_las,
+                         progress = FALSE)$npoints - expected), 10)
+      unlink(ans$write_las)
+    }
+
+    # In degrees a circle is not a circle any more and a buffer is not a
+    # distance: only the points of the circle itself are checked.
+    ans <- exec(query + transform_crs(4326) + summarise(), on = f,
+                progress = FALSE)
+    expect_lt(abs(ans$npoints - expected), 10)
+  }
+
+  # The box of this circle reaches far outside the domain of the projection.
+  # Its points are still those of the whole file.
+  ans <- exec(reader_circles(273500, 5274500, 1e7) + transform_crs(32619) +
+              summarise(), on = f, buffer = 20, progress = FALSE)
+  expect_equal(ans$npoints, nrow(points))
+})
+
+test_that("a reprojected circular raster is masked with the requested circle",
+{
+  skip_if_not_installed("terra")
+  f <- system.file("extdata", "Topography.las", package = "lasR")
+  # A new stage for each run: both would otherwise write the same file
+  pipeline <- function()
+  {
+    reader_circles(273360, 5274500, 50) + transform_crs(32619) +
+      rasterize(2, "max")
+  }
+
+  # Without a buffer the raster holds the points of the circle and nothing
+  # is masked. With one it also holds the points read around the circle, and
+  # the mask removes them: both rasters cover the same cells but for a few
+  # along the edge of the circle. A mask centred on the part of the circle
+  # that has points would remove four cells in ten.
+  core <- exec(pipeline(), on = f, progress = FALSE)
+  buffered <- exec(pipeline(), on = f, buffer = 20, progress = FALSE)
+  expect_equal(as.vector(terra::ext(buffered)), as.vector(terra::ext(core)))
+
+  in_core <- !is.na(terra::values(core))
+  in_buffered <- !is.na(terra::values(buffered))
+  expect_gt(mean(in_buffered[in_core]), 0.95)
+  expect_lt(sum(in_buffered), 1.1 * sum(in_core))
 })
