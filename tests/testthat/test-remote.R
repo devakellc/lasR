@@ -367,3 +367,28 @@ test_that("a remote EPT tile that cannot be fetched is skipped with a warning th
     expect_length(lasR:::.APITEST$cpp_ept_staged_tiles(), 0L)
   }
 })
+
+test_that("a remote EPT endpoint whose first tile cannot be read is an error without the query string",
+{
+  skip_if_not_installed("httpuv")
+
+  ept_local <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  d <- tempfile("ept-broken-")
+  dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  file.copy(list.files(dirname(ept_local), full.names = TRUE), d, recursive = TRUE)
+  for (f in list.files(file.path(d, "ept-data"), full.names = TRUE))
+    writeLines(rep("this is not a LAZ file", 100), f)
+
+  port   <- httpuv::randomPort()
+  server <- httpuv::startServer("127.0.0.1", port, list(staticPaths = list("/" = d)))
+  on.exit(httpuv::stopServer(server), add = TRUE)
+
+  # The query string of a signed URL is a credential
+  url <- paste0("http://127.0.0.1:", port, "/ept.json?token=SECRET0123456789")
+  err <- tryCatch(suppressWarnings(exec(reader() + summarise(), on = url)), error = function(e) e)
+  expect_s3_class(err, "error")
+  expect_match(conditionMessage(err), paste0("cannot read the tile http://127\\.0\\.0\\.1:", port, "/ept-data/1-0-0-0\\.laz"))
+  expect_false(grepl("SECRET", conditionMessage(err), fixed = TRUE))
+  expect_false(grepl("token", conditionMessage(err), fixed = TRUE))
+})

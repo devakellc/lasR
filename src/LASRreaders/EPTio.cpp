@@ -317,7 +317,7 @@ void EPTio::find_probe_tile()
     try { json_str = read_file_contents(hier_path); }
     catch (const std::exception& e)
     {
-      if (page_error.empty()) page_error = std::string(": ") + e.what();
+      if (page_error.empty()) page_error = std::string(": ") + without_secret(e.what(), query_string);
       continue;
     }
 
@@ -346,7 +346,8 @@ void EPTio::find_probe_tile()
       }
       catch (const std::exception& e)
       {
-        throw std::runtime_error("cannot read the tile " + path + " of the EPT dataset " + base_path + ": " + e.what());
+        // The message names the file as it was opened, query string included
+        throw std::runtime_error("cannot read the tile " + without_query(path) + " of the EPT dataset " + base_path + ": " + without_secret(e.what(), query_string));
       }
     }
 
