@@ -203,8 +203,15 @@ class TestPipelinePlan(unittest.TestCase):
                 self.assertIs(report["valid"], False)
                 self.assertTrue(self.diagnostics(report, severity="error"))
             with self.subTest(chunk=value):
-                with self.assertRaises(ValueError):
-                    pylasr.summarise().set_chunk(value)
+                # Execution ignores a chunk size that is not positive, as it always has: the plan of
+                # such a run is the plan of the run without one. An infinite one is refused
+                pipeline = pylasr.summarise()
+                pipeline.set_chunk(value)
+                if value == float("inf"):
+                    self.assert_error(pipeline.plan(self.input_file), "invalid_configuration")
+                else:
+                    self.assertEqual(pipeline.plan(self.input_file), pylasr.summarise().plan(self.input_file))
+                    self.assertTrue(pipeline.execute(self.input_file)["success"])
         self.assertEqual(pylasr.rasterize(0, 0, ["max"]).plan(self.input_file)["status"],
                          "invalid")
         missing = self.root / "missing" / "output.las"

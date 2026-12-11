@@ -266,9 +266,10 @@ test_that("duplicate tile stems collide while one merged writer is allowed",
 
 test_that("known bad processing options and missing output parents return reports",
 {
-  for (value in c(-1, NA_real_, NaN, Inf))
+  invalid <- list(buffer = c(-1, NA_real_, NaN, Inf), chunk = Inf)
+  for (name in names(invalid))
   {
-    for (name in c("buffer", "chunk"))
+    for (value in invalid[[name]])
     {
       options <- setNames(list(value), name)
       report <- pipeline_plan(summarise(), on = plan_fixture(), with = options)
@@ -278,6 +279,14 @@ test_that("known bad processing options and missing output parents return report
       expect_identical(validate_pipeline(summarise(), on = plan_fixture(),
                                          with = options)$status, "invalid")
     }
+  }
+  # Execution ignores a chunk size that is not positive, as it always has: the plan of such a run is
+  # the plan of the run without one
+  unchunked <- pipeline_plan(summarise(), on = plan_fixture())
+  for (value in c(-1, NA_real_, NaN))
+  {
+    expect_equal(pipeline_plan(summarise(), on = plan_fixture(), chunk = value), unchunked)
+    expect_equal(exec(summarise(), on = plan_fixture(), chunk = value)$npoints, 30)
   }
   expect_identical(pipeline_plan(rasterize(0, "max"), on = plan_fixture())$status,
                    "invalid")

@@ -156,7 +156,7 @@ public:
   void set_verbose(bool b) { opt_verbose = b; };
   void set_buffer(double val) { opt_buffer = val; };
   void set_progress(bool b) { opt_progress = b; };
-  void set_chunk(double val);
+  void set_chunk(double val) { if(val> 0) opt_chunk = val; };
   void set_independent_files(bool b) { opt_independent_files = b; };
   void set_profile_file(const std::string& path) { opt_profiling_file = path; };
   void set_progress_file(const std::string& path) { opt_progress_file = path; };

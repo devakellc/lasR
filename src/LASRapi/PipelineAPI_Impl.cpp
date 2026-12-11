@@ -1,6 +1,5 @@
 #include <fstream>
 #include <iostream>
-#include <cmath>
 
 #include "api.h"
 
@@ -72,13 +71,6 @@ void Pipeline::set_nested_strategy(int ncores1, int ncores2)
 {
   opt_ncores = {ncores1, ncores2};
   opt_strategy = "nested";
-}
-
-void Pipeline::set_chunk(double val)
-{
-  if (!std::isfinite(val) || val < 0)
-    throw std::invalid_argument("chunk must be nonnegative and finite");
-  if (val > 0) opt_chunk = val;
 }
 
 std::string Pipeline::to_string() const
