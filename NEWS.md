@@ -9,6 +9,7 @@
 - Fix: #338 callback returning R object with multiple files
 - Fix: VPC output declares the point cloud extension version 2, which supports
   its point count and type without requiring encoding or per-dimension schemas.
+- Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
 
 # lasR 0.21.1
 
