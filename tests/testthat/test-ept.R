@@ -165,6 +165,57 @@ test_that("an area of interest prunes the EPT octree traversal",
   expect_equal(one_node$npoints, 4474)
 })
 
+test_that("an EPT tile that cannot be read is an error that names it",
+{
+  # Every tile is broken and the hierarchy has a second page. The reader used to try every tile
+  # and every page (all of a remote hierarchy) before an error that named none of them
+  src <- system.file("extdata", "ept-test-multi", package = "lasR")
+  d <- tempfile("ept_broken_")
+  dir.create(d)
+  file.copy(src, d, recursive = TRUE)
+  ept <- file.path(d, "ept-test-multi")
+  for (f in list.files(file.path(ept, "ept-data"), full.names = TRUE))
+    writeLines(rep("this is not a LAZ file", 100), f)
+  writeLines('{"1-0-0-0": 18806, "1-1-0-0": -1}', file.path(ept, "ept-hierarchy", "0-0-0-0.json"))
+  writeLines('{"1-1-0-0": 20250}', file.path(ept, "ept-hierarchy", "1-1-0-0.json"))
+
+  expect_error(suppressWarnings(exec(reader() + summarise(), on = file.path(ept, "ept.json"))), "cannot read the tile .*1-0-0-0\\.laz")
+})
+
+test_that("an EPT tile that ends early is an R error with every strategy, not a partial cloud",
+{
+  previous_strategy <- get_parallel_strategy()
+  on.exit({
+    unset_parallel_strategy()
+    set_parallel_strategy(previous_strategy)
+  }, add = TRUE)
+  unset_parallel_strategy()
+
+  src <- system.file("extdata", "ept-test-multi", package = "lasR")
+  d <- tempfile("ept_truncated_")
+  dir.create(d)
+  file.copy(src, d, recursive = TRUE)
+  ept <- file.path(d, "ept-test-multi", "ept.json")
+  tile <- file.path(d, "ept-test-multi", "ept-data", "1-1-0-0.laz")
+  size <- file.size(tile)
+  con <- file(tile, "rb")
+  bytes <- readBin(con, "raw", n = size)
+  close(con)
+  writeBin(bytes[seq_len(round(size * 0.7))], tile)
+
+  las <- system.file("extdata", "Topography.las", package = "lasR")
+  strategies <- list(sequential(), concurrent_points(2))
+  if (has_omp_support()) strategies <- c(strategies, list(concurrent_files(2)))
+
+  # The tile opens (its header is intact) and fails in the middle: the old LASlib ended it there
+  # and the reader returned the other tiles only
+  for (ncores in strategies)
+  {
+    expect_error(suppressWarnings(exec(reader() + summarise(), on = ept, ncores = ncores)), "1-1-0-0\\.laz")
+    expect_error(suppressWarnings(exec(reader() + summarise(), on = c(las, ept), ncores = ncores)), "1-1-0-0\\.laz")
+  }
+})
+
 ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
 
 test_that("EPT parallel full read equals serial full read",

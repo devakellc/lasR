@@ -46,7 +46,10 @@ plan_configuration <- function(pipeline, on, processing = "", catalog = "")
 test_that("plans expose checked stages, inputs, chunks and processing settings",
 {
   pipeline <- summarise(metrics = c("z_max", "i_mean", "count"))
-  report <- pipeline_plan(pipeline, on = plan_fixture(), ncores = sequential())
+  # The strategy of setup.R would win over the ncores argument (see with_strategy()): under
+  # concurrent_files(2) the one chunk of the file is read with two concurrent points, which the
+  # LAS reader decodes with
+  report <- with_strategy(sequential(), pipeline_plan(pipeline, on = plan_fixture(), ncores = sequential()))
 
   expect_s3_class(report, "lasr_pipeline_plan")
   expect_equal(report$schema_version, 1)
@@ -71,8 +74,8 @@ test_that("plans expose checked stages, inputs, chunks and processing settings",
   }
   expect_equal(report$processing$effective$concurrent_files, 1)
   expect_equal(report$processing$effective$concurrent_points, 1)
-  expect_equal(validate_pipeline(pipeline, on = plan_fixture(),
-                                 ncores = sequential()), report)
+  expect_equal(with_strategy(sequential(), validate_pipeline(pipeline, on = plan_fixture(),
+                                                             ncores = sequential())), report)
 })
 
 test_that("planning without inputs is incomplete and leaves the pipeline unchanged",

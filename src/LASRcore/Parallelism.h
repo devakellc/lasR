@@ -3,6 +3,23 @@
 
 #include <algorithm>
 
+// Shared by execution and its read-only plan, applied to the loops the strategy asks for before
+// anything else. Without OpenMP no two files are processed at once, but the LAS reader still
+// decodes LAZ with std::thread (LAZblocks): the threads of the outer loop go to the inner one.
+inline void fold_parallelism_without_openmp(int& files, int& points)
+{
+#ifndef _OPENMP
+  if (files > 1)
+  {
+    if (files > points) points = files;
+    files = 1;
+  }
+#else
+  (void)files;
+  (void)points;
+#endif
+}
+
 // Shared by execution and its read-only plan. Preserve the executor's ordering:
 // a single chunk swaps the loops before stage constraints are applied.
 inline int adjust_parallelism(int& files, int& points, int chunks,

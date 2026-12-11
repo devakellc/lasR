@@ -294,12 +294,18 @@ void EPTio::open(const std::string& endpoint)
 
 void EPTio::find_probe_tile()
 {
-  // Walk the hierarchy (BFS) until we find a real tile we can open, and record
-  // its path for later use by populate_header(). Descend into sub-hierarchy
-  // pages (point_count == -1) as needed so sparse/deep hierarchies still yield
-  // a usable result. Fail loudly rather than leave probe_tile_path empty.
+  // Walk the hierarchy (BFS) until we find a real tile, and record its path
+  // for later use by populate_header(). Descend into sub-hierarchy pages
+  // (point_count == -1) as needed so sparse/deep hierarchies still yield a
+  // usable result. Fail loudly rather than leave probe_tile_path empty.
+  //
+  // A tile the hierarchy lists but that cannot be opened is an error, raised
+  // with its own message: the other tiles are read the same way and would fail
+  // the same way, and trying them meant fetching every page of the hierarchy of
+  // a remote dataset, without a word, before failing anyway.
   std::deque<EPTkey> pages_to_visit;
   pages_to_visit.push_back(EPTkey(0, 0, 0, 0));
+  std::string page_error;
 
   while (!pages_to_visit.empty())
   {
@@ -309,7 +315,11 @@ void EPTio::find_probe_tile()
     std::string hier_path = hierarchy_path(page_key);
     std::string json_str;
     try { json_str = read_file_contents(hier_path); }
-    catch (...) { continue; }
+    catch (const std::exception& e)
+    {
+      if (page_error.empty()) page_error = std::string(": ") + without_secret(e.what(), query_string);
+      continue;
+    }
 
     nlohmann::json hierarchy = nlohmann::json::parse(json_str);
 
@@ -334,7 +344,11 @@ void EPTio::find_probe_tile()
         probe_tile_path = path;
         return;
       }
-      catch (...) { continue; }
+      catch (const std::exception& e)
+      {
+        // The message names the file as it was opened, query string included
+        throw std::runtime_error("cannot read the tile " + without_query(path) + " of the EPT dataset " + base_path + ": " + without_secret(e.what(), query_string));
+      }
     }
 
     // Second pass: queue any sub-hierarchy pages for further traversal
@@ -348,7 +362,7 @@ void EPTio::find_probe_tile()
     }
   }
 
-  throw std::runtime_error("EPT dataset has no readable tiles to derive schema from: " + base_path);
+  throw std::runtime_error("EPT dataset has no readable tiles to derive schema from: " + base_path + page_error);
 }
 
 void EPTio::parse_ept_json()
@@ -632,11 +646,34 @@ bool EPTio::read_point(Point* p)
 {
   while (true)
   {
-    // Try reading from current tile
-    if (current_tile && current_tile->read_point(p))
+    // Try reading from current tile. LASlib throws when a tile cannot be decoded to its end (a
+    // truncated or corrupt tile, a connection lost in the middle of it), with the name of the tile
+    // in its message. The error ends the run: execute() abandons the chunk and raises the error on
+    // the main thread. The old LASlib ended the tile there without a word, so the chunk silently
+    // lacked the rest of the tile. A tile that cannot be opened at all is still skipped with a
+    // warning, see open_next_tile().
+    if (current_tile)
     {
-      points_read++;
-      return true;
+      bool read = false;
+      try
+      {
+        read = current_tile->read_point(p);
+      }
+      catch (const std::exception& e)
+      {
+        // A remote tile is decoded from its copy in /vsimem/: the error names the tile instead
+        if (current_vsimem_path.empty()) throw;
+        std::string what = e.what();
+        for (size_t pos = what.find(current_vsimem_path) ; pos != std::string::npos ; pos = what.find(current_vsimem_path, pos + current_label.size()))
+          what.replace(pos, current_vsimem_path.size(), current_label);
+        throw std::runtime_error(what);
+      }
+
+      if (read)
+      {
+        points_read++;
+        return true;
+      }
     }
 
     // Current tile exhausted, try next
@@ -817,6 +854,7 @@ void EPTio::release_current_tile() noexcept
   if (!current_vsimem_path.empty()) VSIUnlink(current_vsimem_path.c_str());
 #endif
   current_vsimem_path.clear();
+  current_label.clear();
 }
 
 size_t EPTio::fetch_threads_started() const
@@ -888,6 +926,7 @@ bool EPTio::open_next_tile()
     // LASlib reads the tile on this thread, the one lasR reads the points on: what LASlib and
     // LASio have to say (a malformed VLR, a truncated file) goes through lasR's messages
     current_tile = new LASio();
+    current_label = label;
 
     try
     {

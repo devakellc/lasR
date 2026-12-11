@@ -1,3 +1,19 @@
+# lasR 0.22
+
+- New: `summarise()` reports area, point density and pulse density
+- New: `local_maximum()` supports variable windows size.
+- Fix: `summarise()` area, density and pulse density for circular queries used the bounding square instead of the disc. After `transform_crs()` or `transform_with()` with a matrix, a circular query counts the points of the requested circle and its area is that of the moved disc, or of the moved outline of the disc when the move does not keep it a circle, in the units of the moved coordinates.
+- Fix: heap-corrupting data race in thread_safe_print #328
+- Fix: `write_las()` no longer flags a scale and an offset in the Extra Bytes VLR for attributes whose scale is 1 and offset is 0. Such integer attributes were read as doubles by other software, such as `rlas`.
+- Fix: `rasterize()` over tiles could shift a chunk by one cell, or put a point lying on a cell edge in a different cell than a single-file run, when the resolution has no exact binary value (e.g. 1.2, 1.4) and the tile origins are not on the raster grid.
+- Fix: `local_maximum()` dropped some tree tops as "duplicated FID" when the stored Y integers are negative (Y offset of the file above the data).
+- Change: a LAS or LAZ file, or a tile of an EPT dataset, that ends early or cannot be decoded is now an error naming the file. The previous LASlib stopped reading it without an error, so the chunk lacked the rest of its points.
+- New: `reader()` decodes a LAZ file, COPC included, with the threads of `concurrent_points()` (the inner level of `nested()`), and the points come in the order of a sequential read. A build without OpenMP decodes in parallel too. An EPT endpoint is still decoded by one thread per chunk.
+
+# lasR 0.21.4
+
+- Fix: #355 `normalize()` / `transform_with()` produced NaN heights (written as large negative Z such as -2147483) for points lying on collinear convex hull edges. Zero-area triangles are now skipped during TIN interpolation and non-finite values are treated as no-data.
+
 # lasR 0.21.2
 
 - New: `reader()` accepts several EPT endpoints

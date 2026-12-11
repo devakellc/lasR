@@ -468,8 +468,9 @@ bool LASRlaswriter::write()
 
 // A merged output is written by every chunk and finished once, after the last one, by the run
 // (Engine::finish()): a failure is the error of the run. lasio->finish() returns false when a LAS
-// or LAZ file could not be completed and throws when the COPC writer could not finalise its file,
-// which it then removes. A separate output was finished by write().
+// or LAZ file could not be completed, and throws the error LASlib raised while finishing it (once
+// the writer is released) or when the COPC writer could not finalise its file, which it then
+// removes. A separate output was finished by write().
 bool LASRlaswriter::finish()
 {
   if (lasio == nullptr) return true;

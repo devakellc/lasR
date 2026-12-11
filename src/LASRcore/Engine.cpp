@@ -167,10 +167,21 @@ bool Engine::run()
 
   bool success;
 
-  if (streamable)
-    success = run_streamed();
-  else
-    success = run_loaded();
+  // A reader may throw (LASlib throws its errors, the parallel decoder those of its threads): the
+  // stages still release the chunk and the point cloud is freed before the error goes up
+  try
+  {
+    if (streamable)
+      success = run_streamed();
+    else
+      success = run_loaded();
+  }
+  catch (...)
+  {
+    try { clear(); } catch (...) {} // the first error is the one to report
+    clean();
+    throw;
+  }
 
   // Cleanup of the chunk. A file of the chunk was finished by write() when the chunk succeeded.
   // When it failed, the error is the one of the stage that failed: what the cleanup could not

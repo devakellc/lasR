@@ -205,6 +205,7 @@ ReturnType execute(const std::string& config_file)
     ncpu_outer_loop = ncpu[0];
     ncpu_inner_loops = ncpu[1];
   }
+  fold_parallelism_without_openmp(ncpu_outer_loop, ncpu_inner_loops);
   if (ncpu_outer_loop > 1 && ncpu_inner_loops > 1) omp_set_max_active_levels(2); // nested
 
   //#ifdef USING_R
@@ -369,19 +370,38 @@ ReturnType execute(const std::string& config_file)
 
           log(flog, verbose, "Processing chunk %d/%d in thread %d: %s\n", i+1, n, omp_get_thread_num(), chunk.name.c_str()); // # nocov
 
-          // set_chunk() initialize the region we are working with which is a sub-part of the
-          // overall processed region
-          if (!private_pipeline.set_chunk(chunk))
+          // An exception must not leave an iteration of an 'omp for' loop (std::terminate()): LASlib
+          // throws its errors (std::runtime_error), lasR may throw std::string.
+          try
           {
+            // set_chunk() initialize the region we are working with which is a sub-part of the
+            // overall processed region
+            if (!private_pipeline.set_chunk(chunk))
+            {
+              record_failure();
+              continue;
+            }
+
+            // run() does execute the pipeline. This is encapsulated but at the end each stage
+            // is supposed to contains the data for the current chunk and optionally write the
+            // result into a file
+            if (!private_pipeline.run())
+            {
+              record_failure();
+              continue;
+            }
+          }
+          catch (const std::exception& e)
+          {
+            last_error = e.what(); // thread_local: record_failure() keeps the first one
+            log(flog, verbose, "ERROR: %s\n", e.what());
             record_failure();
             continue;
           }
-
-          // run() does execute the pipeline. This is encapsulated but at the end each stage
-          // is supposed to contains the data for the current chunk and optionally write the
-          // result into a file
-          if (!private_pipeline.run())
+          catch (const std::string& e)
           {
+            last_error = e;
+            log(flog, verbose, "ERROR: %s\n", e.c_str());
             record_failure();
             continue;
           }

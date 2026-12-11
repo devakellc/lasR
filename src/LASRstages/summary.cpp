@@ -24,6 +24,81 @@ LASRsummary::LASRsummary()
   get_number_of_returns = AttributeAccessor("NumberOfReturns");
 }
 
+// Area of the part of the disc of centre (cx, cy) and radius r that lies within the rectangle
+// [xmin, xmax] x [ymin, ymax]. In the frame of the centre, a column u of the disc spans
+// [-s(u), s(u)] with s(u) = sqrt(r^2 - u^2) and the rectangle keeps [y1, y2] of it, a length of
+// c(y2) - c(y1) with c(y) = min(max(y, -s), s) = sign(y) * min(|y|, s). The area is the integral of
+// that length over the columns [a, b] shared by the disc and the rectangle.
+static double disc_rectangle_area(double cx, double cy, double r, double xmin, double ymin, double xmax, double ymax)
+{
+  const double pi = 3.14159265358979323846;
+  const double a = std::max(xmin - cx, -r);
+  const double b = std::min(xmax - cx, r);
+  const double y1 = ymin - cy;
+  const double y2 = ymax - cy;
+  if (r <= 0 || a >= b || y1 >= y2) return 0;
+
+  // Primitive of s(u) and its integral over [lo, hi] within [a, b]
+  auto S = [r](double u) { return 0.5 * (u * std::sqrt(std::max(0.0, r * r - u * u)) + r * r * std::asin(std::max(-1.0, std::min(1.0, u / r)))); };
+  auto I = [&](double lo, double hi) { lo = std::max(lo, a); hi = std::min(hi, b); return (hi > lo) ? S(hi) - S(lo) : 0.0; };
+
+  // Integral of min(t, s(u)) over [a, b] for t >= 0: s(u) >= t where |u| <= k
+  auto M = [&](double t)
+  {
+    if (t >= r) return I(-r, r);
+    double k = std::sqrt(r * r - t * t);
+    return t * std::max(0.0, std::min(b, k) - std::max(a, -k)) + I(-r, -k) + I(k, r);
+  };
+
+  auto G = [&](double y) { return (y >= 0) ? M(y) : -M(-y); };
+
+  double area = G(y2) - G(y1);
+  return std::max(0.0, std::min(area, pi * r * r));
+}
+
+// The part of a ring on one side of the line x = v (axis 0) or y = v (axis 1): the side of the
+// larger coordinates when 'above', the other one otherwise. One step of Sutherland-Hodgman.
+static std::vector<PointXY> clip_ring(const std::vector<PointXY>& ring, int axis, double v, bool above)
+{
+  std::vector<PointXY> out;
+  const size_t n = ring.size();
+  for (size_t i = 0; i < n; ++i)
+  {
+    const PointXY& a = ring[(i + n - 1) % n];
+    const PointXY& b = ring[i];
+    const double ca = (axis == 0) ? a.x : a.y;
+    const double cb = (axis == 0) ? b.x : b.y;
+    const bool keep_a = above ? ca >= v : ca <= v;
+    const bool keep_b = above ? cb >= v : cb <= v;
+    if (keep_a != keep_b)
+    {
+      const double t = (v - ca) / (cb - ca);
+      out.push_back(PointXY(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)));
+    }
+    if (keep_b) out.push_back(b);
+  }
+  return out;
+}
+
+// Area of the part of a ring that lies within the rectangle [xmin, xmax] x [ymin, ymax]. The
+// shoelace formula is taken relative to a vertex of the ring: with the coordinates of a projected
+// CRS (millions of metres) its products would cancel down to a hundredth of a square metre.
+static double ring_rectangle_area(std::vector<PointXY> ring, double xmin, double ymin, double xmax, double ymax)
+{
+  ring = clip_ring(ring, 0, xmin, true);
+  ring = clip_ring(ring, 0, xmax, false);
+  ring = clip_ring(ring, 1, ymin, true);
+  ring = clip_ring(ring, 1, ymax, false);
+  if (ring.size() < 3) return 0;
+
+  const double x0 = ring[0].x;
+  const double y0 = ring[0].y;
+  double area = 0;
+  for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+    area += (ring[j].x - x0) * (ring[i].y - y0) - (ring[i].x - x0) * (ring[j].y - y0);
+  return std::fabs(area) / 2;
+}
+
 bool LASRsummary::set_chunk(Chunk& chunk)
 {
   Stage::set_chunk(chunk);
@@ -31,15 +106,56 @@ bool LASRsummary::set_chunk(Chunk& chunk)
   // Remember which chunk the next row of metrics belongs to, see sort()
   chunk_id = chunk.id;
 
-  // Accumulate the area of each chunk's core extent (buffer excluded) to get
-  // the bounding-box area of the coverage. Used to derive point and pulse
-  // density (npoints / area). Matches lidR's density(LAScatalog) semantics.
   // A chunk the engine cut from a larger one counts for that one, once: the
-  // area must not depend on the parts the engine made of it.
+  // area must not depend on the parts the engine made of it. Such parts are
+  // made of rectangles only (FileCollection::partition_ept()): a circle is
+  // never one.
   if (chunk.part_of >= 0)
+  {
     parts_area[chunk.part_of] = chunk.part_of_area;
+    return true;
+  }
+
+  // Accumulate the area of each chunk's core extent (buffer excluded) to get
+  // the area of the coverage, in the units of the coordinates of the points
+  // this stage receives. Used to derive point and pulse density (npoints /
+  // area). For files and rectangular queries this is the sum of the bounding
+  // boxes, like lidR's density(LAScatalog). For a circular query process()
+  // counts the points of the circle that was asked for (is_buffer_point()), so
+  // the area is that of the requested disc within the extent of the files:
+  // pi * r^2 for a disc within the coverage, less where it crosses the edge.
+  // An extent can also be inverted when a query lies outside the coverage but
+  // within the buffer: it selects no point and adds no area.
+  if (!chunk.footprint.coordinates.empty())
+  {
+    // A stage moved the points by a map that does not keep a circle a circle
+    // (a reprojection, a matrix that is not a similarity): the region is the
+    // moved outline of the requested circle (Chunk::start_move()), taken
+    // within the moved extent. That is exact, up to the 720 chords of the
+    // outline, for a disc within the coverage, and for a disc crossing the edge
+    // of the coverage without a buffer. With a buffer the outline also covers
+    // the part of the disc in the buffer beyond the edge, and the moved extent,
+    // the bounding box of the moved coverage, cuts that part off only where the
+    // move keeps the edge parallel to an axis (a scaling along the axes): after
+    // a shear or a reprojection some of it counts.
+    area += ring_rectangle_area(chunk.footprint.coordinates, xmin, ymin, xmax, ymax);
+  }
+  else if (chunk.shape == ShapeType::CIRCLE)
+  {
+    // The requested circle, or the moved one when a stage moved the points by
+    // a similarity (Chunk::move_query()), within the extent. After a move the
+    // extent is the bounding box of the moved coverage: for a disc crossing the
+    // edge of the coverage the area is exact for a translation, a scaling, a
+    // reflection or a quarter turn, and can include a part of the disc outside
+    // the coverage after another rotation.
+    double qxmin, qymin, qxmax, qymax;
+    chunk.query_bounds(qxmin, qymin, qxmax, qymax);
+    area += disc_rectangle_area((qxmin + qxmax) / 2, (qymin + qymax) / 2, (qxmax - qxmin) / 2, xmin, ymin, xmax, ymax);
+  }
   else
-    area += (xmax - xmin) * (ymax - ymin);
+  {
+    area += std::max(0.0, xmax - xmin) * std::max(0.0, ymax - ymin);
+  }
 
   return true;
 }

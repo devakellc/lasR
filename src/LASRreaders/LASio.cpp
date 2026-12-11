@@ -1,13 +1,42 @@
 #include "LASio.h"
+#include "LAZblocks.h"
 #include "COPCwriter.h"
 #include "print.h"
 
+#include <algorithm>
 #include "lasreader.hpp"
+#include "lasreader_las.hpp"
 #include "laswriter.hpp"
 #include "laswriter_copc.hpp"
 #include "laszip_decompress_selective_v3.hpp"
 #include "lasindex.hpp"
 #include "lasquadtree.hpp"
+
+#include <cstring>
+#include <set>
+#include <string>
+
+// Splits a LAStools command line on spaces and parses it with LASreadOpener::parse(), as the
+// former LASreadOpener::parse_str() did. LASlib reports an invalid option by throwing (see byebye()).
+static void parse_lastools_options(LASreadOpener* lasreadopener, std::string& str)
+{
+  std::vector<char*> argv(1, nullptr); // argv[0] is the program name, never read
+  size_t len = str.size();
+  size_t p = 0;
+  while (p < len)
+  {
+    while (p < len && str[p] == ' ') p++;
+    if (p < len)
+    {
+      argv.push_back(&str[p]);
+      while (p < len && str[p] != ' ') p++;
+      if (p < len) str[p] = '\0';
+      p++;
+    }
+  }
+
+  lasreadopener->parse((int)argv.size(), argv.data());
+}
 
 #define EPSILON 1e-9
 
@@ -31,6 +60,9 @@ LASio::LASio()
   laswriter = nullptr;
   copcwriter = nullptr;
   point = nullptr;
+
+  nthreads = 1;
+  parallel_started = false;
 
   intensity = AttributeAccessor("Intensity");
   returnnumber = AttributeAccessor("ReturnNumber");
@@ -105,23 +137,23 @@ bool LASio::query(const std::vector<std::string>& main_files, const std::vector<
 
   //print("LASlib filters = '%s'\n", sfilter.c_str());
 
-  const char* tmp = sfilter.c_str();
-  int n = strlen(tmp)+1;
-  char* filtercpy = (char*)malloc(n); memcpy(filtercpy, tmp, n);
-
   // The openner must survive to the reader otherwise there are some pointer invalidation.
   lasreadopener = new LASreadOpener;
   lasreadopener->set_merged(true);
   lasreadopener->set_stored(false);
   //lasreadopener->set_populate_header(true);
   //lasreadopener->set_buffer_size(buffer);
-  lasreadopener->parse_str(filtercpy);
+  parse_lastools_options(lasreadopener, sfilter);
   lasreadopener->set_copc_stream_ordered_by_chunk();
-
-  free(filtercpy);
 
   for (auto& file : main_files) lasreadopener->add_file_name(file.c_str(), TRUE);
   for (auto& file : neighbour_files) lasreadopener->add_file_name(file.c_str(), TRUE);
+
+  // LASlib skips a name it cannot add without a word: the query would read fewer files
+  std::set<std::string> names(main_files.begin(), main_files.end());
+  names.insert(neighbour_files.begin(), neighbour_files.end());
+  if (lasreadopener->get_file_name_number() != names.size())
+    throw std::runtime_error("LASlib cannot read the files of the chunk starting with " + main_files[0]);
 
   if (circle)
     lasreadopener->set_inside_circle((xmin+xmax)/2, (ymin+ymax)/2,  (xmax-xmin)/2 + buffer + EPSILON);
@@ -175,6 +207,9 @@ void LASio::open(const std::string& file)
 
   lasreadopener = new LASreadOpener;
   lasreadopener->add_file_name(file.c_str());
+  if (lasreadopener->get_file_name_number() != 1)
+    throw std::runtime_error("LASlib cannot read " + file); // a name it cannot add is skipped without a word
+  lasreadopener->set_copc_stream_ordered_by_chunk();
   lasreader = lasreadopener->open();
 
   if (!lasreader)
@@ -336,8 +371,8 @@ void LASio::populate_header(Header* header, bool read_first_point)
   if (lasreader->header.number_attributes > 0 &&
       lasreader->point.extra_bytes_number < lasreader->header.get_attributes_size())
   {
-    warning("Malformed file: the Extra Bytes VLR declares %d byte(s) of extra attributes but each point record only reserves %d. Unbacked extra attributes are read as 0.\n",
-            (int)lasreader->header.get_attributes_size(), (int)lasreader->point.extra_bytes_number);
+    LASMessage(LAS_WARNING, "Malformed file: the Extra Bytes VLR declares %d byte(s) of extra attributes but each point record only reserves %d. Unbacked extra attributes are read as 0.",
+               (int)lasreader->header.get_attributes_size(), (int)lasreader->point.extra_bytes_number);
   }
 
   // Preserve the raw header indices even when an attribute is not supported.
@@ -554,8 +589,8 @@ void LASio::init(const Header* header)
     if (lascoreattributes.count(attribute.name) == 0)
     {
       LASattribute attr(attribute.type-1, attribute.name.c_str(), attribute.description.c_str());
-      attr.set_scale(attribute.scale_factor);
-      attr.set_offset(attribute.value_offset);
+      if (attribute.scale_factor != 1.0) attr.set_scale(attribute.scale_factor);
+      if (attribute.value_offset != 0.0) attr.set_offset(attribute.value_offset);
       lasheader->add_attribute(attr);
       extrabytes_offsets.push_back(attribute.offset);
     }
@@ -579,45 +614,86 @@ void LASio::init(const Header* header)
   reset_accessor();
 }
 
-bool LASio::read_point(Point* p)
+void LASaccessors::to_point(const LASpoint& lp, const LASheader& h, Point* p)
 {
-  if (!lasreader->read_point()) return false;
-
   p->zero();
-  p->set_X(lasreader->point.get_X());
-  p->set_Y(lasreader->point.get_Y());
-  p->set_Z(lasreader->point.get_Z());
-  intensity(p, lasreader->point.get_intensity());
-  returnnumber(p, lasreader->point.get_return_number());
-  numberofreturns(p, lasreader->point.get_number_of_returns());
-  classification(p, lasreader->point.get_classification());
-  userdata(p, lasreader->point.get_user_data());
-  psid(p, lasreader->point.get_point_source_ID());
-  scanangle(p, lasreader->point.get_scan_angle());
-  gpstime(p, lasreader->point.get_gps_time());
-  scannerchannel(p, lasreader->point.get_extended_scanner_channel());
-  red(p, lasreader->point.get_R());
-  green(p, lasreader->point.get_G());
-  blue(p, lasreader->point.get_B());
-  nir(p, lasreader->point.get_NIR());
-  for (int i = 0 ; i < lasreader->header.number_attributes ; i++)
+  p->set_X(lp.get_X());
+  p->set_Y(lp.get_Y());
+  p->set_Z(lp.get_Z());
+  intensity(p, lp.get_intensity());
+  // The 4-bit fields of the point formats 6 to 10 (values up to 15): get_return_number() and
+  // get_number_of_returns() return the 3-bit legacy fields, which the decoders clamp to 7
+  returnnumber(p, lp.get_return_number_uni());
+  numberofreturns(p, lp.get_number_of_returns_uni());
+  classification(p, lp.get_classification());
+  userdata(p, lp.get_user_data());
+  psid(p, lp.get_point_source_ID());
+  scanangle(p, lp.get_scan_angle());
+  gpstime(p, lp.get_gps_time());
+  scannerchannel(p, lp.get_extended_scanner_channel());
+  red(p, lp.get_R());
+  green(p, lp.get_G());
+  blue(p, lp.get_B());
+  nir(p, lp.get_NIR());
+  for (int i = 0 ; i < h.number_attributes ; i++)
   {
-    int data_type = lasreader->header.attributes[i].data_type;
+    int data_type = h.attributes[i].data_type;
     if (data_type == 0 || data_type > 10) continue; // Skip raw bytes and deprecated types
     // #117: skip extra-byte attributes that the point record does not actually back
     // (malformed Extra Bytes VLR, see populate_header) to avoid a null/OOB dereference.
-    if (lasreader->point.extra_bytes == nullptr ||
-        lasreader->header.attribute_starts[i] + lasreader->header.attribute_sizes[i] > lasreader->point.extra_bytes_number)
+    if (lp.extra_bytes == nullptr ||
+        h.attribute_starts[i] + h.attribute_sizes[i] > lp.extra_bytes_number)
       continue;
-    extrabytes[i](p, lasreader->point.get_attribute_as_float(i));
+    extrabytes[i](p, lp.get_attribute_as_float(i));
   }
-  eof_bit(p, lasreader->point.get_edge_of_flight_line());
-  scandirection_bit(p, lasreader->point.get_scan_direction_flag());
-  withheld_bit(p, lasreader->point.get_withheld_flag());
-  synthetic_bit(p, lasreader->point.get_synthetic_flag());
-  keypoint_bit(p, lasreader->point.get_keypoint_flag());
-  overlap_bit(p, lasreader->point.get_extended_overlap_flag());
+  eof_bit(p, lp.get_edge_of_flight_line());
+  scandirection_bit(p, lp.get_scan_direction_flag());
+  withheld_bit(p, lp.get_withheld_flag());
+  synthetic_bit(p, lp.get_synthetic_flag());
+  keypoint_bit(p, lp.get_keypoint_flag());
+  overlap_bit(p, lp.get_extended_overlap_flag());
+}
+
+bool LASio::read_point(Point* p)
+{
+  if (!parallel_started) start_parallel(p->schema);
+
+  // The points are decoded and converted by the threads
+  if (blocks)
+  {
+    const unsigned char* record = blocks->next();
+    if (record == nullptr) return false;
+    std::memcpy(p->data, record, p->schema->total_point_size);
+    return true;
+  }
+
+  if (!lasreader->read_point()) return false;
+  to_point(lasreader->point, lasreader->header, p);
   return true;
+}
+
+// Starts the parallel decoding when it was requested (set_threads()) and is possible
+void LASio::start_parallel(const AttributeSchema* schema)
+{
+  parallel_started = true;
+  if (nthreads < 2) return;
+
+  LASaccessors accessors = *this;
+  auto convert = [accessors, schema](const LASpoint& lp, const LASheader& h, unsigned char* record) mutable
+  {
+    Point p(record, schema);
+    accessors.to_point(lp, h, &p);
+  };
+
+  try
+  {
+    blocks.reset(new LazBlocks(*lasreadopener, *lasreader, nthreads, schema->total_point_size, convert));
+    decoding = "with " + std::to_string(blocks->threads()) + " threads";
+  }
+  catch (const std::exception& e)
+  {
+    decoding = std::string("sequentially: ") + e.what();
+  }
 }
 
 bool LASio::write_point(Point* p)
@@ -630,7 +706,11 @@ bool LASio::write_point(Point* p)
   point->set_number_of_returns(numberofreturns(p));
   point->set_user_data(userdata(p));
   point->set_point_source_ID(psid(p));
-  point->set_classification(classification(p));
+  // LASpoint::set_classification() ignores a class above 31 in the point formats 0 to 5, which cannot
+  // store it: the point would keep the class of the previous point. It is written as 0, as LASlib's
+  // former set_extended_classification() did.
+  int cls = (int)classification(p);
+  point->set_classification((cls > point->classification_max()) ? 0 : cls);
   point->set_scan_angle(scanangle(p));
   point->set_gps_time(gpstime(p));
   point->set_R(red(p));
@@ -647,7 +727,6 @@ bool LASio::write_point(Point* p)
   point->set_extended_scanner_channel(scannerchannel(p));
   point->set_extended_return_number(returnnumber(p));
   point->set_extended_number_of_returns(numberofreturns(p));
-  point->set_extended_classification(classification(p));
 
   for (size_t i = 0 ; i < extrabytes_offsets.size() ; i++)
     point->set_attribute(i, p->data + extrabytes_offsets[i]);
@@ -673,7 +752,10 @@ void LASio::write_lax(const std::string& file, bool overwrite, bool embedded, IP
   const char* filechar = const_cast<char*>(file.c_str());
   LASreadOpener lasreadopener;
   lasreadopener.set_file_name(filechar);
-  LASreader* lasreader = lasreadopener.open();
+
+  // LASlib throws its errors (see byebye()): the reader is released on every path
+  struct Closer { void operator()(LASreader* r) const { try { r->close(); } catch (...) {} delete r; } };
+  std::unique_ptr<LASreader, Closer> lasreader(lasreadopener.open());
 
   if (!lasreader)
     throw std::runtime_error("LASlib internal error"); // # nocov
@@ -687,8 +769,6 @@ void LASio::write_lax(const std::string& file, bool overwrite, bool embedded, IP
   // This file is already indexed
   if (lasreader->get_index() && !overwrite)
   {
-    lasreader->close();
-    delete lasreader;
     return;
   }
 
@@ -727,7 +807,7 @@ void LASio::write_lax(const std::string& file, bool overwrite, bool embedded, IP
 
   while (lasreader->read_point())
   {
-    lasindex.add(lasreader->point.get_x(), lasreader->point.get_y(), (U32)(lasreader->p_count-1));
+    lasindex.add(lasreader->point.get_x(), lasreader->point.get_y(), (U32)(lasreader->p_cnt-1));
 
     if (progress)
     {
@@ -736,12 +816,11 @@ void LASio::write_lax(const std::string& file, bool overwrite, bool embedded, IP
     }
   }
 
-  lasreader->close();
-  delete lasreader;
+  lasreader.reset();
 
   int minimum_points = 100000;
   int maximum_intervals = -20;
-  lasindex.complete(minimum_points, maximum_intervals, false);
+  lasindex.complete(minimum_points, maximum_intervals);
 
   if (embedded)
   {
@@ -763,9 +842,69 @@ bool LASio::is_opened()
   return (lasreader != nullptr || laswriter != nullptr || copcwriter != nullptr);
 }
 
+bool LASio::seek(int64_t index)
+{
+  if (lasreader == nullptr || index < 0) return false;
+
+  // A seek reads sequentially from there: the parallel decoder (if any) is stopped. It never moved
+  // the main reader, which is still at the start.
+  blocks.reset();
+  parallel_started = true;
+
+  // A COPC reader walks its spatial index and only honours a seek once it has started: its first read jumps to the
+  // first node. So a reader that has not read yet reads one point before seeking.
+  if (lasreader->p_cnt == 0) lasreader->read_point();
+
+  return lasreader->seek(index);
+}
+
+std::vector<uint64_t> LASio::chunk_starts()
+{
+  std::vector<uint64_t> starts;
+  if (lasreader == nullptr) return starts;
+
+  const LASzip* laszip = lasreader->header.laszip;
+  if (laszip == nullptr || laszip->compressor < LASZIP_COMPRESSOR_POINTWISE_CHUNKED) return starts;
+
+  const uint64_t total = lasreader->npoints;
+
+  // Fixed size: the chunks are implied by the size.
+  if (laszip->chunk_size != U32_MAX)
+  {
+    if (laszip->chunk_size == 0) return starts;
+    for (uint64_t p = 0 ; p < total ; p += laszip->chunk_size) starts.push_back(p);
+    starts.push_back(total);
+    return starts;
+  }
+
+  // Variable size (adaptive chunking): laslib keeps the chunk table private. The only variable chunking in practice
+  // is COPC, where each node of the hierarchy is exactly one chunk and the hierarchy gives its number of points.
+  // Chunks follow each other in the file, so sorting the nodes by offset gives the chunks in order.
+  if (lasreader->header.vlr_copc_entries == nullptr) return starts;
+
+  std::vector<const LASvlr_copc_entry*> nodes;
+  for (U32 i = 0 ; i < lasreader->header.number_of_copc_entries ; i++)
+  {
+    const LASvlr_copc_entry* entry = &lasreader->header.vlr_copc_entries[i];
+    if (entry->point_count > 0) nodes.push_back(entry); // < 0: pointer to another page of the hierarchy
+  }
+  std::sort(nodes.begin(), nodes.end(), [](const LASvlr_copc_entry* a, const LASvlr_copc_entry* b) { return a->offset < b->offset; });
+
+  uint64_t sum = 0;
+  for (const LASvlr_copc_entry* node : nodes)
+  {
+    starts.push_back(sum);
+    sum += node->point_count;
+  }
+  starts.push_back(sum);
+
+  if (sum != total) starts.clear(); // not the chunks of this file: no parallel reading
+  return starts;
+}
+
 int64_t LASio::p_count()
 {
-  return lasreader->p_count;
+  return lasreader->p_cnt;
 }
 
 void LASio::close()
@@ -777,10 +916,18 @@ void LASio::close()
 
 bool LASio::finish()
 {
+  blocks.reset(); // joins the threads, which use the reader
+
+  // LASlib throws its errors (see byebye()). Everything is released anyway. An error while closing a
+  // reader is dropped: the error that matters was thrown while reading. An error while closing a writer
+  // means the file is not written properly: it is thrown once everything is released. A write that
+  // failed without an error makes finish() return false.
   bool success = true;
+  std::string writer_error;
+
   if (lasreader)
   {
-    lasreader->close();
+    try { lasreader->close(); } catch (...) {}
     delete lasreader;
     lasreader = nullptr;
     lasheader = nullptr;
@@ -788,11 +935,18 @@ bool LASio::finish()
 
   if (laswriter)
   {
-    // COPC deliberately rejects update_header(): it builds and writes its
-    // final header inside close(), after constructing the octree.
-    if (dynamic_cast<LASwriterCOPC*>(laswriter) == nullptr)
-      success = laswriter->update_header(lasheader, true);
-    if (laswriter->close() <= 0) success = false;
+    try
+    {
+      // COPC deliberately rejects update_header(): it builds and writes its
+      // final header inside close(), after constructing the octree.
+      if (dynamic_cast<LASwriterCOPC*>(laswriter) == nullptr)
+        success = laswriter->update_header(lasheader, true);
+      if (laswriter->close() <= 0) success = false;
+    }
+    catch (const std::exception& e)
+    {
+      writer_error = e.what();
+    }
     delete laswriter;
     laswriter = nullptr;
   }
@@ -805,8 +959,16 @@ bool LASio::finish()
   std::string copc_error;
   if (copcwriter)
   {
-    copc_failed = copcwriter->close() < 0;
-    if (copc_failed) copc_error = copcwriter->last_error();
+    try
+    {
+      copc_failed = copcwriter->close() < 0;
+      if (copc_failed) copc_error = copcwriter->last_error();
+    }
+    catch (const std::exception& e) // LASlib throws its errors: the writer is released anyway
+    {
+      copc_failed = true;
+      copc_error = e.what();
+    }
     delete copcwriter;
     copcwriter = nullptr;
   }
@@ -834,6 +996,8 @@ bool LASio::finish()
     point = nullptr;
   }
 
+  if (!writer_error.empty())
+    throw std::runtime_error(writer_error);
   if (copc_failed) throw std::runtime_error("COPC writer failed at close: " + copc_error);
 
   return success;
