@@ -21,7 +21,7 @@ class LASRtriangulate : public StageVector
 public:
   LASRtriangulate();
   bool process(PointCloud*& las) override;
-  bool interpolate(std::vector<double>& res, PointCloud* points, const Raster* raster = nullptr);
+  bool interpolate(std::vector<double>& res, PointCloud* las, const Raster* raster = nullptr);
   bool contour(std::vector<Edge>& edges) const;
 
   // The mesh keeps the coordinates it was built from and does not follow a reprojection of the

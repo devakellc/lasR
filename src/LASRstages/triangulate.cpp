@@ -78,9 +78,9 @@ bool LASRtriangulate::process(PointCloud*& las)
   return true;
 }
 
-bool LASRtriangulate::interpolate(std::vector<double>& res, PointCloud* points, const Raster* raster)
+bool LASRtriangulate::interpolate(std::vector<double>& res, PointCloud* las, const Raster* raster)
 {
-  int n = (raster == nullptr) ? points->npoints : raster->get_ncells();
+  int n = (raster == nullptr) ? las->npoints : raster->get_ncells();
   res.resize(n);
   std::fill(res.begin(), res.end(), NA_F64);
 
@@ -98,7 +98,7 @@ bool LASRtriangulate::interpolate(std::vector<double>& res, PointCloud* points, 
   bool main_thread = omp_get_thread_num() == 0;
 
   FastGridPartition2D index;
-  if (raster == nullptr) index = FastGridPartition2D(*points);
+  if (raster == nullptr) index = FastGridPartition2D(*las);
 
   // 1. loop through the triangles, search the points inside triangle, interpolate
   #pragma omp parallel for num_threads(ncpu)
