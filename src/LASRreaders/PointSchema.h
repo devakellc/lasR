@@ -138,6 +138,10 @@ struct AttributeSchema
   size_t total_point_size;
   unsigned char n_consecutive_bits;
 
+  // Names left out of the schema of a chunk read from several sources, because the sources do not all
+  // store them the same way. Only there to tell why such an attribute is missing
+  std::vector<std::string> unshared;
+
   const Attribute* find_attribute(const std::string& s) const;
   bool has_attribute(const std::string& s) const { return find_attribute(s) != nullptr; };
   int get_attribute_index(const std::string& s) const;
