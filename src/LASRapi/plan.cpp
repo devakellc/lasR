@@ -1000,6 +1000,7 @@ json make_plan(const json& config, Report& report)
   if (strategy == "concurrent-points") points = ncores[0];
   if (strategy == "concurrent-files") files = ncores[0];
   if (strategy == "nested") { files = ncores[0]; points = ncores[1]; }
+  fold_parallelism_without_openmp(files, points);
 
   // Execution cuts a collection made of one EPT endpoint into octree cells read concurrently when
   // the gate of execute() lets it: no stage can tell the cells from the chunks asked for. The cells

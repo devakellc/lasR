@@ -134,5 +134,22 @@ test_that("the reader uses threads with concurrent-points only",
   expect_false(any(grepl("Decoding with", x)))
 })
 
+test_that("the plan gives the reader the decoding threads execution gives it",
+{
+  # One file under concurrent_files(2) is one chunk: execution moves the two threads to the points,
+  # and the reader decodes with them
+  pipe = reader() + nothing(read = TRUE)
+  for (ncores in list(concurrent_points(2), concurrent_files(2)))
+  {
+    plan = pipeline_plan(pipe, on = laz, ncores = ncores)
+    expect_equal(plan$processing$effective$concurrent_points, 2)
+    x = capture.output(exec(pipe, on = laz, ncores = ncores, verbose = TRUE))
+    expect_true(any(grepl("Decoding with 2 threads", x)))
+  }
+
+  plan = pipeline_plan(pipe, on = laz, ncores = sequential())
+  expect_equal(plan$processing$effective$concurrent_points, 1)
+})
+
 # Restore the strategy of setup.R
 set_parallel_strategy(strategy)
