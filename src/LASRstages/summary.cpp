@@ -80,14 +80,23 @@ static std::vector<PointXY> clip_ring(const std::vector<PointXY>& ring, int axis
   return out;
 }
 
-// Area of the part of a ring that lies within the rectangle [xmin, xmax] x [ymin, ymax]
+// Area of the part of a ring that lies within the rectangle [xmin, xmax] x [ymin, ymax]. The
+// shoelace formula is taken relative to a vertex of the ring: with the coordinates of a projected
+// CRS (millions of metres) its products would cancel down to a hundredth of a square metre.
 static double ring_rectangle_area(std::vector<PointXY> ring, double xmin, double ymin, double xmax, double ymax)
 {
   ring = clip_ring(ring, 0, xmin, true);
   ring = clip_ring(ring, 0, xmax, false);
   ring = clip_ring(ring, 1, ymin, true);
   ring = clip_ring(ring, 1, ymax, false);
-  return std::fabs(PolygonXY(ring).signed_area());
+  if (ring.size() < 3) return 0;
+
+  const double x0 = ring[0].x;
+  const double y0 = ring[0].y;
+  double area = 0;
+  for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+    area += (ring[j].x - x0) * (ring[i].y - y0) - (ring[i].x - x0) * (ring[j].y - y0);
+  return std::fabs(area) / 2;
 }
 
 bool LASRsummary::set_chunk(Chunk& chunk)

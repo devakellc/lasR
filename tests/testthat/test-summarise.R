@@ -292,12 +292,17 @@ test_that("summary counts and measures a circular query moved by transform_with(
   shear = diag(4)
   shear[1, 2] = 0.5
 
+  # The outline of a circle that a move does not keep a circle has 720 vertices on the circle: its
+  # area is short of the disc's by 1.3e-5 of it, and never more than the disc's (but for the
+  # rounding of the moved radius of a circle, 1e-11 of it here)
   for (move in list(list(translation, 1), list(rotation, 1), list(stretch, 2), list(shear, 1)))
   {
     mat = load_matrix(move[[1]], check = FALSE)
-    u = exec(read + mat + transform_with(mat) + summarise(), on = f)
+    u = exec(read + mat + transform_with(mat) + summarise(), on = f)$summary
+    disc = move[[2]] * pi * r^2
     expect_equal(u$npoints, n)
-    expect_equal(u$area, move[[2]] * pi * r^2, tolerance = 1e-4)
+    expect_lte(u$area, disc * (1 + 1e-9))
+    expect_gt(u$area, disc * (1 - 2e-5))
     expect_equal(u$density, n / u$area)
   }
 
@@ -307,6 +312,7 @@ test_that("summary counts and measures a circular query moved by transform_with(
   theta = seq(0, 2 * pi, length.out = 3601)
   disc = sf::st_sfc(sf::st_polygon(list(cbind(xc + r * cos(theta), yc + r * sin(theta)))), crs = sf::st_crs(exec(summarise(), on = f, noread = TRUE)$crs))
   xy = sf::st_coordinates(sf::st_transform(disc, 3857))[, 1:2]
+  xy = sweep(xy, 2, xy[1, ]) # relative to a vertex: the products of the shoelace would cancel
   expected = abs(sum(xy[-nrow(xy), 1] * xy[-1, 2] - xy[-1, 1] * xy[-nrow(xy), 2])) / 2
   expect_gt(expected, 1.5 * pi * r^2) # Web Mercator enlarges the areas at this latitude
 
@@ -314,6 +320,7 @@ test_that("summary counts and measures a circular query moved by transform_with(
   for (pipeline in list(read + transform_crs(3857) + summarise(), read + transform_crs(3857) + mat + transform_with(mat) + summarise()))
   {
     u = exec(pipeline, on = f)
+    if (!is.null(u$summary)) u = u$summary # load_matrix() returns its matrix too
     expect_equal(u$npoints, n)
     expect_equal(u$area, expected, tolerance = 1e-4)
   }
@@ -344,17 +351,17 @@ test_that("summary area of a circle crossing the coverage edge after a move",
     {
       # The edges of the coverage stay parallel to the axes: the area is exact, with or without the
       # part of the disc that the buffer reaches beyond the edge
-      u = exec(read + translation + transform_with(translation) + summarise(), on = f, buffer = buffer)
+      u = exec(read + translation + transform_with(translation) + summarise(), on = f, buffer = buffer)$summary
       expect_equal(u$npoints, ref$npoints)
       expect_equal(u$area, ref$area)
 
-      u = exec(read + stretch + transform_with(stretch) + summarise(), on = f, buffer = buffer)
+      u = exec(read + stretch + transform_with(stretch) + summarise(), on = f, buffer = buffer)$summary
       expect_equal(u$npoints, ref$npoints)
       expect_equal(u$area, 2 * ref$area, tolerance = 1e-4)
 
       # A rotation turns the edge: the area is measured within the bounding box of the rotated
       # coverage, which can hold a part of the disc outside the data
-      u = exec(read + rotation + transform_with(rotation) + summarise(), on = f, buffer = buffer)
+      u = exec(read + rotation + transform_with(rotation) + summarise(), on = f, buffer = buffer)$summary
       expect_equal(u$npoints, ref$npoints)
       expect_gte(u$area, ref$area * (1 - 1e-9))
       expect_lte(u$area, pi * r^2 * (1 + 1e-9))
