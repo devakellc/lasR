@@ -8,13 +8,18 @@
 #include "Shape.h"
 #include "Header.h"
 
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <filesystem>
 
-enum PathType {DIRECTORY, VPCFILE, LASFILE, LAXFILE, PCDFILE, OTHERFILE, MISSINGFILE, UNKNOWNFILE, DATAFRAME, XPTR, REMOTELASFILE, EPTFILE, REMOTEEPTFILE};
+enum PathType {DIRECTORY, VPCFILE, LASFILE, LAXFILE, PCDFILE, OTHERFILE, MISSINGFILE, UNKNOWNFILE, DATAFRAME, XPTR, REMOTELASFILE, EPTFILE, REMOTEEPTFILE, MIXEDFILE};
+
+bool is_ept_endpoint(const std::string& path);
 
 class Header;
+class EPTio;
 
 class FileCollectionIndex
 {
@@ -23,6 +28,8 @@ private:
 
 public:
   void add(double xmin, double ymin, double xmax, double ymax);
+  void set(int i, double xmin, double ymin, double xmax, double ymax);
+  const Rectangle& get(int i) const { return bboxes[i]; };
   bool has_overlap(double xmin, double ymin, double xmax, double ymax) const;
   std::vector<int> get_overlaps(double xmin, double ymin, double xmax, double ymax) const;
 };
@@ -39,8 +46,13 @@ public:
   void set_buffer(double buffer) { this->buffer = buffer; };
   void add_query(double xmin, double ymin, double xmax, double ymax);
   void add_query(double xcenter, double ycenter, double radius);
+  bool set_aoi(const std::string& wkt);
+  const PolygonShape* get_aoi() const { return aoi.get(); };
   bool set_noprocess(const std::vector<bool>& b);
   bool set_chunk_size(double size);
+  bool set_auto_chunk(double budget_bytes, double bytes_per_point, double bytes_per_area);
+  size_t estimate_points(double xmin, double ymin, double xmax, double ymax);
+  size_t get_point_size() const;
   bool get_chunk(int index, Chunk& chunk) const;
   int get_number_chunks() const;
   int get_number_files() const;
@@ -53,6 +65,7 @@ public:
   double get_ymax() const { return ymax; };
   void set_crs(const CRS& crs) { this->crs = crs; };
   CRS get_crs() const { return crs; };
+  std::vector<CRS> get_crs_list() const; // the distinct CRS of the files, in the order of the files
   const std::vector<std::filesystem::path>& get_files() const;
   bool check_spatial_index();
   void set_all_indexed();
@@ -71,6 +84,7 @@ private:
   bool add_ept_endpoint(std::string path, bool noprocess = false);
   bool add_header(const Header& header, bool noprocess = false);
   bool get_chunk_regular(int index, Chunk& chunk) const;
+  bool harmonize_extents();
   bool get_chunk_with_query(int index, Chunk& chunk) const;
   PathType parse_path(const std::string& path);
 
@@ -101,6 +115,21 @@ private:
   // queries, partial read
   FileCollectionIndex file_index;
   std::vector<Shape*> queries;
+
+  void tile_extent(double xmin, double ymin, double xmax, double ymax, double size, std::vector<Shape*>& tiles) const;
+  size_t count_points(double xmin, double ymin, double xmax, double ymax) const;
+  double peak_density(const Shape* query, double side) const;
+
+  // Nodes of the last EPT estimate, so a tile is counted in memory instead of traversed again
+  struct DensityNode { double xmin, ymin, xmax, ymax; size_t npoints; };
+  std::vector<DensityNode> density_nodes;
+
+  // Kept open by add_ept_endpoint, one per endpoint, so estimate_points can query them without re-parsing ept.json
+  std::unordered_map<std::string, std::unique_ptr<EPTio>> ept_readers;
+
+  // area of interest clipping every chunk. Shared because each thread copies the Engine and thus
+  // the chunks it works on
+  std::shared_ptr<const PolygonShape> aoi;
 };
 
 #endif

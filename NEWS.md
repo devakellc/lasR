@@ -1,11 +1,18 @@
 # lasR 0.21.2
 
+- New: `reader()` accepts several EPT endpoints
+- New: a pipeline can read LAS files and EPT endpoints together
+- New: `multichm()` accepts `ws` as a function for a variable-size window, like `local_maximum()`
+- New: sources with different scale or offset are merged in one chunk
+- Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
+- Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
+- Fix: #338 callback returning R object with multiple files
 - Fix: queries outside the data extent no longer crash rasterization when
   only their buffer overlaps the input.
-- Fix: #338 callback returning R object with multiple files
 
 # lasR 0.21.1
 
+- New: `local_maximum()` and `local_maximum_raster()` now accept `ws` as a function for variable-size moving windows.
 - Fix: #323: streaming bounding box filter.
 - Fix: #317: `ptd` now bypasses processing when there are 0 points instead of throwing an error.
 - Fix: #321 `classify_with_csf()` no longer reads one element past the end of the ground-index vector once all ground points have been matched, preventing an out-of-bounds heap read on nearly every call.
@@ -19,6 +26,7 @@
 - Change: `drop_noise()` and `keep_noise()` now filter classes 7 and 18 instead of 18 only (#283)
 - New: record `use_attribute` as a field in `local_maximum()` output (#310)
 - New: operator `=` in `transform_with()` to assign a field (#314)
+- New: `transform_crs()` reprojects the point cloud to a target CRS (EPSG code or WKT). Unlike `set_crs()`, which only assigns a CRS, `transform_crs()` reprojects the X/Y coordinates with PROJ/GDAL, adapts the scale factors and offsets to the target CRS, updates the bounding box and tags downstream stages and writers with the target CRS. A collection of files that do not share a CRS is reprojected file by file, each from its own CRS, and the extents of the collection are expressed in the CRS of the first file. A target that describes the heights, such as `"EPSG:32617+5703"` or `4979`, reprojects Z as well; a ballpark vertical transformation, which PROJ returns when a geoid grid is missing, is refused rather than silently leaving Z untouched.
 
 # lasR 0.20.1
 

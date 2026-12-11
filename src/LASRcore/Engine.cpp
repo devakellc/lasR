@@ -454,15 +454,34 @@ bool Engine::need_points() const
 
 double Engine::need_buffer()
 {
-  for (auto&& stage : pipeline)
+  double required = 0;
+
+  for (auto it = pipeline.rbegin(); it != pipeline.rend(); ++it)
   {
+    Stage* stage = it->get();
     if (!stage->is_streamable())
     {
-      buffer = MAX(buffer, stage->need_buffer());
+      required = MAX(required, stage->need_buffer());
     }
+
+    required = stage->translate_buffer_to_input(required);
   }
 
-  return buffer;
+  return MAX(buffer, required);
+}
+
+double Engine::memory_per_point() const
+{
+  double memory = 0;
+  for (auto&& stage : pipeline) memory += stage->memory_per_point();
+  return memory;
+}
+
+double Engine::memory_per_area() const
+{
+  double memory = 0;
+  for (auto&& stage : pipeline) memory += stage->memory_per_area();
+  return memory;
 }
 
 void Engine::sort()
