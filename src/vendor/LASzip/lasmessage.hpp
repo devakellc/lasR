@@ -31,13 +31,14 @@
 #ifndef LAS_MESSAGE_HPP
 #define LAS_MESSAGE_HPP
 
+#include <atomic>
 #include <sstream>
 #include <string>
 #include <iomanip>
 #include "mydefs.hpp"
 #include "laszip_common.h"
 
-extern long lasmessage_cnt[LAS_QUIET];
+extern std::atomic<long> lasmessage_cnt[LAS_QUIET]; // lasR: atomic, see lasmessage.cpp
 
 // central las message function
 // rlas: no '#pragma GCC diagnostic ignored "-Wredundant-decls"' (R CMD check: pragma suppressing diagnostics)

@@ -98,8 +98,8 @@ extern void LASLIB_DLL byebye() {
   // optional: print stats
   if (print_log_stats_) {
     LASMessage(
-        LAS_INFO, "Log stats: FE=%lu,E=%lu,SW=%lu,W=%lu,I=%lu", lasmessage_cnt[LAS_FATAL_ERROR], lasmessage_cnt[LAS_ERROR],
-        lasmessage_cnt[LAS_SERIOUS_WARNING], lasmessage_cnt[LAS_WARNING], lasmessage_cnt[LAS_INFO]);
+        LAS_INFO, "Log stats: FE=%lu,E=%lu,SW=%lu,W=%lu,I=%lu", lasmessage_cnt[LAS_FATAL_ERROR].load(), lasmessage_cnt[LAS_ERROR].load(), // lasR: atomic
+        lasmessage_cnt[LAS_SERIOUS_WARNING].load(), lasmessage_cnt[LAS_WARNING].load(), lasmessage_cnt[LAS_INFO].load());
   }
   //duplicate log messages with the number of repeated times.
   flush_repeated_logs();

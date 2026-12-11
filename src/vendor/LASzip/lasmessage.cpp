@@ -39,9 +39,11 @@
 #include <cstring>
 
 #include <mutex>
+#include <utility>
+#include <vector>
 
-
-long lasmessage_cnt[LAS_QUIET];
+// lasR: atomic, several threads count their messages at the same time
+std::atomic<long> lasmessage_cnt[LAS_QUIET];
 
 void las_default_message_handler(LAS_MESSAGE_TYPE type, const char* msg, void* user_data);
 
@@ -61,7 +63,13 @@ static U32 rep_log_msg = 0;
 static U8 max_rep_log_msg = 15;  // Maximum number of repeated log messages
 
 // lasR: LASlib may be used from several threads at the same time. Protect the shared state above.
+// The handler is called once the lock is released: lasR's handler prints with R, which may jump
+// out of it (a user interrupt), and a lock held across that jump would never be released.
 static std::recursive_mutex las_message_mutex;
+using LASMessages = std::vector<std::pair<LAS_MESSAGE_TYPE, std::string>>;
+static void handle_messages(const LASMessages& messages) {
+  for (const auto& m : messages) (*message_handler)(m.first, m.second.c_str(), message_user_data);
+}
 
 // rlas: last error message, thrown by byebye() instead of exiting
 static thread_local std::string las_last_error_message; // lasR: one per thread
@@ -114,7 +122,7 @@ void buildMessage(char *buffer, LAS_MESSAGE_TYPE type, LAS_FORMAT_STRING(const c
 void LASMessage(LAS_MESSAGE_TYPE type, LAS_FORMAT_STRING(const char*) fmt, ...) {
   assert(type <= LAS_FATAL_ERROR);  // message type must be less than or equal to LAS_FATAL_ERROR (LAS_QUIET must not be used in LASMessage calls)
 
-  if (type >= 0 && type <= LAS_QUIET) lasmessage_cnt[type]++;
+  if (type >= 0 && type < LAS_QUIET) lasmessage_cnt[type]++; // lasR: LAS_QUIET is out of the array
 
   if (type < las_message_level) return;
 
@@ -126,22 +134,26 @@ void LASMessage(LAS_MESSAGE_TYPE type, LAS_FORMAT_STRING(const char*) fmt, ...) 
   if (type >= LAS_ERROR) las_last_error_message = buffer;
   if (las_thread_muted) return;
 
-  std::lock_guard<std::recursive_mutex> lock(las_message_mutex); // lasR
-  if (current_msg != fmt) {
-    if (rep_log_msg > max_rep_log_msg) {
-        std::string rep_msg = "(log message repeated " + std::to_string(rep_log_msg) + " times)";
-        (*message_handler)(LAS_INFO, rep_msg.c_str(), message_user_data);
+  LASMessages out; // lasR: handled once the lock is released
+  {
+    std::lock_guard<std::recursive_mutex> lock(las_message_mutex); // lasR
+    if (current_msg != fmt) {
+      if (rep_log_msg > max_rep_log_msg) {
+          std::string rep_msg = "(log message repeated " + std::to_string(rep_log_msg) + " times)";
+          out.emplace_back(LAS_INFO, rep_msg);
+      }
+      // message template (unformatted message)
+      current_msg = fmt;
+      rep_log_msg = 1; 
+    } else {
+      ++rep_log_msg;
     }
-    // message template (unformatted message)
-    current_msg = fmt;
-    rep_log_msg = 1; 
-  } else {
-    ++rep_log_msg;
-  }
 
-  if (rep_log_msg <= max_rep_log_msg) {
-    (*message_handler)(type, buffer, message_user_data);
+    if (rep_log_msg <= max_rep_log_msg) {
+      out.emplace_back(type, buffer);
+    }
   }
+  handle_messages(out);
 }
 
 /// Reduces repetitive log messages and summarises them.
@@ -151,20 +163,9 @@ void LASMessage(LAS_MESSAGE_TYPE type, LAS_FORMAT_STRING(const char*) fmt, ...) 
 void LASMessageExt(LAS_MESSAGE_TYPE type, unsigned int rep_times, LAS_FORMAT_STRING(const char*) fmt, ...) {
   assert(type <= LAS_FATAL_ERROR);  // message type must be less than or equal to LAS_FATAL_ERROR (LAS_QUIET must not be used in LASMessage calls)
 
-  if (type >= 0 && type <= LAS_QUIET) lasmessage_cnt[type]++;
+  if (type >= 0 && type < LAS_QUIET) lasmessage_cnt[type]++; // lasR: LAS_QUIET is out of the array
 
   if (type < las_message_level) return;
-
-  std::lock_guard<std::recursive_mutex> lock(las_message_mutex); // lasR
-
-  // Check whether summarisation is still required for normal logging.
-  if (!las_thread_muted && current_msg != fmt) { // r-lidar: a muted thread does not print
-    if (rep_log_msg > max_rep_log_msg) {
-      std::string rep_msg = "(log message repeated " + std::to_string(rep_log_msg) + " times)";
-      (*message_handler)(LAS_INFO, rep_msg.c_str(), message_user_data);
-    }
-    rep_log_msg = 0;
-  }
 
   va_list args;
   va_start(args, fmt);
@@ -172,7 +173,21 @@ void LASMessageExt(LAS_MESSAGE_TYPE type, unsigned int rep_times, LAS_FORMAT_STR
   buildMessage(buffer, type, fmt, args);
   va_end(args);
   if (type >= LAS_ERROR) las_last_error_message = buffer;
-  if (las_thread_muted) return;
+  if (las_thread_muted) return; // r-lidar: a muted thread does not print
+
+  LASMessages out; // lasR: handled once the lock is released
+  {
+  std::lock_guard<std::recursive_mutex> lock(las_message_mutex); // lasR
+  [&]() {
+
+  // Check whether summarisation is still required for normal logging.
+  if (current_msg != fmt) {
+    if (rep_log_msg > max_rep_log_msg) {
+      std::string rep_msg = "(log message repeated " + std::to_string(rep_log_msg) + " times)";
+      out.emplace_back(LAS_INFO, rep_msg);
+    }
+    rep_log_msg = 0;
+  }
 
   // formatted message only fetch if fmt == buffer
   LogData& data = ext_log_entrys[buffer];
@@ -186,10 +201,10 @@ void LASMessageExt(LAS_MESSAGE_TYPE type, unsigned int rep_times, LAS_FORMAT_STR
       data.type = type;
       data.rep_times = rep_times;
     }
-    (*message_handler)(type, msg.c_str(), message_user_data);
+    out.emplace_back(type, msg);
     if ((data.count == rep_times - 1 || data_unform.count == rep_times - 1)) {
       const char *rep_msg = "(This message hit the repetition limit - summary provided at the end of the log)";
-      (*message_handler)(LAS_INFO, rep_msg, message_user_data);
+      out.emplace_back(LAS_INFO, rep_msg);
     }
   }
 
@@ -205,12 +220,18 @@ void LASMessageExt(LAS_MESSAGE_TYPE type, unsigned int rep_times, LAS_FORMAT_STR
     ++data_unform.count;
   }
   ++data.count;
+
+  }();
+  }
+  handle_messages(out);
 }
 
 /// Writes the summarised repeated messages at the end of the log. 
 /// Replaces the placeholders in unformatted messages '%...' with # using a regex.
 void flush_repeated_logs() {
   if (las_thread_muted) return; // r-lidar
+  LASMessages out; // lasR: handled once the lock is released
+  {
   std::lock_guard<std::recursive_mutex> lock(las_message_mutex); // lasR
   bool printedHeader = false;
 
@@ -225,14 +246,16 @@ void flush_repeated_logs() {
       if (!repeated_msg.empty() && repeated_msg != "#") {
         if (!printedHeader) {
           // Output heading once
-          (*message_handler)(LAS_INFO, "Summary of repeated logs:", message_user_data);
+          out.emplace_back(LAS_INFO, "Summary of repeated logs:");
           printedHeader = true;
         }
-        (*message_handler)(data.type, repeated_msg.c_str(), message_user_data);
+        out.emplace_back(data.type, repeated_msg);
       }
     }
   }
   ext_log_entrys.clear();
+  }
+  handle_messages(out);
 }
 
 void LASLIB_DLL set_message_log_level(LAS_MESSAGE_TYPE loglevel) {

@@ -125,3 +125,28 @@ test_that("messages of the worker threads are printed before exec() returns",
     expect_true(length(lines) == 2L && lines[1] < lines[2])
   }
 })
+
+test_that("a LASlib warning is printed by the main thread, from one file and from concurrent files",
+{
+  # LASlib's messages go through a handler that queues them like those of lasR, and LASlib calls it
+  # with its own lock released. malformed_extrabytes.las makes the reader print a LASlib warning
+  previous_strategy = get_parallel_strategy()
+  on.exit({
+    unset_parallel_strategy()
+    set_parallel_strategy(previous_strategy)
+  }, add = TRUE)
+  unset_parallel_strategy()
+
+  f = system.file("extdata", "malformed_extrabytes.las", package = "lasR")
+  pipe = reader() + nothing(read = TRUE)
+
+  strategies = list(sequential(), concurrent_points(2))
+  if (has_omp_support()) strategies = c(strategies, list(concurrent_files(2)))
+
+  for (ncores in strategies)
+  {
+    out = capture_messages(exec(pipe, on = c(f, f), ncores = ncores))
+    expect_equal(out$status, "done")
+    expect_true(any(grepl("^WARNING: Malformed file: the Extra Bytes VLR declares", out$lines)))
+  }
+})
