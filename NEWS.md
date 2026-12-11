@@ -7,6 +7,9 @@
 - Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
 - Fix: #338 callback returning R object with multiple files
+- Fix: VPC output declares the point cloud extension version 2, which supports
+  its point count and type without requiring encoding or per-dimension schemas.
+- Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
 - Fix: summary metrics remain ordered and safe when a later stage removes
   all points from a chunk, including height normalization without ground points.
 - Fix: `summarise()` no longer crashes when a metric is named twice: the metric makes one column
