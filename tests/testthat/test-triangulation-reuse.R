@@ -64,6 +64,40 @@ test_that("triangulations retain their source geometry and interpolation values"
   }
 })
 
+test_that("a triangulation cannot be used after the point cloud is reprojected",
+{
+  f = system.file("extdata", "Topography.las", package = "lasR")
+  mesh = triangulate(filter = keep_ground())
+
+  # The mesh keeps the coordinates of the source CRS. Past transform_crs() it
+  # would give an empty raster, delete every point or return a hull labelled
+  # with a CRS it is not in, so the pipeline is refused before anything is read.
+  consumers = list(
+    rasterize = rasterize(10, mesh),
+    transform_with = transform_with(mesh),
+    hulls = hulls(mesh))
+
+  for (name in names(consumers))
+  {
+    pipeline = mesh + transform_crs(32619) + consumers[[name]]
+    expect_error(exec(pipeline, on = f, progress = FALSE),
+                 paste0("'", name, "' cannot use a triangulation built before transform_crs"),
+                 info = name)
+  }
+
+  # Using the mesh before the reprojection and triangulating again after it
+  # are both accepted, each surface in the CRS of its own points.
+  reprojected = triangulate(filter = keep_ground())
+  pipeline = mesh + rasterize(10, mesh) + transform_crs(32619) +
+    reprojected + rasterize(10, reprojected)
+  ans = exec(pipeline, on = f, progress = FALSE)
+
+  expect_gt(sum(!is.na(ans$rasterize[])), 0)
+  expect_gt(sum(!is.na(ans$rasterize.1[])), 0)
+  expect_lt(terra::xmax(ans$rasterize), 274000)
+  expect_gt(terra::xmin(ans$rasterize.1), 355000)
+})
+
 test_that("a reused triangulation is isolated between chunks and workers",
 {
   previous_strategy = get_parallel_strategy()

@@ -1,6 +1,7 @@
 #include <random>
 
 #include "triangulate.h"
+#include "transformcrs.h"
 #include "Raster.h"
 #include "Shape.h"
 #include "openmp.h"
@@ -231,6 +232,30 @@ bool LASRtriangulate::contour(std::vector<Edge>& e) const
   }
 
   for (const auto& elmt : edges) e.push_back(elmt);
+
+  return true;
+}
+
+bool LASRtriangulate::usable_by(const Stage* consumer, const std::list<std::unique_ptr<Stage>>& pipeline) const
+{
+  bool built = false;
+
+  for (const auto& stage : pipeline)
+  {
+    if (stage.get() == consumer) break;
+
+    if (stage.get() == this)
+    {
+      built = true;
+    }
+    else if (built && dynamic_cast<const LASRtransformcrs*>(stage.get()) != nullptr)
+    {
+      // The consumer and its output are in the target CRS, the vertices are still in the source
+      // one: nothing would match, without an error
+      last_error = "'" + consumer->get_name() + "' cannot use a triangulation built before transform_crs(): the mesh keeps the coordinates of the source CRS. Add a new triangulate() stage after transform_crs()";
+      return false;
+    }
+  }
 
   return true;
 }

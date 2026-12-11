@@ -41,6 +41,10 @@ This stage does not modify the point cloud.
 The triangulation retains the coordinates and \code{use_attribute} values present when this stage
 runs. Later stages can reuse it after editing, sorting, or deleting points. To build a surface
 from the modified point cloud, add a new \code{triangulate()} stage after those changes.
+
+A triangulation cannot be used by a stage placed after \link{transform_crs}: its surface would
+remain in the source CRS while the points and the outputs are in the target CRS. Such a pipeline
+is rejected with an error. Add the \code{triangulate()} stage after the reprojection instead.
 }
 \examples{
 f <- system.file("extdata", "Topography.las", package="lasR")

@@ -8,6 +8,7 @@
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
 - Fix: #338 callback returning R object with multiple files
 - Fix: #270 reusing a triangulation after modifying or deleting points no longer crashes or changes the original surface.
+- Change: a triangulation can no longer be used by a stage placed after `transform_crs()`, where its surface would stay in the source CRS. The pipeline is rejected with an error: add the `triangulate()` stage after the reprojection.
 
 # lasR 0.21.1
 

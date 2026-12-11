@@ -23,6 +23,12 @@ public:
   bool process(PointCloud*& las) override;
   bool interpolate(std::vector<double>& res, PointCloud* points, const Raster* raster = nullptr);
   bool contour(std::vector<Edge>& edges) const;
+
+  // The mesh keeps the coordinates it was built from and does not follow a reprojection of the
+  // point cloud. For the stages that connect to it: false, with last_error set, if transform_crs()
+  // sits between this stage and 'consumer' in the pipeline
+  bool usable_by(const Stage* consumer, const std::list<std::unique_ptr<Stage>>& pipeline) const;
+
   double need_buffer() const override { return 20.0; }
 
   // Per point: the coordinates delaunator triangulates, the vertex and the value the mesh keeps

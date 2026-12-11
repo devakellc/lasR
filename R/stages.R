@@ -1627,6 +1627,10 @@ summarise = function(zwbin = 2, iwbin = 50, metrics = NULL, filter = "")
 #' runs. Later stages can reuse it after editing, sorting, or deleting points. To build a surface
 #' from the modified point cloud, add a new `triangulate()` stage after those changes.
 #'
+#' A triangulation cannot be used by a stage placed after \link{transform_crs}: its surface would
+#' remain in the source CRS while the points and the outputs are in the target CRS. Such a pipeline
+#' is rejected with an error. Add the `triangulate()` stage after the reprojection instead.
+#'
 #' @param max_edge numeric. Maximum edge length of a triangle in the Delaunay triangulation. If a
 #' triangle has an edge length greater than this value, it will be removed. If max_edge = 0, no trimming
 #' is done (see examples).
