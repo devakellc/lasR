@@ -4,7 +4,7 @@
 - New: a pipeline can read LAS files and EPT endpoints together
 - New: `multichm()` accepts `ws` as a function for a variable-size window, like `local_maximum()`
 - New: sources with different scale or offset are merged in one chunk
-- New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`
+- New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection, rebuilt on a larger box if a stage moved the points out of it. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`
 - New: `write_vpc()` writes a 3D `proj:bbox` and reads `pc:count` as a 64-bit integer
 - Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold

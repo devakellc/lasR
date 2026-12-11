@@ -58,6 +58,13 @@ public:
   // at HARD_DEPTH_LIMIT (or a user max_points_per_chunk much larger
   // than this cap) is the realistic trigger.
   void set_max_sort_memory(U64 b) { if (b > 0) max_sort_memory = b; }
+  // The bounding box of the header given to open() says where the points are
+  // expected, and the octree is built on it. By default it is only what was
+  // known before the points were read: a point outside the octree makes the
+  // writer rebuild it on a larger box (see grow_octree()). A fixed box is one
+  // the caller vouches for (bbox = of write_copc()): the octree keeps it and
+  // a point outside it fails the writer.
+  void set_fixed_bbox(bool fixed) { fixed_bbox = fixed; }
 
   // Open the output file. Applies the COPC header transformations (upgrade to
   // LAS 1.4, promote PDRF to 6/7/8, add COPC info VLR placeholder and EPT
@@ -84,6 +91,17 @@ private:
   // Copy & transform the caller's header to the target COPC layout (PDRF 6+,
   // LAS 1.4, COPC VLR placeholders). Sets this->copc_header and this->point.
   bool prepare_copc_header(const LASheader* source_header);
+
+  // Build the octree on the bounding box of copc_header and resolve what
+  // depends on it: the depth routing may reach and the depths sampled in XY.
+  // The box is first rounded to the scale and offset of the output, as the
+  // points are. Called by open() and again by grow_octree().
+  void build_octree();
+
+  // A point fell outside the octree: rebuild it on a box that holds every
+  // point written so far and route those points again. Returns false on a
+  // spill error.
+  bool grow_octree();
 
   // Drive the finalization sequence (called from close()).
   bool finalize_and_write();
@@ -307,6 +325,21 @@ private:
   F64 data_min_y = 0.0, data_max_y = 0.0;
   F64 data_min_z = 0.0, data_max_z = 0.0;
   bool have_any_point = false;
+
+  // See set_fixed_bbox().
+  bool fixed_bbox = false;
+  // The box the octree is built on, in the integer coordinates the points are
+  // stored in. A point is compared to it without any rounding: the box of the
+  // sources, rounded like the points, holds every point that was in it.
+  I64 box_min_X = 0, box_max_X = 0;
+  I64 box_min_Y = 0, box_max_Y = 0;
+  I64 box_min_Z = 0, box_max_Z = 0;
+  // How many times the octree was rebuilt because a point fell outside it.
+  U32 octree_growths = 0;
+  // Budgets of the spill, resolved in open(). grow_octree() opens a second
+  // spill with them.
+  std::uint64_t spill_ram_budget = COPCspill::DEFAULT_RAM_BUDGET;
+  std::uint64_t spill_write_buf_budget = COPCspill::DEFAULT_WRITE_BUF_BUDGET;
 
   std::string output_path;
   bool poisoned = false;

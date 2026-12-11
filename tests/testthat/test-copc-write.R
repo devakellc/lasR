@@ -504,11 +504,14 @@ test_that("write_copc bbox= overrides the source header's bbox in the octree",
   raw = readBin(src_con, "double", n = 6, size = 8, endian = "little")
   bb = c(raw[2], raw[4], raw[6], raw[1], raw[3], raw[5])  # → xmin,ymin,zmin,xmax,ymax,zmax
   # Inflate by 5% on every axis (still encloses the real data, so the
-  # writer's clamped-bbox check passes). The inflated bbox is what we
-  # expect in the COPC info VLR.
+  # writer accepts every point). The inflated bbox is what we expect in
+  # the COPC info VLR. The writer rounds the box to the scale and offset
+  # of the output (0.01 and 0 for this file), as it does the points:
+  # whole metres are on that grid, so the box is kept as given.
   dx = bb[4] - bb[1]; dy = bb[5] - bb[2]; dz = bb[6] - bb[3]
   user_bbox = c(bb[1] - 0.05 * dx, bb[2] - 0.05 * dy, bb[3] - 0.05 * dz,
                 bb[4] + 0.05 * dx, bb[5] + 0.05 * dy, bb[6] + 0.05 * dz)
+  user_bbox = c(floor(user_bbox[1:3]), ceiling(user_bbox[4:6]))
 
   o = tempfile(fileext = ".copc.laz")
   on.exit(unlink(o), add = TRUE)
@@ -920,4 +923,211 @@ test_that("write_copc sizes a merged octree on the points moved by transform_crs
   on.exit(unlink(o), add = TRUE)
   expect_error(exec(reader() + transform_with(shift) + write_copc(o, experimental_writer = TRUE), on = f1), NA)
   expect_equal(exec(reader() + summarise(), on = o)$npoints, exec(reader() + summarise(), on = f1)$npoints)
+})
+
+# The cube of the octree (COPC info VLR) and the bounding box of the points (LAS header, which the
+# writer fills from the points it wrote). A point outside the cube cannot be found by a reader that
+# descends the octree, whatever octant it was stored in.
+copc_cube = function(path)
+{
+  con = file(path, open = "rb"); on.exit(close(con))
+  seek(con, 375 + 54)
+  v = readBin(con, "double", n = 4, size = 8, endian = "little")
+  list(center = v[1:3], halfsize = v[4])
+}
+
+las_bbox = function(path)
+{
+  con = file(path, open = "rb"); on.exit(close(con))
+  seek(con, 179)
+  v = readBin(con, "double", n = 6, size = 8, endian = "little")
+  list(min = v[c(2, 4, 6)], max = v[c(1, 3, 5)])
+}
+
+expect_points_inside_octree = function(path, info = NULL)
+{
+  cube = copc_cube(path)
+  bbox = las_bbox(path)
+  # The centre and the half size are rounded: a point on a face of the cube can be an ulp past it
+  ulps = 8 * .Machine$double.eps * (abs(cube$center) + cube$halfsize)
+  expect_true(all(bbox$min >= cube$center - cube$halfsize - ulps), info = info)
+  expect_true(all(bbox$max <= cube$center + cube$halfsize + ulps), info = info)
+}
+
+# Runs expr with LASR_COPC_DEBUG_BUDGETS set and returns what the writer printed
+copc_debug_output = function(expr)
+{
+  old = Sys.getenv("LASR_COPC_DEBUG_BUDGETS", unset = NA)
+  Sys.setenv(LASR_COPC_DEBUG_BUDGETS = "1")
+  err_file = tempfile()
+  con = file(err_file, open = "wt")
+  on.exit({
+    if (is.na(old)) Sys.unsetenv("LASR_COPC_DEBUG_BUDGETS") else Sys.setenv(LASR_COPC_DEBUG_BUDGETS = old)
+    unlink(err_file)
+  })
+  tryCatch({
+    sink(con, type = "message")
+    force(expr)
+  }, finally = {
+    sink(NULL, type = "message")
+    close(con)
+  })
+  readLines(err_file, warn = FALSE)
+}
+
+test_that("write_copc writes a single output from a data.frame and after a callback that moves the points",
+{
+  # A data.frame has no Z range before it is read and a callback reports nothing of what it does:
+  # the box known before the points are read is wrong, and it is the points that size the octree
+  f = system.file("extdata", "Topography.las", package = "lasR")
+  n = exec(reader() + summarise(), on = f)$npoints
+
+  d = exec(callback(function(data) data, expose = "xyzi", no_las_update = TRUE), on = f)
+  expect_gt(min(d$Z), 700)
+
+  down = function(data) { data$Z = data$Z - 700; data }
+  east = function(data) { data$X = data$X + 5000; data }
+  cases = list(
+    list(name = "data.frame, streamed", on = d, pipeline = function(o) reader() + write_copc(o, experimental_writer = TRUE)),
+    list(name = "data.frame, loaded",   on = d, pipeline = function(o) reader() + sort_points() + write_copc(o, experimental_writer = TRUE)),
+    list(name = "callback on Z",        on = f, pipeline = function(o) reader() + callback(down, expose = "xyz") + write_copc(o, experimental_writer = TRUE)),
+    list(name = "callback on X",        on = f, pipeline = function(o) reader() + callback(east, expose = "xyz") + write_copc(o, experimental_writer = TRUE)))
+
+  for (case in cases)
+  {
+    o = tempfile(fileext = ".copc.laz")
+    expect_error(exec(case$pipeline(o), on = case$on), NA, info = case$name)
+    expect_true(file.exists(o), info = case$name)
+    expect_equal(exec(reader() + summarise(), on = o)$npoints, n, info = case$name)
+    expect_points_inside_octree(o, info = case$name)
+    unlink(o)
+  }
+})
+
+test_that("write_copc rebuilds the octree when a later chunk falls outside it",
+{
+  # Only the first chunk is known when the writer opens its output. Here a callback moves the
+  # second tile 2 km east: its points are outside the octree sized on the collection and the first
+  # tile. The writer must rebuild the octree and route again the points of the first tile, which
+  # the 1 MB budgets have sent to the spill file by then, and the output must be the same point
+  # cloud as the one a plain LAS writer gets.
+  f1 = system.file("extdata", "bcts", "bcts_1.laz", package = "lasR")
+  f2 = system.file("extdata", "bcts", "bcts_2.laz", package = "lasR")
+  skip_if(f1 == "" || f2 == "", "bcts tiles not available")
+  n1 = exec(reader() + summarise(), on = f1)$npoints
+  n  = exec(reader() + summarise(), on = c(f1, f2))$npoints
+
+  budgets = c("LASR_COPC_RESIDENT_BUDGET", "LASR_COPC_RAM_BUDGET", "LASR_COPC_SPILL_WRITE_BUDGET")
+  old = Sys.getenv(budgets, unset = NA)
+  on.exit({
+    for (b in budgets) if (is.na(old[[b]])) Sys.unsetenv(b) else do.call(Sys.setenv, as.list(old[b]))
+  }, add = TRUE)
+  Sys.setenv(LASR_COPC_RESIDENT_BUDGET = as.character(1024L * 1024L),
+             LASR_COPC_RAM_BUDGET = as.character(1024L * 1024L),
+             LASR_COPC_SPILL_WRITE_BUDGET = as.character(2L * 1024L * 1024L))
+
+  # bcts_2.laz starts at Y = 629400, where bcts_1.laz ends
+  move = function(data) { if (min(data$Y) >= 629400) data$X = data$X + 2000; data }
+
+  o   = tempfile(fileext = ".copc.laz")
+  ref = tempfile(fileext = ".las")
+  on.exit(unlink(c(o, ref)), add = TRUE)
+
+  out = copc_debug_output(exec(reader() + callback(move, expose = "xyz") + write_copc(o, experimental_writer = TRUE), on = c(f1, f2)))
+  exec(reader() + callback(move, expose = "xyz") + write_las(ref), on = c(f1, f2))
+
+  rebuilt = grep("COPC octree rebuilt", out, value = TRUE)
+  expect_length(rebuilt, 1L)
+  expect_match(rebuilt, paste(n1, "points routed again"), fixed = TRUE)
+  expect_length(grep("stale spill dir", out), 0L)
+  expect_length(list.files(dirname(o), pattern = paste0(basename(o), ".copc-spill-")), 0L)
+
+  expect_equal(exec(reader() + summarise(), on = o)$npoints, n)
+  expect_points_inside_octree(o)
+  expect_equal(las_bbox(o), las_bbox(ref))
+
+  # Every level of detail got its share of both tiles, and a spatial query finds the points
+  # where they are: the moved tile, the other one, and a window across each
+  expect_gt(exec(reader(depth = 0) + summarise(), on = o)$npoints, 0)
+  windows = list(c(887000, 629400, 887300, 629700), c(885000, 629100, 885300, 629400),
+                 c(887100, 629500, 887150, 629600), c(885100, 629200, 885150, 629300))
+  for (w in windows)
+  {
+    query = reader_rectangles(w[1], w[2], w[3], w[4])
+    expect_equal(exec(query + summarise(), on = o)$npoints, exec(query + summarise(), on = ref)$npoints)
+  }
+
+  # The same writes are reproducible, rebuilt octree included
+  o2 = tempfile(fileext = ".copc.laz")
+  on.exit(unlink(o2), add = TRUE)
+  exec(reader() + callback(move, expose = "xyz") + write_copc(o2, experimental_writer = TRUE), on = c(f1, f2))
+  expect_equal(unname(tools::md5sum(o)), unname(tools::md5sum(o2)))
+})
+
+test_that("write_copc merges files that do not share a scale or an offset",
+{
+  # A merged output stores every point on the scale and offset of the first file. A point of a
+  # file that uses another grid is rounded to them and can land half a step outside the bounding
+  # box of the collection. The writer compared the points to that box with a tolerance of 1e-9
+  # and refused the output at close. The second file here is the first one moved 300 m east by
+  # a whole number of steps plus 0.6 step (the scale is 0.00025), so that its easternmost point
+  # is rounded up, 0.4 step past the box.
+  f = system.file("extdata", "Topography.las", package = "lasR")
+  n = exec(reader() + summarise(), on = f)$npoints
+
+  shift = matrix(c(1,0,0,300.00015, 0,1,0,0.00015, 0,0,1,0.00015, 0,0,0,1), 4, byrow = TRUE)
+  f2 = tempfile(fileext = ".las")
+  on.exit(unlink(f2), add = TRUE)
+  exec(reader() + transform_with(shift) + write_las(f2), on = f)
+
+  # The box of the two files, as their headers give it. Given in bbox it is kept as it is, with
+  # no slack around it: the points must fit in it once it is rounded like them.
+  box = list(min = pmin(las_bbox(f)$min, las_bbox(f2)$min), max = pmax(las_bbox(f)$max, las_bbox(f2)$max))
+
+  for (files in list(c(f, f2), c(f2, f)))
+  {
+    for (bbox in list(NULL, c(box$min, box$max)))
+    {
+      o = tempfile(fileext = ".copc.laz")
+      out = copc_debug_output(expect_error(exec(write_copc(o, experimental_writer = TRUE, bbox = bbox), on = files), NA))
+      expect_true(file.exists(o))
+      expect_equal(exec(reader() + summarise(), on = o)$npoints, 2 * n)
+      expect_points_inside_octree(o)
+      expect_length(grep("COPC octree rebuilt", out), 0L)
+      unlink(o)
+    }
+  }
+
+  # The sources of test-ept.R that disagree on scale and offset: an EPT endpoint and a LAS file.
+  # The points of the endpoint are stored in centimetres and some lie millimetres outside its
+  # boundsConforming, which is the box the collection knows: the slack of the octree is for them.
+  # The endpoint declares fewer points than the collection yields, so the depth is given.
+  ept = system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
+  o   = tempfile(fileext = ".copc.laz")
+  ref = tempfile(fileext = ".las")
+  on.exit(unlink(c(o, ref)), add = TRUE)
+  exec(write_las(ref), on = c(ept, f))
+  out = copc_debug_output(expect_error(exec(write_copc(o, max_depth = 3, experimental_writer = TRUE), on = c(ept, f)), NA))
+  expect_equal(exec(reader() + summarise(), on = o)$npoints, exec(reader() + summarise(), on = ref)$npoints)
+  expect_points_inside_octree(o)
+  expect_length(grep("COPC octree rebuilt", out), 0L)
+})
+
+test_that("write_copc fails and removes the output when a point is outside the box given in bbox",
+{
+  # A box given in bbox is kept as it is: the writer does not enlarge the octree behind the
+  # caller's back, it stops at the first point outside the box
+  f = system.file("extdata", "Megaplot.las", package = "lasR")
+  box = las_bbox(f)
+
+  o = tempfile(fileext = ".copc.laz")
+  on.exit(unlink(o), add = TRUE)
+  small = c(box$min, box$max[1] - 50, box$max[2:3])
+  err = expect_error(exec(write_copc(o, experimental_writer = TRUE, bbox = small), on = f), "outside the bounding box given in bbox")
+  expect_false(file.exists(o))
+  expect_length(list.files(dirname(o), pattern = paste0(basename(o), ".copc-spill-")), 0L)
+
+  # The box of the file itself holds every point
+  expect_error(exec(write_copc(o, experimental_writer = TRUE, bbox = c(box$min, box$max)), on = f), NA)
+  expect_equal(exec(reader() + summarise(), on = o)$npoints, exec(reader() + summarise(), on = f)$npoints)
 })

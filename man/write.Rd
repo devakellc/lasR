@@ -91,9 +91,10 @@ sort buffers and coarser spatial random access. Pairs naturally with \code{max_e
 \code{c(xmin, ymin, zmin, xmax, ymax, zmax)} that overrides the source header's bbox at
 open time --- the COPC writer sizes the octree from the declared bbox, so a stale or loose
 header silently produces a structurally suboptimal (still valid) COPC. Pass the actual data
-bbox here when you know the source header is wrong; the writer will validate that no point
-falls outside this box and fail loudly if any does. Default \code{NULL} = use the source
-header's bbox.}
+bbox here when you know the source header is wrong. The box is kept as given, rounded to the
+scale and offset of the output as the points are, and the write fails at the first point that
+falls outside it. Default \code{NULL} = the writer sizes the octree itself and enlarges it if
+needed (see the size of the octree below).}
 
 \item{binary}{boolean. Write binary or ascii PCD files.}
 }
@@ -156,6 +157,15 @@ control writer RAM:
 Defaults are tuned for a few-GB input on a laptop. For multi-billion-point inputs (e.g.
 \code{LASR_COPC_MEMORY_BUDGET=4294967296} for a 4 GB total budget) raise the global knob
 rather than tuning each component.
+
+\strong{Size of the octree.} The octree is sized when the first point is written, on what is
+known of the points at that time: the bounding box of the file, or of the whole collection when
+everything is written in a single file, moved as \code{transform_crs()} and
+\code{transform_with()} with a matrix move it. This is an expectation, not a certainty:
+\code{normalize()} or a \code{callback()} may put the points anywhere. When a
+point falls outside the octree, the writer rebuilds the octree on a larger box and routes again
+the points written so far. The output is valid whatever the stages did; each rebuild costs a
+second pass over the points already written. A box given in \code{bbox} is never enlarged.
 
 \strong{Collapse heuristic.} The writer absorbs any final octant holding fewer than 100
 points into its nearest existing ancestor (cap-aware: skips when the absorption would

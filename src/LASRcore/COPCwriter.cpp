@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -199,6 +200,26 @@ namespace
     std::uint64_t v = 0;
     for (int i = 0; i < 8; ++i) v |= ((std::uint64_t)src[i] & 0xFFu) << (8*i);
     return v;
+  }
+
+  // Order of the octants wherever they are visited one after the other:
+  // unordered_map iterates in an implementation-defined order, and the order
+  // points reach the spill in must be the same from one run to the next.
+  inline bool octant_before(const EPTkey& a, const EPTkey& b)
+  {
+    if (a.d != b.d) return a.d < b.d;
+    if (a.x != b.x) return a.x < b.x;
+    if (a.y != b.y) return a.y < b.y;
+    return a.z < b.z;
+  }
+
+  // Is the coordinate v outside a cube of that centre and half size, on one
+  // axis? The centre and the half size are rounded, so a point on a face of
+  // the cube can come out a few ulps past it: that is not outside.
+  inline bool outside_cube(F64 v, F64 center, F64 halfsize)
+  {
+    const F64 ulps = 8 * std::numeric_limits<F64>::epsilon() * (std::fabs(center) + halfsize);
+    return std::fabs(v - center) > halfsize + ulps;
   }
 
   // Number of "base" bytes for each legacy PDRF (format < 6). Anything beyond
@@ -402,21 +423,6 @@ bool COPCwriter::open(const char* file_name, const LASheader* source_header, I32
 
   if (!prepare_copc_header(source_header)) return false;
 
-  // Inflate any flat axes by a small fraction of the largest extent so
-  // EPToctree's per-axis grid_resolution (= extent / grid_size) is never
-  // zero. The COPC info VLR's halfsize comes from the largest axis only,
-  // so this inflation is invisible to readers.
-  {
-    const F64 ext_x = copc_header->max_x - copc_header->min_x;
-    const F64 ext_y = copc_header->max_y - copc_header->min_y;
-    const F64 ext_z = copc_header->max_z - copc_header->min_z;
-    const F64 max_ext = std::max(ext_x, std::max(ext_y, ext_z));
-    const F64 pad = max_ext * 1e-6;  // tiny but non-zero
-    if (ext_x <= 0) { copc_header->max_x = copc_header->min_x + pad; }
-    if (ext_y <= 0) { copc_header->max_y = copc_header->min_y + pad; }
-    if (ext_z <= 0) { copc_header->max_z = copc_header->min_z + pad; }
-  }
-
   writer_las = new LASwriterLAS;
   if (!writer_las->open(file_name, copc_header, LASZIP_COMPRESSOR_LAYERED_CHUNKED, 2, 0, io_buffer_size))
   {
@@ -428,54 +434,16 @@ bool COPCwriter::open(const char* file_name, const LASheader* source_header, I32
 
   write_scratch.resize(copc_header->point_data_record_length);
 
-  // Hierarchy: EPToctree is built from the (now COPC-shaped) header; max depth
-  // is either user-specified or derived from the point count / octant budget.
-  // The 10-cap matches LASlib's safety on the auto heuristic — explicit
-  // user values are honoured up to HARD_DEPTH_LIMIT (we still clamp to the
-  // structural ceiling because routing/spill machinery has been validated
-  // there). The hierarchy's depth field is mostly cosmetic now since
-  // routing decides the actual depth per-point; it still carries the
-  // user/auto value for downstream metadata.
-  I32 max_depth = copc_depth_user_set ? copc_depth
-                : EPToctree::compute_max_depth(*copc_header, (U64)max_points_per_octant);
-  if (copc_depth_user_set && max_depth > HARD_DEPTH_LIMIT)
+  // The octree and the depths that depend on it are resolved by
+  // build_octree() below. It clamps an explicit max_depth without a word,
+  // because it runs again each time the octree grows: say it once here.
+  if (copc_depth_user_set && copc_depth > HARD_DEPTH_LIMIT)
   {
     warning("user-specified max_depth=%d exceeds the writer's hard "
             "depth limit (%d); clamping. The output will use the "
             "deepest supported octree level.\n",
-            (int)max_depth, (int)HARD_DEPTH_LIMIT);
-    max_depth = HARD_DEPTH_LIMIT;
+            (int)copc_depth, (int)HARD_DEPTH_LIMIT);
   }
-  if (max_depth > HARD_DEPTH_LIMIT) max_depth = HARD_DEPTH_LIMIT;
-  if (max_depth < 0)                max_depth = 0;
-  if (!copc_depth_user_set && max_depth > 10) max_depth = 10; // LASlib parity for auto
-
-  // Routing cap, four-way (max_extra_depth opens an auto-mode tuning):
-  //   - user-set:                  hard cap at max_depth, no bumping.
-  //   - auto, max_depth == 0:      single-chunk fast path.
-  //   - auto, max_depth > 0,
-  //     max_extra_depth >= 0:      bump up to N levels past the heuristic.
-  //                                max_extra_depth=0 disables bumping
-  //                                entirely (LAStools-like compact mode).
-  //                                max_extra_depth=1 is the surface
-  //                                default (R/Python/api.h) — single-
-  //                                level bumping balances LAStools-class
-  //                                file size against keeping chunks
-  //                                bounded by max_points_per_octant.
-  //   - auto, max_depth > 0,
-  //     max_extra_depth < 0:       opt-in unbounded bumping up to
-  //                                HARD_DEPTH_LIMIT (finest LOD;
-  //                                largest files; was the prior default
-  //                                before sofi-class inputs revealed
-  //                                the file-size cost).
-  if (copc_depth_user_set)
-    routing_max_depth = max_depth;
-  else if (max_depth == 0)
-    routing_max_depth = 0;
-  else if (copc_max_extra_depth >= 0)
-    routing_max_depth = std::min<I32>(max_depth + copc_max_extra_depth, HARD_DEPTH_LIMIT);
-  else
-    routing_max_depth = HARD_DEPTH_LIMIT;
 
   // Memory budgeting, three layers of precedence:
   //   1. LASR_COPC_<COMPONENT>_BUDGET  — wins for that component
@@ -511,14 +479,14 @@ bool COPCwriter::open(const char* file_name, const LASheader* source_header, I32
   // vars and they win — this is just so MEMORY_BUDGET works without a
   // build-time coupling). Use COPCspill's own DEFAULT_* constants as the
   // fallback so values stay in sync if those defaults move.
-  std::uint64_t spill_ram = (ram_env > 0) ? ram_env
-                          : (mem_budget > 0
-                              ? (std::uint64_t)((double)mem_budget * 0.35)
-                              : COPCspill::DEFAULT_RAM_BUDGET);
-  std::uint64_t spill_wb  = (wb_env > 0) ? wb_env
-                          : (mem_budget > 0
-                              ? (std::uint64_t)((double)mem_budget * 0.08)
-                              : COPCspill::DEFAULT_WRITE_BUF_BUDGET);
+  spill_ram_budget = (ram_env > 0) ? ram_env
+                   : (mem_budget > 0
+                       ? (std::uint64_t)((double)mem_budget * 0.35)
+                       : COPCspill::DEFAULT_RAM_BUDGET);
+  spill_write_buf_budget = (wb_env > 0) ? wb_env
+                         : (mem_budget > 0
+                             ? (std::uint64_t)((double)mem_budget * 0.08)
+                             : COPCspill::DEFAULT_WRITE_BUF_BUDGET);
 
   // Sort-buffer cap. Independent of resident_budget: the sort buffer is a
   // close-time, single-chunk allocation, and operators may want to allow
@@ -530,22 +498,9 @@ bool COPCwriter::open(const char* file_name, const LASheader* source_header, I32
   if (std::uint64_t e = env_hierarchy_entry_limit(); e > 0) hierarchy_entry_limit = e;
   if (std::uint32_t e = env_max_entries_per_page(); e > 0) max_entries_per_page = e;
   if (int e = env_protected_lod_depth(); e >= 0) protected_lod_depth = e;
-  // Auto-tune xy_lod_depth to (routing_max_depth - 1) — i.e. one level
-  // above the leaf — so XY-LOD reopen-on-flush covers every intermediate
-  // (non-leaf) depth regardless of how deep the tree ends up. Without
-  // this, merged writes whose routing_max_depth exceeds the static
-  // default+1 (= 5) leave intermediate octants flushed-and-not-reopened,
-  // producing visible horizontal banding at d > xy_lod_depth (e.g. d=5
-  // of a 4-tile merge with routing_max_depth=6). routing_max_depth has
-  // already been resolved above (auto = max_depth + max_extra_depth, or
-  // user-set value, or HARD_DEPTH_LIMIT). The single-tile case
-  // (routing_max_depth=5 → xy_lod_depth=4) matches the previous static
-  // default, so behavior there is unchanged. Env override still wins.
-  xy_lod_depth = (std::max)(0, routing_max_depth - 1);
-  if (int e = env_xy_lod_depth(); e >= -1) xy_lod_depth = e;
   if (int e = env_xy_lod_grid_multiplier(); e > 0) xy_lod_grid_multiplier = e;
 
-  hierarchy = new COPChierarchy(*copc_header, max_depth, copc_density);
+  build_octree();
 
   // XY overview grid: one point per cell, and every cell must fit in one
   // chunk. Limit the side to floor(sqrt(cap)) — 316 for the default
@@ -587,8 +542,8 @@ bool COPCwriter::open(const char* file_name, const LASheader* source_header, I32
   {
     warning("COPC budgets resolved: resident=%llu spill_ram=%llu spill_wb=%llu sort_cap=%llu protected_lod_depth=%d xy_lod_depth=%d xy_lod_grid_multiplier=%d xy_grid_size=%d (mem=%llu)\n",
             (unsigned long long)resident_budget,
-            (unsigned long long)spill_ram,
-            (unsigned long long)spill_wb,
+            (unsigned long long)spill_ram_budget,
+            (unsigned long long)spill_write_buf_budget,
             (unsigned long long)max_sort_memory,
             (int)protected_lod_depth,
             (int)xy_lod_depth,
@@ -598,10 +553,10 @@ bool COPCwriter::open(const char* file_name, const LASheader* source_header, I32
   }
 
   spill = new COPCspill(output_path, copc_header->point_data_record_length,
-                        spill_ram,
+                        spill_ram_budget,
                         COPCspill::DEFAULT_WRITE_BUF_SIZE,
                         COPCspill::DEFAULT_CHECK_CADENCE,
-                        spill_wb);
+                        spill_write_buf_budget);
 
   gpstime_minimum =  1e300;
   gpstime_maximum = -1e300;
@@ -610,6 +565,259 @@ bool COPCwriter::open(const char* file_name, const LASheader* source_header, I32
   data_min_z =  1e300; data_max_z = -1e300;
   have_any_point = false;
   have_any_nonzero_gpstime = false;
+
+  return true;
+}
+
+void COPCwriter::build_octree()
+{
+  // A box that was not fixed by the caller comes from headers, and a header
+  // may have been written with fewer digits than the points have: the
+  // boundsConforming of an EPT endpoint, the proj:bbox of a virtual point
+  // cloud. A thousandth of each side, on both ends, keeps the points that
+  // such a box misses by a hair inside the octree, which would otherwise be
+  // rebuilt for them. Each axis on its own length: X and Y may be degrees
+  // when Z is metres.
+  if (!fixed_bbox)
+  {
+    const F64 slack_x = 0.001 * std::max(0.0, copc_header->max_x - copc_header->min_x);
+    const F64 slack_y = 0.001 * std::max(0.0, copc_header->max_y - copc_header->min_y);
+    const F64 slack_z = 0.001 * std::max(0.0, copc_header->max_z - copc_header->min_z);
+    copc_header->min_x -= slack_x; copc_header->max_x += slack_x;
+    copc_header->min_y -= slack_y; copc_header->max_y += slack_y;
+    copc_header->min_z -= slack_z; copc_header->max_z += slack_z;
+  }
+
+  // The points are stored as integers on the scale and offset of the output,
+  // and a coordinate that comes from a file with another scale or offset, or
+  // from a stage that computed it, is rounded to them. The box is rounded the
+  // same way. Rounding keeps the order, so a point that was inside the box
+  // before it was rounded is inside the rounded box: write_point() compares
+  // integers and needs no tolerance.
+  box_min_X = copc_header->get_X(copc_header->min_x);
+  box_max_X = copc_header->get_X(copc_header->max_x);
+  box_min_Y = copc_header->get_Y(copc_header->min_y);
+  box_max_Y = copc_header->get_Y(copc_header->max_y);
+  box_min_Z = copc_header->get_Z(copc_header->min_z);
+  box_max_Z = copc_header->get_Z(copc_header->max_z);
+  copc_header->min_x = copc_header->x_scale_factor * (F64)box_min_X + copc_header->x_offset;
+  copc_header->max_x = copc_header->x_scale_factor * (F64)box_max_X + copc_header->x_offset;
+  copc_header->min_y = copc_header->y_scale_factor * (F64)box_min_Y + copc_header->y_offset;
+  copc_header->max_y = copc_header->y_scale_factor * (F64)box_max_Y + copc_header->y_offset;
+  copc_header->min_z = copc_header->z_scale_factor * (F64)box_min_Z + copc_header->z_offset;
+  copc_header->max_z = copc_header->z_scale_factor * (F64)box_max_Z + copc_header->z_offset;
+
+  // Inflate any flat axes by a small fraction of the largest extent so
+  // EPToctree's per-axis grid_resolution (= extent / grid_size) is never
+  // zero. The COPC info VLR's halfsize comes from the largest axis only,
+  // so this inflation is invisible to readers.
+  {
+    const F64 ext_x = copc_header->max_x - copc_header->min_x;
+    const F64 ext_y = copc_header->max_y - copc_header->min_y;
+    const F64 ext_z = copc_header->max_z - copc_header->min_z;
+    const F64 max_ext = std::max(ext_x, std::max(ext_y, ext_z));
+    const F64 pad = max_ext * 1e-6;  // tiny but non-zero
+    if (ext_x <= 0) { copc_header->max_x = copc_header->min_x + pad; }
+    if (ext_y <= 0) { copc_header->max_y = copc_header->min_y + pad; }
+    if (ext_z <= 0) { copc_header->max_z = copc_header->min_z + pad; }
+  }
+
+  // Hierarchy: EPToctree is built from the (now COPC-shaped) header; max depth
+  // is either user-specified or derived from the point count / octant budget.
+  // The 10-cap matches LASlib's safety on the auto heuristic — explicit
+  // user values are honoured up to HARD_DEPTH_LIMIT (we still clamp to the
+  // structural ceiling because routing/spill machinery has been validated
+  // there; open() warns about it). The hierarchy's depth field is mostly
+  // cosmetic now since routing decides the actual depth per-point; it still
+  // carries the user/auto value for downstream metadata.
+  I32 max_depth = copc_depth_user_set ? copc_depth
+                : EPToctree::compute_max_depth(*copc_header, (U64)max_points_per_octant);
+  if (max_depth > HARD_DEPTH_LIMIT) max_depth = HARD_DEPTH_LIMIT;
+  if (max_depth < 0)                max_depth = 0;
+  if (!copc_depth_user_set && max_depth > 10) max_depth = 10; // LASlib parity for auto
+
+  // Routing cap, four-way (max_extra_depth opens an auto-mode tuning):
+  //   - user-set:                  hard cap at max_depth, no bumping.
+  //   - auto, max_depth == 0:      single-chunk fast path.
+  //   - auto, max_depth > 0,
+  //     max_extra_depth >= 0:      bump up to N levels past the heuristic.
+  //                                max_extra_depth=0 disables bumping
+  //                                entirely (LAStools-like compact mode).
+  //                                max_extra_depth=1 is the surface
+  //                                default (R/Python/api.h) — single-
+  //                                level bumping balances LAStools-class
+  //                                file size against keeping chunks
+  //                                bounded by max_points_per_octant.
+  //   - auto, max_depth > 0,
+  //     max_extra_depth < 0:       opt-in unbounded bumping up to
+  //                                HARD_DEPTH_LIMIT (finest LOD;
+  //                                largest files; was the prior default
+  //                                before sofi-class inputs revealed
+  //                                the file-size cost).
+  if (copc_depth_user_set)
+    routing_max_depth = max_depth;
+  else if (max_depth == 0)
+    routing_max_depth = 0;
+  else if (copc_max_extra_depth >= 0)
+    routing_max_depth = std::min<I32>(max_depth + copc_max_extra_depth, HARD_DEPTH_LIMIT);
+  else
+    routing_max_depth = HARD_DEPTH_LIMIT;
+
+  // Auto-tune xy_lod_depth to (routing_max_depth - 1) — i.e. one level
+  // above the leaf — so XY-LOD reopen-on-flush covers every intermediate
+  // (non-leaf) depth regardless of how deep the tree ends up. Without
+  // this, merged writes whose routing_max_depth exceeds the static
+  // default+1 (= 5) leave intermediate octants flushed-and-not-reopened,
+  // producing visible horizontal banding at d > xy_lod_depth (e.g. d=5
+  // of a 4-tile merge with routing_max_depth=6). routing_max_depth has
+  // already been resolved above (auto = max_depth + max_extra_depth, or
+  // user-set value, or HARD_DEPTH_LIMIT). The single-tile case
+  // (routing_max_depth=5 → xy_lod_depth=4) matches the previous static
+  // default, so behavior there is unchanged. Env override still wins.
+  xy_lod_depth = (std::max)(0, routing_max_depth - 1);
+  if (int e = env_xy_lod_depth(); e >= -1) xy_lod_depth = e;
+
+  delete hierarchy;
+  hierarchy = new COPChierarchy(*copc_header, max_depth, copc_density);
+}
+
+bool COPCwriter::grow_octree()
+{
+  // The box the octree is built on was what could be known of the points
+  // before they were read: the bounding box of the files, moved as the stages
+  // upstream said they move the points. It cannot be more than a guess. A
+  // stage may change Z without changing the extent, a callback changes
+  // whatever it wants, and the files of a collection are only processed one
+  // after the other. So when a point falls outside the octree, the octree is
+  // rebuilt on a box that holds the points written so far, and those points
+  // are routed again: the file is as if the right box had been given at open.
+  //
+  // The new box, axis by axis: the old one and the points together. If no
+  // point is where the old box was on that axis, the box told nothing about
+  // it (the Z of a collection that was then normalized) and is dropped.
+  F64 lo[3] = { copc_header->min_x, copc_header->min_y, copc_header->min_z };
+  F64 hi[3] = { copc_header->max_x, copc_header->max_y, copc_header->max_z };
+  const F64 data_lo[3] = { data_min_x, data_min_y, data_min_z };
+  const F64 data_hi[3] = { data_max_x, data_max_y, data_max_z };
+  const F64 center[3] = { hierarchy->get_center_x(), hierarchy->get_center_y(), hierarchy->get_center_z() };
+  const F64 halfsize = hierarchy->get_halfsize();
+
+  F64 size = 0;
+  bool below[3], above[3];
+  for (int i = 0; i < 3; i++)
+  {
+    size = std::max(size, hi[i] - lo[i]);
+    // The sides of the cube the points went past. Every point but the one
+    // that brought us here is inside the cube, so these are its sides.
+    below[i] = data_lo[i] < center[i] && outside_cube(data_lo[i], center[i], halfsize);
+    above[i] = data_hi[i] > center[i] && outside_cube(data_hi[i], center[i], halfsize);
+    if (data_hi[i] < lo[i] || data_lo[i] > hi[i])
+    {
+      lo[i] = data_lo[i];
+      hi[i] = data_hi[i];
+    }
+    else
+    {
+      lo[i] = std::min(lo[i], data_lo[i]);
+      hi[i] = std::max(hi[i], data_hi[i]);
+    }
+  }
+  for (int i = 0; i < 3; i++) size = std::max(size, hi[i] - lo[i]);
+
+  // Rebuilding reads every point back, so it must stay rare. Each of these
+  // sides gets a margin of a quarter of the largest side of the box: points
+  // that keep coming further out on one side rebuild the octree a number of
+  // times that grows with the logarithm of the distance, and route each
+  // point a bounded number of times (five for points that arrive sorted
+  // along that axis). The other sides get no margin: the points that passed
+  // them are in the cube.
+  const F64 margin = 0.25 * size;
+  for (int i = 0; i < 3; i++)
+  {
+    if (below[i]) lo[i] -= margin;
+    if (above[i]) hi[i] += margin;
+  }
+
+  // Everything goes to the spill first, octant by octant in a fixed order:
+  // the spill keeps its own memory bounded, and it is then the only place to
+  // read the points back from.
+  {
+    std::vector<EPTkey> keys;
+    keys.reserve(occupancy.size());
+    for (const auto& kv : occupancy) keys.push_back(kv.first);
+    std::sort(keys.begin(), keys.end(), octant_before);
+    for (const EPTkey& k : keys)
+    {
+      if (!flush_hot_octant(k, /*remember_cells=*/false)) return false;
+    }
+  }
+  decltype(occupancy)().swap(occupancy);
+  decltype(octant_bytes)().swap(octant_bytes);
+  decltype(flushed_octants)().swap(flushed_octants);
+  decltype(flushed_octant_points)().swap(flushed_octant_points);
+  decltype(flushed_xy_cells)().swap(flushed_xy_cells);
+  flushed_xy_cell_bytes = 0;
+  resident_bytes = 0;
+
+  copc_header->min_x = lo[0]; copc_header->max_x = hi[0];
+  copc_header->min_y = lo[1]; copc_header->max_y = hi[1];
+  copc_header->min_z = lo[2]; copc_header->max_z = hi[2];
+  build_octree();
+  octree_growths++;
+
+  // A new spill receives the points as they are routed in the new octree.
+  // The previous one is read cell by cell, each cell released once read, so
+  // the two together hold the points once, plus the memory budgets of the
+  // previous one until its last cell is read.
+  COPCspill* previous = spill;
+  const U32 point_size = copc_header->point_data_record_length;
+  spill = new COPCspill(output_path, point_size,
+                        spill_ram_budget,
+                        COPCspill::DEFAULT_WRITE_BUF_SIZE,
+                        COPCspill::DEFAULT_CHECK_CADENCE,
+                        spill_write_buf_budget);
+
+  // route_or_spill() changes the bytes it is given: a copy of each point.
+  std::vector<U8> bytes(point_size);
+  auto route_again = [&](const U8* p) -> bool {
+    std::memcpy(bytes.data(), p, point_size);
+    return route_or_spill(bytes.data(), point_hash(bytes.data(), point_size), /*start_depth=*/0);
+  };
+
+  const auto counts = previous->cell_counts();
+  std::vector<EPTkey> keys;
+  keys.reserve(counts.size());
+  for (const auto& kv : counts) keys.push_back(kv.first);
+  std::sort(keys.begin(), keys.end(), octant_before);
+
+  U64 routed = 0;
+  bool ok = true;
+  for (const EPTkey& k : keys)
+  {
+    const std::vector<EPTkey> cell(1, k);
+    const U64 n = counts.at(k);
+    if (!previous->stream_octant(cell, n, route_again))
+    {
+      // If routing failed, it recorded why: fail() keeps the first message.
+      fail(std::string("COPCspill error while the octree was rebuilt: ") + previous->last_error());
+      ok = false;
+      break;
+    }
+    previous->drop_octant(cell);
+    routed += n;
+  }
+  delete previous;
+  if (!ok) return false;
+
+  if (const char* dbg = std::getenv("LASR_COPC_DEBUG_BUDGETS"); dbg && *dbg)
+    warning("COPC octree rebuilt (%u): a point fell outside it. New box "
+            "x=(%.3f, %.3f) y=(%.3f, %.3f) z=(%.3f, %.3f), %llu points "
+            "routed again\n",
+            (unsigned)octree_growths,
+            copc_header->min_x, copc_header->max_x,
+            copc_header->min_y, copc_header->max_y,
+            copc_header->min_z, copc_header->max_z,
+            (unsigned long long)routed);
 
   return true;
 }
@@ -670,6 +878,48 @@ bool COPCwriter::write_point(const LASpoint* p)
   const U32 point_size = copc_header->point_data_record_length;
   effective->copy_to(write_scratch.data());
   const U64 hash = point_hash(write_scratch.data(), point_size);
+
+  // Where the point is, compared to the box the octree was built on. In
+  // integers, as the point is stored: see build_octree(). The point is
+  // serialized above because growing the octree decodes other points into
+  // `point`, which `effective` may be.
+  const I64 X = effective->get_X();
+  const I64 Y = effective->get_Y();
+  const I64 Z = effective->get_Z();
+  if (X < box_min_X || X > box_max_X ||
+      Y < box_min_Y || Y > box_max_Y ||
+      Z < box_min_Z || Z > box_max_Z)
+  {
+    if (fixed_bbox)
+    {
+      char msg[640];
+      std::snprintf(msg, sizeof(msg),
+        "COPC writer: the point (%.10g, %.10g, %.10g) is outside the bounding "
+        "box given in bbox, x=(%.10g, %.10g) y=(%.10g, %.10g) z=(%.10g, %.10g) "
+        "once rounded to the scale and offset of the output. Give a box that "
+        "holds every point, or none: without bbox the writer sizes the octree "
+        "itself and enlarges it when a point falls outside.",
+        x, y, z,
+        copc_header->min_x, copc_header->max_x,
+        copc_header->min_y, copc_header->max_y,
+        copc_header->min_z, copc_header->max_z);
+      fail(msg);
+      return false;
+    }
+
+    // The box is smaller than the cube of the octree on every axis but the
+    // longest: a point outside the box is not lost while it is in the cube.
+    // EPToctree::get_key would put a point outside the cube in the nearest
+    // octant, where a reader does not look for it. The octree is rebuilt
+    // instead.
+    const F64 halfsize = hierarchy->get_halfsize();
+    if (outside_cube(x, hierarchy->get_center_x(), halfsize) ||
+        outside_cube(y, hierarchy->get_center_y(), halfsize) ||
+        outside_cube(z, hierarchy->get_center_z(), halfsize))
+    {
+      if (!grow_octree()) return false;
+    }
+  }
 
   // Top-down voxel routing with hash-based eviction (caveats 1 + 2).
   return route_or_spill(write_scratch.data(), hash, /*start_depth=*/0);
@@ -1483,44 +1733,15 @@ bool COPCwriter::finalize_and_write()
     return false;
   }
 
-  // 6) Validate the declared (octree) bbox against the actual data bbox.
-  //    The octree was built at open() from the declared bbox; if a
-  //    pipeline stage moved any point outside that bbox, EPToctree::get_key
-  //    silently clamped it to the boundary cell — producing a structurally
-  //    bad COPC where boundary chunks are over-loaded. Detect this case
-  //    and fail loudly: a clamped output is worse than no output.
-  //    Also warn (without failing) when the declared bbox is much looser
-  //    than the data — the output is correct but the COPC info VLR's
-  //    spacing is too coarse for efficient LOD reads.
-  if (have_any_point)
+  // 6) No point is outside the octree: write_point() refuses a point
+  //    outside a box the caller fixed, and rebuilds the octree when a point
+  //    falls outside one that was only expected (grow_octree()).
+  //    Warn when the declared bbox is much looser than the data — the
+  //    output is correct but the COPC info VLR's spacing is too coarse for
+  //    efficient LOD reads. Not for an octree that was rebuilt: its box is
+  //    no longer the declared one, and it was sized on the points.
+  if (have_any_point && octree_growths == 0)
   {
-    const F64 eps = 1e-9;
-    const bool clamped =
-        (data_min_x < copc_header->min_x - eps) ||
-        (data_max_x > copc_header->max_x + eps) ||
-        (data_min_y < copc_header->min_y - eps) ||
-        (data_max_y > copc_header->max_y + eps) ||
-        (data_min_z < copc_header->min_z - eps) ||
-        (data_max_z > copc_header->max_z + eps);
-    if (clamped)
-    {
-      char buf[768];
-      std::snprintf(buf, sizeof(buf),
-        "COPC writer: at least one point fell outside the octree bbox the "
-        "writer was opened with. EPToctree::get_key clamped those points to "
-        "the boundary cells, so the resulting COPC has a corrupted spatial "
-        "index. This usually means a pipeline stage transformed points "
-        "after the writer was opened. "
-        "data x=(%g, %g) y=(%g, %g) z=(%g, %g); "
-        "octree x=(%g, %g) y=(%g, %g) z=(%g, %g).",
-        data_min_x, data_max_x, data_min_y, data_max_y, data_min_z, data_max_z,
-        copc_header->min_x, copc_header->max_x,
-        copc_header->min_y, copc_header->max_y,
-        copc_header->min_z, copc_header->max_z);
-      fail(buf);
-      return false;
-    }
-
     const F64 declared_vol = (copc_header->max_x - copc_header->min_x) *
                              (copc_header->max_y - copc_header->min_y) *
                              (copc_header->max_z - copc_header->min_z);

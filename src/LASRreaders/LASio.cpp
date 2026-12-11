@@ -200,7 +200,10 @@ void LASio::create(const std::string& file)
     // present — the caller has explicitly told us the source header is
     // stale. Validate that the override actually contains a non-degenerate
     // bbox; otherwise fall back to the source header (which the writer
-    // will then validate / fail on).
+    // will then validate / fail on). The writer keeps a box the caller
+    // gave and refuses a point outside it. Any other box is what was known
+    // before the points were read, and the writer enlarges its octree when
+    // a point falls outside.
     const bool use_override = bbox_override_set &&
         bbox_override_xmin <= bbox_override_xmax &&
         bbox_override_ymin <= bbox_override_ymax &&
@@ -219,6 +222,7 @@ void LASio::create(const std::string& file)
     copcwriter->set_copc_depth(copc_depth);
     copcwriter->set_copc_density(copc_density);
     copcwriter->set_copc_max_extra_depth(copc_max_extra_depth);
+    copcwriter->set_fixed_bbox(use_override);
     if (copc_max_points_per_chunk > 0)
       copcwriter->set_max_points_per_octant(copc_max_points_per_chunk);
     if (!copcwriter->open(file.c_str(), lasheader, LAS_TOOLS_IO_OBUFFER_SIZE))

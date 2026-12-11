@@ -443,8 +443,20 @@ bool COPCspill::open_spill_log_if_needed()
   // writing different outputs that share a basename prefix). Downgrade
   // to a one-shot warning that lists the matches so the operator can
   // clean up at their leisure, and proceed.
+  // A directory of this very process is not stale: it belongs to a writer
+  // that is still open. COPCwriter::grow_octree() reads one spill while it
+  // fills the next one for the same output.
   std::vector<std::string> stale;
-  if (find_stale_spill_dirs(parent, base, stale))
+  find_stale_spill_dirs(parent, base, stale);
+  {
+    std::ostringstream own;
+    own << base << ".copc-spill-" << LASR_GETPID() << "-";
+    const std::string prefix = own.str();
+    stale.erase(std::remove_if(stale.begin(), stale.end(),
+                               [&prefix](const std::string& name) { return name.compare(0, prefix.size(), prefix) == 0; }),
+                stale.end());
+  }
+  if (!stale.empty())
   {
     std::ostringstream oss;
     oss << "COPC writer: stale spill dir(s) found alongside output '"
