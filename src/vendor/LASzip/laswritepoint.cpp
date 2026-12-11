@@ -354,7 +354,10 @@ BOOL LASwritePoint::write(const U8 * const * point)
       {
         return FALSE;
       }
-      ((LASwriteItemCompressed*)(writers_compressed[i]))->init(point[i], context);
+      if (!((LASwriteItemCompressed*)(writers_compressed[i]))->init(point[i], context))
+      {
+        return FALSE;
+      }
     }
     writers = writers_compressed;
     enc->init(outstream);

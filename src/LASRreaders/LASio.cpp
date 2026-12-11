@@ -5,6 +5,7 @@
 #include "lasreader.hpp"
 #include "lasreader_las.hpp"
 #include "laswriter.hpp"
+#include "laswriter_copc.hpp"
 #include "laszip_decompress_selective_v3.hpp"
 #include "lasindex.hpp"
 #include "lasquadtree.hpp"
@@ -679,7 +680,8 @@ bool LASio::write_point(Point* p)
   for (size_t i = 0 ; i < extrabytes_offsets.size() ; i++)
     point->set_attribute(i, p->data + extrabytes_offsets[i]);
 
-  laswriter->write_point(point);
+  if (!laswriter->write_point(point))
+    throw std::runtime_error("Failed to write a LAS point");
   laswriter->update_inventory(point);
 
   return true;
@@ -848,11 +850,20 @@ int64_t LASio::p_count()
 
 void LASio::close()
 {
+  // Cleanup is also called from destructors. The processing path calls finish()
+  // explicitly so a failed flush is reported before a chunk is marked complete.
+  try { finish(); } catch (...) {}
+}
+
+bool LASio::finish()
+{
   blocks.reset(); // joins the threads, which use the reader
 
   // LASlib throws its errors (see byebye()). Everything is released anyway. An error while closing a
   // reader is dropped: the error that matters was thrown while reading. An error while closing a writer
-  // means the file is not written properly: it is thrown once everything is released.
+  // means the file is not written properly: it is thrown once everything is released. A write that
+  // failed without an error makes finish() return false.
+  bool success = true;
   std::string writer_error;
 
   if (lasreader)
@@ -867,8 +878,11 @@ void LASio::close()
   {
     try
     {
-      laswriter->update_header(lasheader, true);
-      laswriter->close();
+      // COPC deliberately rejects update_header(): it builds and writes its
+      // final header inside close(), after constructing the octree.
+      if (dynamic_cast<LASwriterCOPC*>(laswriter) == nullptr)
+        success = laswriter->update_header(lasheader, true);
+      if (laswriter->close() <= 0) success = false;
     }
     catch (const std::exception& e)
     {
@@ -876,10 +890,12 @@ void LASio::close()
     }
     delete laswriter;
     laswriter = nullptr;
-
-    delete lasheader;
-    lasheader = nullptr;
   }
+
+  // init() can allocate a writer header without ever creating an output file.
+  // Reader headers have already been released and nulled above.
+  delete lasheader;
+  lasheader = nullptr;
 
   if (lasreadopener)
   {
@@ -901,6 +917,8 @@ void LASio::close()
 
   if (!writer_error.empty())
     throw std::runtime_error(writer_error);
+
+  return success;
 }
 
 void LASio::reset_accessor()

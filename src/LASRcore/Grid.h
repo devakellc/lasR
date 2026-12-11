@@ -81,6 +81,19 @@ public:
   void get_cells(double xmin, double ymin, double xmax, double ymax, std::vector<int>& cell) const;
   //std::pair<double, double> get_cell_center(int cell) const;
 
+  // Whether the grids of this resolution all have the same lines, whatever the extent each was
+  // built for. A grid starts on a multiple of its resolution and bins a point with (x - xmin)/res.
+  // That is exact when the multiples of the resolution are doubles, which holds for a multiple of
+  // 1/1024 (0.25, 0.5, 1.5, 20) and not for 0.1 or 0.3: there the origin of the grid decides on
+  // which side of a line a point falls, and on the pixel a chunk starts at in the raster it is
+  // written to. Two chunks over the same region then disagree.
+  static bool has_exact_lattice(double res)
+  {
+    if (!(res > 0) || !std::isfinite(res)) return false;
+    double steps = res*1024;
+    return steps == std::floor(steps);
+  }
+
 protected:
   int ncols, nrows, ncells;
   double xmin,ymin,xmax,ymax;

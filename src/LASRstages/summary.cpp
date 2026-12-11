@@ -84,14 +84,27 @@ bool LASRsummary::set_chunk(Chunk& chunk)
     disc_x = (qxmin + qxmax) / 2;
     disc_y = (qymin + qymax) / 2;
     disc_r = (qxmax - qxmin) / 2;
-    area += disc_rectangle_area(disc_x, disc_y, disc_r, xmin, ymin, xmax, ymax);
-  }
-  else
-  {
-    area += std::max(0.0, xmax - xmin) * std::max(0.0, ymax - ymin);
   }
 
+  // A chunk the engine cut from a larger one counts for that one, once: the
+  // area must not depend on the parts the engine made of it. Such parts are
+  // made of rectangles only (FileCollection::partition_ept()): a circle is
+  // never one.
+  if (chunk.part_of >= 0)
+    parts_area[chunk.part_of] = chunk.part_of_area;
+  else if (chunk.shape == ShapeType::CIRCLE)
+    area += disc_rectangle_area(disc_x, disc_y, disc_r, xmin, ymin, xmax, ymax);
+  else
+    area += std::max(0.0, xmax - xmin) * std::max(0.0, ymax - ymin);
+
   return true;
+}
+
+double LASRsummary::total_area() const
+{
+  double total = area;
+  for (const auto& part : parts_area) total += part.second;
+  return total;
 }
 
 bool LASRsummary::set_parameters(const nlohmann::json& stage)
@@ -123,7 +136,11 @@ bool LASRsummary::process(Point*& p)
 {
   if (p->get_deleted()) return true;
   if (pointfilter.filter(p)) return true;
-  if (p->inside_buffer(xmin, ymin, xmax, ymax)) return true; // avoid counting buffer points
+  // Avoid counting buffer points. The readers flag as buffered the points outside the disc
+  // inscribed in the extent, which is not the disc of a query that crosses the coverage edge: a
+  // circle is tested on its own disc below, and on the area of interest. A circle is never cut
+  // into strict-clip parts, whose seams are the other points the readers flag.
+  if ((!circular && p->get_buffered()) || p->inside_buffer(xmin, ymin, xmax, ymax)) return true;
   if (circular)
   {
     // The disc of the query, see set_chunk()
@@ -208,6 +225,7 @@ void LASRsummary::merge(const Stage* other)
   nwithheld += o->nwithheld;
   nsynthetic += o->nsynthetic;
   area += o->area;
+  for (const auto& part : o->parts_area) parts_area[part.first] = part.second;
 
   merge_maps(npoints_per_return, o->npoints_per_return);
   merge_maps(npoints_per_class, o->npoints_per_class);
@@ -393,10 +411,11 @@ SEXP LASRsummary::to_R()
   // where the first-return count (ReturnNumber == 1) is the number of pulses.
 
   uint64_t first_returns = npoints_per_return.count(1) ? npoints_per_return.at(1) : 0;
-  double density = (area > 0) ? (double)npoints / area : 0;
-  double pulse_density = (area > 0) ? (double)first_returns / area : 0;
+  double covered = total_area();
+  double density = (covered > 0) ? (double)npoints / covered : 0;
+  double pulse_density = (covered > 0) ? (double)first_returns / covered : 0;
 
-  SEXP R_area = PROTECT(Rf_ScalarReal(area)); nsexpprotected++;
+  SEXP R_area = PROTECT(Rf_ScalarReal(covered)); nsexpprotected++;
   SEXP R_density = PROTECT(Rf_ScalarReal(density)); nsexpprotected++;
   SEXP R_pulse_density = PROTECT(Rf_ScalarReal(pulse_density)); nsexpprotected++;
 
@@ -493,9 +512,10 @@ nlohmann::json LASRsummary::to_json() const
   // Density: point density = npoints / area; pulse density = first returns
   // (ReturnNumber == 1) / area.
   uint64_t first_returns = npoints_per_return.count(1) ? npoints_per_return.at(1) : 0;
-  data["area"] = area;
-  data["density"] = (area > 0) ? (double)npoints / area : 0;
-  data["pulse_density"] = (area > 0) ? (double)first_returns / area : 0;
+  double covered = total_area();
+  data["area"] = covered;
+  data["density"] = (covered > 0) ? (double)npoints / covered : 0;
+  data["pulse_density"] = (covered > 0) ? (double)first_returns / covered : 0;
 
   // Add metrics if active
   if (use_metrics) {

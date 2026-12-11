@@ -150,3 +150,28 @@ test_that("a LASlib warning is printed by the main thread, from one file and fro
     expect_true(any(grepl("^WARNING: Malformed file: the Extra Bytes VLR declares", out$lines)))
   }
 })
+
+test_that("messages queued by threads that are not OpenMP threads wait for the main thread",
+{
+  # cpp_test_print_threads(nthreads, n, flush) queues n messages from each of nthreads std::thread,
+  # like the threads that fetch the tiles of a remote EPT endpoint, and joins them. Such a thread is
+  # thread 0 for OpenMP, like the main thread, and exists in a build without OpenMP too
+  n = 200L
+  threads = 3L
+
+  # The main thread says nothing: nothing is printed, a std::thread never calls into R
+  queued = capture_messages(lasR:::.APITEST$cpp_test_print_threads(threads, n, FALSE))
+  expect_equal(queued$status, "done")
+  expect_length(queued$lines, 0L)
+
+  # The main thread prints them all, each thread in the order it queued them
+  out = capture_messages(lasR:::.APITEST$cpp_test_print_threads(0L, 0L, TRUE))
+  expect_equal(out$status, "done")
+  expect_length(out$lines, threads * n)
+
+  for (thread in seq_len(threads))
+  {
+    lines = grep(paste0("thread ", thread, " message "), out$lines, fixed = TRUE, value = TRUE)
+    expect_equal(lines, expected_messages(thread, n))
+  }
+})

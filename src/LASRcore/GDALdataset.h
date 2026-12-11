@@ -17,6 +17,7 @@ public:
   //~GDALdataset();
   bool create_file();
   bool read_file();
+  bool close();
   void set_file(std::string file) { this->file = file; }
   bool set_raster(double xmin, double ymax, int ncols, int nrows, double res);
   bool set_vector(OGRwkbGeometryType geometry_type);

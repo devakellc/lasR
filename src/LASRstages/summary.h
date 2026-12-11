@@ -17,6 +17,9 @@ public:
   bool process(PointCloud*& las) override;
   bool process_empty() override;
   bool is_streamable() const override { return !metrics_engine.active(); }
+  // The counts add up whatever the chunks. The metrics are one row per chunk
+  bool is_chunk_agnostic() const override { return !metrics_engine.active(); }
+  bool leaves_points_unchanged() const override { return true; }
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "summary"; }
 
@@ -54,6 +57,8 @@ private:
   double disc_x = 0; // the disc of a circular query, see set_chunk()
   double disc_y = 0;
   double disc_r = 0;
+  std::map<int, double> parts_area; // area of each chunk that was read as several parts, see Chunk::part_of
+  double total_area() const;
   double zwbin;
   double iwbin;
   std::map<int, uint64_t> npoints_per_return;

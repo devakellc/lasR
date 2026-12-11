@@ -95,6 +95,31 @@ public:
   virtual bool use_rcapi() const { return false; };
   virtual double need_buffer() const { return 0; };
 
+  // True when the chunks are none of this stage's business: cutting the region of a chunk into
+  // smaller chunks, each read with the buffer need_buffer() asks for, changes nothing in what the
+  // stage returns or writes. The engine cuts a chunk on its own (FileCollection::partition_ept)
+  // only if every stage of the pipeline says so (Engine::is_chunk_agnostic). False by default: a
+  // stage is not handed chunks nobody asked for before it is known to cope with them. It stays
+  // false for a stage that
+  // - reports one result per chunk: a row, a feature, a file, an element of a list;
+  // - decides on the chunk itself, its rank or its extent;
+  // - derives a point or a pixel from more than the buffer it asks for: a triangulation, a cloth,
+  //   a statistic of the whole chunk, an identifier numbered chunk after chunk;
+  // - bins the points in a grid that depends on the extent of the chunk: one whose lines are not
+  //   exact multiples of its resolution (Grid::has_exact_lattice), or one built on the points of
+  //   the chunk, which puts those of its lowest line in the cell above (Grid::cell_from_xy).
+  // This is about the stage alone, with an exact input. In a pipeline the input of a stage is what
+  // the stages before it left, exact only so far from the edge of a chunk: the engine adds the
+  // buffers up along the chain, see Engine::chained_buffer().
+  virtual bool is_chunk_agnostic() const { return false; };
+
+  // True when the stage leaves the points as it found them: none deleted, added, edited, moved or
+  // reordered. Then the stages after it read what they would read without it, and its buffer
+  // serves its own output only. False by default: what a stage does to a point with the buffer it
+  // asks for is exact that much less far from the edge of a chunk, and the stages after it read
+  // these points. Only looked at for a chunk agnostic stage, see Engine::chained_buffer().
+  virtual bool leaves_points_unchanged() const { return false; };
+
   // Bytes held for a chunk, per point read and per m2 covered. Summed over the pipeline to size it
   virtual double memory_per_point() const { return 0; };
   virtual double memory_per_area() const { return 0; };
@@ -230,12 +255,22 @@ public:
   StageWriter(const StageWriter& other);
   void merge(const Stage* other) override;
   void sort(const std::vector<int>& order) override;
+  const std::vector<std::string>& get_written() const { return written; }
+  void set_written(const std::vector<std::string>& files) { written = files; }
+
+  // Finishes the file of the current chunk and tells if all of it reached the disk. Only for a
+  // stage that writes one file per chunk: a file shared by all the chunks stays open
+  virtual bool close_output() { return true; }
 
   #ifdef USING_R
   SEXP to_R() override;
   #endif
 
   nlohmann::json to_json() const override;
+
+  // One output file per chunk, named from the chunk: the output path is a template with '*'.
+  // Such a stage is never chunk agnostic, see Stage::is_chunk_agnostic()
+  bool writes_per_chunk_files() const { return !merged && template_filename.find('*') != std::string::npos; };
 
 protected:
   bool merged;
@@ -254,6 +289,7 @@ public:
   bool set_input_file_name(const std::string& file) override;
   bool set_output_file(const std::string& file) override;
   bool write() override;
+  bool close_output() override { return merged ? true : raster.close(); }
   //void clear(bool last) override;
   const Raster& get_raster() { return raster; };
 
@@ -273,6 +309,7 @@ public:
   void set_crs(const CRS& crs) override;
   bool set_input_file_name(const std::string& file) override;
   bool set_output_file(const std::string& file) override;
+  bool close_output() override { return merged ? true : vector.close(); }
   //void clear(bool last) override;
   Vector& get_vector() { return vector; };
 
