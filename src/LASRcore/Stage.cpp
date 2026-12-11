@@ -49,6 +49,7 @@ Stage::Stage(const Stage& other)
   progress = other.progress;
   connections = other.connections;
   crs = other.crs;
+  file_collection = other.file_collection;
   set_filter(other.filters);
 
   #ifdef USING_R

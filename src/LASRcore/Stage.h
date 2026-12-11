@@ -109,6 +109,7 @@ public:
 
   void set_extent(double xmin, double ymin, double xmax, double ymax) { this->xmin = xmin; this->ymin = ymin; this->xmax = xmax; this->ymax = ymax; };
   void set_ncpu(int ncpu) { this->ncpu = ncpu; }
+  void set_file_collection(const FileCollection* ctg) { file_collection = ctg; };
   void set_ncpu_concurrent_files(int ncpu) { this->ncpu_concurrent_files = ncpu; }
   void set_verbose(bool verbose) { this->verbose = verbose; };
   void set_uid(std::string s) { uid = s; };
@@ -144,6 +145,9 @@ public:
 
 
 protected:
+  // The files to process, set on the main thread when the pipeline is parsed. Null without a collection
+  const FileCollection* file_collection = nullptr;
+
   void set_connection(Stage* stage);
   Stage* search_connection(const std::list<std::unique_ptr<Stage>>&, const std::string& uid);
 

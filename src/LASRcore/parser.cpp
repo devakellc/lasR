@@ -512,6 +512,7 @@ bool Engine::parse(const nlohmann::json& json, bool progress)
         // Propagate the CRS so stages that reproject (transform_crs) know their source
         // CRS before their extent is computed and pushed to the next stages. The final
         // CRS assignment (used for outputs) is redone in the second pass below.
+        it->set_file_collection(catalog.get());
         it->set_crs(parse_crs);
         parse_crs = it->get_crs();
 
