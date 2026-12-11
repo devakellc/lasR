@@ -43,6 +43,7 @@ namespace Rcpp
 #include "Progress.h"
 
 #include <fstream>
+#include <thread>
 
 #ifdef USING_GDAL
 #include <cpl_conv.h>
@@ -773,6 +774,37 @@ bool cpp_gdal_path_specific_options()
 }
 
 /*
+ * Exists only to test the message queue of print.cpp from threads that are not OpenMP threads,
+ * like the workers of the EPT reader: `nthreads` std::thread queue `n` messages each, numbered in
+ * the order they queued them, every third one as a warning, and are joined. The main thread queues
+ * nothing, so nothing may be printed before it flushes: a std::thread is never the thread that
+ * calls into R. With `flush = false` the messages stay queued for the next call.
+ */
+SEXP cpp_test_print_threads(int nthreads, int n, bool flush)
+{
+  std::vector<std::thread> threads;
+  for (int thread = 1 ; thread <= nthreads ; thread++)
+  {
+    threads.emplace_back([thread, n]()
+    {
+      for (int i = 0 ; i < n ; i++)
+      {
+        if (i % 3 == 2)
+          ::warning("thread %d message %d\n", thread, i);
+        else
+          ::print("thread %d message %d\n", thread, i);
+      }
+    });
+  }
+
+  for (auto& thread : threads) thread.join();
+
+  if (flush) flush_messages();
+
+  return Rf_ScalarInteger(nthreads);
+}
+
+/*
  * Exists only to test the message queue of print.cpp. Each thread of a team of `ncores` queues `n`
  * messages numbered in the order it queued them, every third one as a warning. With `with_main = false`
  * the main thread queues nothing: it prints nothing while the team runs and everything is delivered
@@ -832,6 +864,7 @@ RCPP_MODULE(tests)
   function("cpp_gdal_path_specific_options", &cpp_gdal_path_specific_options, "GDAL supports path-specific options");
   function("cpp_ept_exec_partitioned", &cpp_ept_exec_partitioned, "Run a pipeline on a partitioned EPT endpoint");
   function("cpp_test_print", &cpp_test_print, "Test of the message queue");
+  function("cpp_test_print_threads", &cpp_test_print_threads, "Test of the message queue from std::thread");
 }
 
 
