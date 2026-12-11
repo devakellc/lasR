@@ -120,11 +120,14 @@ public:
   // buffers up along the chain, see Engine::chained_buffer().
   virtual bool is_chunk_agnostic() const { return false; };
 
-  // True when the stage leaves the points as it found them: none deleted, added, edited, moved or
-  // reordered. Then the stages after it read what they would read without it, and its buffer
-  // serves its own output only. False by default: what a stage does to a point with the buffer it
-  // asks for is exact that much less far from the edge of a chunk, and the stages after it read
-  // these points. Only looked at for a chunk agnostic stage, see Engine::chained_buffer().
+  // True when the stage leaves the points as it found them: none deleted, added, edited, moved,
+  // reordered or flagged, and no attribute added or removed. Then the stages after it read what
+  // they would read without it, and its buffer serves its own output only. False by default: what
+  // a stage does to a point with the buffer it asks for is exact that much less far from the edge
+  // of a chunk, and the stages after it read these points. Looked at for a chunk agnostic stage,
+  // see Engine::chained_buffer(), and by the plan of an in-memory point cloud read by several
+  // queries, which execution hands to each query as the previous one left it, see
+  // Engine::leaves_points_unchanged().
   virtual bool leaves_points_unchanged() const { return false; };
 
   // Bytes held for a chunk, per point read and per m2 covered. Summed over the pipeline to size it

@@ -13,6 +13,7 @@ public:
   bool is_streamable() const override { return streamable; };
   bool need_points() const override { return read_points; };
   bool is_chunk_agnostic() const override { return true; };
+  bool leaves_points_unchanged() const override { return true; };
 
   // multi-threading
   LASRnothing* clone() const override { return new LASRnothing(*this); };

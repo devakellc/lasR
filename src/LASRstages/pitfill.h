@@ -9,6 +9,7 @@ public:
   LASRpitfill() = default;
   bool process() override;
   double need_buffer() const override;
+  bool leaves_points_unchanged() const override { return true; };
   bool set_parameters(const nlohmann::json&) override;
   bool connect(const std::list<std::unique_ptr<Stage>>&, const std::string& uuid) override;
   std::string get_name() const override { return "pit_fill"; }

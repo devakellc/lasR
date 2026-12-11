@@ -14,6 +14,7 @@ public:
   bool write() override;
   bool need_points() const override;
   bool is_streamable() const override { return true; }
+  bool leaves_points_unchanged() const override { return true; };
   bool set_parameters(const nlohmann::json&) override;
   bool connect(const std::list<std::unique_ptr<Stage>>&, const std::string& uuid) override;
   std::string get_name() const override { return "hulls"; }

@@ -19,6 +19,7 @@ public:
   void clear(bool last) override;
   double need_buffer() const override { return variable_ws ? max_ws : ws; }
   bool need_points() const override { return !use_raster; }
+  bool leaves_points_unchanged() const override { return attribute.empty(); }; // store_in_attribute writes the points
   bool connect(const std::list<std::unique_ptr<Stage>>&, const std::string& uuid) override;
   bool set_parameters(const nlohmann::json&) override;
   std::string get_name() const override { return "local_maximum"; }

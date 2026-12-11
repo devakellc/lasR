@@ -11,6 +11,7 @@ public:
   bool break_pipeline() override { return state; };
   bool need_points() const override { return false; };
   bool is_streamable() const override { return true; };
+  bool leaves_points_unchanged() const override { return true; };
   void clear(bool) override { state = false; };
 
 protected:

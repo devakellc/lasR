@@ -243,7 +243,12 @@ For R in-memory inputs (`data.frame`, `LAS`, or `lasrcloud`), execution
 ignores a positive chunk size, and the plan says so in a `chunk_ignored`
 warning. The regular data-frame reader uses the full input extent and reports
 its actual chunk buffer of zero, even when a larger processing buffer was
-requested.
+requested. A `lasrcloud` read by a reader of several queries serves them from
+the same cloud, one after the other: what a stage changes in the points for a
+query is what the next one reads. When a stage may change the points (any stage
+but those that only read them, such as `summarise()`, `rasterize()`,
+`triangulate()` or `write_las()`), the plan adds a deferred
+`shared_in_memory_cloud` diagnostic.
 
 - Planning never invokes callbacks or user-defined R raster expressions. Their
   behavior cannot be certified by a plan. R raster stage construction may

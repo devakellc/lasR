@@ -50,6 +50,7 @@ public:
   bool is_streamable() const;
   bool use_rcapi() const;
   bool is_chunk_agnostic();
+  bool leaves_points_unchanged() const; // no stage, the reader of an in-memory point cloud aside, changes the points
   double need_buffer();
   double stages_buffer() const; // the buffer the stages ask for, read unless the files are independent
   double memory_per_point() const;
