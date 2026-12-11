@@ -26,9 +26,21 @@ bool LASRsummary::set_chunk(Chunk& chunk)
   // Accumulate the area of each chunk's core extent (buffer excluded) to get
   // the bounding-box area of the coverage. Used to derive point and pulse
   // density (npoints / area). Matches lidR's density(LAScatalog) semantics.
-  area += (xmax - xmin) * (ymax - ymin);
+  // A chunk the engine cut from a larger one counts for that one, once: the
+  // area must not depend on the parts the engine made of it.
+  if (chunk.part_of >= 0)
+    parts_area[chunk.part_of] = chunk.part_of_area;
+  else
+    area += (xmax - xmin) * (ymax - ymin);
 
   return true;
+}
+
+double LASRsummary::total_area() const
+{
+  double total = area;
+  for (const auto& part : parts_area) total += part.second;
+  return total;
 }
 
 bool LASRsummary::set_parameters(const nlohmann::json& stage)
@@ -110,6 +122,7 @@ void LASRsummary::merge(const Stage* other)
   nwithheld += o->nwithheld;
   nsynthetic += o->nsynthetic;
   area += o->area;
+  for (const auto& part : o->parts_area) parts_area[part.first] = part.second;
 
   merge_maps(npoints_per_return, o->npoints_per_return);
   merge_maps(npoints_per_class, o->npoints_per_class);
@@ -280,10 +293,11 @@ SEXP LASRsummary::to_R()
   // where the first-return count (ReturnNumber == 1) is the number of pulses.
 
   uint64_t first_returns = npoints_per_return.count(1) ? npoints_per_return.at(1) : 0;
-  double density = (area > 0) ? (double)npoints / area : 0;
-  double pulse_density = (area > 0) ? (double)first_returns / area : 0;
+  double covered = total_area();
+  double density = (covered > 0) ? (double)npoints / covered : 0;
+  double pulse_density = (covered > 0) ? (double)first_returns / covered : 0;
 
-  SEXP R_area = PROTECT(Rf_ScalarReal(area)); nsexpprotected++;
+  SEXP R_area = PROTECT(Rf_ScalarReal(covered)); nsexpprotected++;
   SEXP R_density = PROTECT(Rf_ScalarReal(density)); nsexpprotected++;
   SEXP R_pulse_density = PROTECT(Rf_ScalarReal(pulse_density)); nsexpprotected++;
 
@@ -380,9 +394,10 @@ nlohmann::json LASRsummary::to_json() const
   // Density: point density = npoints / area; pulse density = first returns
   // (ReturnNumber == 1) / area.
   uint64_t first_returns = npoints_per_return.count(1) ? npoints_per_return.at(1) : 0;
-  data["area"] = area;
-  data["density"] = (area > 0) ? (double)npoints / area : 0;
-  data["pulse_density"] = (area > 0) ? (double)first_returns / area : 0;
+  double covered = total_area();
+  data["area"] = covered;
+  data["density"] = (covered > 0) ? (double)npoints / covered : 0;
+  data["pulse_density"] = (covered > 0) ? (double)first_returns / covered : 0;
 
   // Add metrics if active
   if (use_metrics) {

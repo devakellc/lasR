@@ -1166,7 +1166,9 @@ test_that("a partitioned endpoint returns what the endpoint read in one chunk re
 
   same_summary <- function(par, ser)
   {
-    for (field in c("npoints", "nsingle", "nwithheld", "nsynthetic", "npoints_per_return", "npoints_per_class", "z_histogram", "i_histogram", "epsg"))
+    # The area is the one of the chunks the user asked for, not of the cells that were read: the
+    # cell of the polygon's bounding box that misses the polygon is never read
+    for (field in c("npoints", "nsingle", "nwithheld", "nsynthetic", "npoints_per_return", "npoints_per_class", "z_histogram", "i_histogram", "epsg", "area", "density", "pulse_density"))
       expect_equal(par[[field]], ser[[field]], label = field)
   }
 

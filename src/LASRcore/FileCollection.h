@@ -155,11 +155,16 @@ private:
   // falls back to the catalog's xmax/ymax. AOI sub-queries emitted by
   // partition_ept set these to the clamped AOI bbox so the strict-clip
   // rightmost-edge carve-out fires on the AOI boundary.
+  //
+  // part_of / part_of_area: see Chunk.h. Set by partition_ept on the
+  // sub-queries it cuts from a query, or from the whole endpoint.
   struct QueryRecord {
     std::unique_ptr<Shape> shape;
     bool strict_clip = false;
     double owner_xmax = std::nan("");
     double owner_ymax = std::nan("");
+    int part_of = -1;
+    double part_of_area = 0;
   };
   std::vector<QueryRecord> queries;
 

@@ -1125,6 +1125,8 @@ bool FileCollection::set_auto_chunk(double budget_bytes, double bytes_per_point,
     r.strict_clip = from.strict_clip;
     r.owner_xmax = from.owner_xmax;
     r.owner_ymax = from.owner_ymax;
+    r.part_of = from.part_of;
+    r.part_of_area = from.part_of_area;
     replacement.push_back(std::move(r));
   };
 
@@ -1398,6 +1400,9 @@ bool FileCollection::partition_ept(int target_partitions)
         if (cxmin_c >= cxmax_c || cymin_c >= cymax_c) continue;
         if (aoi != nullptr && !aoi->intersects(cxmin_c, cymin_c, cxmax_c, cymax_c)) continue;
         add_query(cxmin_c, cymin_c, cxmax_c, cymax_c, true);
+        // A part of the one chunk the endpoint would have been, see get_chunk_regular()
+        queries.back().part_of = 0;
+        queries.back().part_of_area = (cxmax - cxmin) * (cymax - cymin);
         emitted++;
       }
     }
@@ -1542,6 +1547,8 @@ bool FileCollection::partition_ept(int target_partitions)
     r.strict_clip = queries[i].strict_clip;
     r.owner_xmax  = queries[i].owner_xmax;
     r.owner_ymax  = queries[i].owner_ymax;
+    r.part_of      = queries[i].part_of;
+    r.part_of_area = queries[i].part_of_area;
     replacement.push_back(std::move(r));
   };
 
@@ -1571,6 +1578,9 @@ bool FileCollection::partition_ept(int target_partitions)
         sub.strict_clip = true;
         sub.owner_xmax  = a.xmax;  // CLAMPED AOI xmax, NOT query.xmax()
         sub.owner_ymax  = a.ymax;
+        // A part of query i, whose chunk has the clamped extent, see get_chunk_with_query()
+        sub.part_of      = (int)i;
+        sub.part_of_area = (a.xmax - a.xmin) * (a.ymax - a.ymin);
         replacement.push_back(std::move(sub));
         emitted_for_this++;
       }
@@ -1747,6 +1757,8 @@ bool FileCollection::get_chunk_with_query(int i, Chunk& chunk) const
   if (!std::isnan(rec.owner_ymax)) chunk.catalog_ymax = rec.owner_ymax;
   chunk.shape = q->type();
   chunk.strict_clip = rec.strict_clip;
+  chunk.part_of = rec.part_of;
+  chunk.part_of_area = rec.part_of_area;
 
   // The query's own rectangle, taken before the clamp above: a circle or a polygon reaching past the
   // files would otherwise be read and clipped as a smaller, shifted one

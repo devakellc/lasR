@@ -194,6 +194,12 @@ class TestTheCellsOfAnEPTAreNotChunks(unittest.TestCase):
         self.assertEqual(concurrent["metrics"], sequential["metrics"])
         self.assertEqual(concurrent["npoints"], sequential["npoints"])
 
+    def test_counts_and_area_do_not_depend_on_the_cells(self):
+        sequential = self.summary(1)
+        concurrent = self.summary(4)
+        for field in ("npoints", "npoints_per_return", "npoints_per_class", "z_histogram", "area", "density"):
+            self.assertEqual(concurrent[field], sequential[field], field)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,6 +51,8 @@ private:
   uint64_t nwithheld;
   uint64_t nsynthetic;
   double area;
+  std::map<int, double> parts_area; // area of each chunk that was read as several parts, see Chunk::part_of
+  double total_area() const;
   double zwbin;
   double iwbin;
   std::map<int, uint64_t> npoints_per_return;
