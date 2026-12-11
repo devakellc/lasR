@@ -1295,6 +1295,16 @@ int FileCollection::get_number_files() const
   return files.size();
 }
 
+std::vector<CRS> FileCollection::get_crs_list() const
+{
+  std::vector<CRS> list;
+  for (const auto& h : headers)
+  {
+    if (std::find(list.begin(), list.end(), h.crs) == list.end()) list.push_back(h.crs);
+  }
+  return list;
+}
+
 int FileCollection::get_number_indexed_files() const
 {
   int count = std::count_if(headers.begin(), headers.end(), [](const Header& h) { return h.spatial_index; });
