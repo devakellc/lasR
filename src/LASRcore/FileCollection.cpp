@@ -327,7 +327,7 @@ bool FileCollection::read_vpc(const std::string& filename)
         file_path = std::filesystem::weakly_canonical(parent_folder / file_path).string();
       }
 
-      int pccount = feature["properties"]["pc:count"].get<int>();
+      uint64_t pccount = feature["properties"]["pc:count"].get<uint64_t>();
 
       // Get the CRS either in WKT or EPSG
       std::string wkt = feature["properties"].value("proj:wkt2", "");
@@ -566,7 +566,7 @@ bool FileCollection::write_vpc(const std::string& vpcfile, const CRS& crs, bool 
     output << "    \"type\": \"Feature\"," << std::endl;
     output << "    \"stac_version\": \"1.0.0\"," << std::endl;
     output << "    \"stac_extensions\": [" << std::endl;
-    output << "      \"https://stac-extensions.github.io/pointcloud/v1.0.0/schema.json\"," << std::endl;
+    output << "      \"https://stac-extensions.github.io/pointcloud/v2.0.0/schema.json\"," << std::endl;
     output << "      \"https://stac-extensions.github.io/projection/v1.1.0/schema.json\"" << std::endl;
     output << "     ]," << std::endl;
     output << "    \"id\": " << autoquote(id) << "," << std::endl;
@@ -1293,6 +1293,16 @@ int FileCollection::get_number_chunks() const
 int FileCollection::get_number_files() const
 {
   return files.size();
+}
+
+std::vector<CRS> FileCollection::get_crs_list() const
+{
+  std::vector<CRS> list;
+  for (const auto& h : headers)
+  {
+    if (std::find(list.begin(), list.end(), h.crs) == list.end()) list.push_back(h.crs);
+  }
+  return list;
 }
 
 int FileCollection::get_number_indexed_files() const
