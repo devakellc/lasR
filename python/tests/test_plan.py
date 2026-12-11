@@ -322,11 +322,10 @@ class TestPipelinePlan(unittest.TestCase):
 
         mixed_conifer = str(extdata / "MixedConifer.las")
         self.assertEqual(pylasr.multichm().plan(mixed_conifer)["status"], "valid")
+        # Without first returns the closed-stand gate of multichm stays open: nothing is required
         gate = pylasr.multichm(cover_min=0.6, depth_max=4.0)
         self.assertEqual(gate.plan(mixed_conifer)["status"], "valid")
-        report = gate.plan(str(extdata / "pcd_binary.pcd"))
-        self.assert_error(report, "missing_attribute")
-        self.assertEqual(self.diagnostics(report, "missing_attribute")[0]["attribute"], "ReturnNumber")
+        self.assertEqual(gate.plan(str(extdata / "pcd_binary.pcd"))["status"], "valid")
 
         chm = pylasr.rasterize(1, 1, ["max"])
         tops = pylasr.multichm()

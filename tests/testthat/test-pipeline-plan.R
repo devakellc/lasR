@@ -674,17 +674,16 @@ test_that("keep_latest, multichm and random_walker are planned from the rules of
   expect_error(exec(absent, on = plan_fixture()), "No attribute 'Amplitude' found")
   expect_identical(pipeline_plan(absent, on = plan_fixture("extra_byte.las"))$status, "valid")
 
-  # multichm validates its own parameters; its closed-stand gate counts the first returns
+  # multichm validates its own parameters and runs on any cloud: without first returns its
+  # closed-stand gate stays open
   input <- plan_fixture("MixedConifer.las")
   expect_identical(pipeline_plan(multichm(), on = input)$status, "valid")
   expect_identical(pipeline_plan(multichm(ws = function(z) { z * 0.1 + 2 }), on = input)$status, "valid")
   expect_identical(pipeline_plan(multichm(report = "depth"), on = input)$status, "invalid")
   gate <- multichm(cover_min = 0.6, depth_max = 4)
   expect_identical(pipeline_plan(gate, on = input)$status, "valid")
-  report <- pipeline_plan(gate, on = plan_fixture("pcd_binary.pcd"))
-  expect_plan_error(report, "missing_attribute")
-  expect_identical(plan_diagnostics(report, "missing_attribute")[[1]]$attribute, "ReturnNumber")
-  expect_error(exec(gate, on = plan_fixture("pcd_binary.pcd")), "requires first returns")
+  expect_identical(pipeline_plan(gate, on = plan_fixture("pcd_binary.pcd"))$status, "valid")
+  expect_error(exec(gate, on = plan_fixture("pcd_binary.pcd"), ncores = sequential()), NA)
 
   # Any tree top stage seeds the segmentations, on any raster
   chm <- rasterize(1, "max")
@@ -748,6 +747,14 @@ test_that("transform_crs is planned with the refusals of its stage",
   }
   else
     expect_identical(report$status, "valid")
+
+  # A mesh built before the reprojection cannot be used after it: the stages refuse the connection
+  mesh <- triangulate()
+  stale <- mesh + transform_crs(32617) + rasterize(1, mesh)
+  report <- pipeline_plan(stale, on = input)
+  expect_plan_error(report, "invalid_configuration")
+  expect_match(plan_diagnostics(report, "invalid_configuration")[[1]]$message, "cannot use a triangulation built before transform_crs")
+  expect_error(exec(stale, on = input), "cannot use a triangulation built before transform_crs")
 
   # Files in several CRS are each reprojected from their own
   report <- pipeline_plan(transform_crs(4326) + summarise(), on = c(input, plan_fixture("Topography.las")))
@@ -925,8 +932,14 @@ test_that("tiles that only differ by the quantization of their coordinates are o
   expect_length(plan_diagnostics(report, "schema_variation"), 0L)
 
   # Another set of attributes still is a variation
-  report <- pipeline_plan(summarise(), on = c(plan_fixture(), plan_fixture("extra_byte.las")))
-  expect_gt(length(plan_diagnostics(report, "schema_variation", "warning")), 0L)
+  directory <- plan_directory()
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  enriched <- file.path(directory, "enriched.las")
+  exec(add_extrabytes("double", "HAG", "Height above ground") + write_las(enriched),
+       on = plan_fixture(), ncores = sequential())
+  report <- pipeline_plan(summarise(), on = c(plan_fixture(), enriched))
+  expect_identical(report$status, "valid")
+  expect_length(plan_diagnostics(report, "schema_variation", "warning"), 1L)
 })
 
 test_that("a data.frame read through a query participates in its plan",
