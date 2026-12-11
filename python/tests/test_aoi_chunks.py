@@ -275,14 +275,17 @@ class TestTheCellsOfAnEPTAreNotChunks(unittest.TestCase):
         """The buffers of chained stages add up. A cell writes the pixels up to 1 m beyond its edge,
         from points that need their neighbours 1 m further. With the largest buffer of the two the
         points on the outer edge of a cell were deleted for want of neighbours, and the pixels along
-        the seams depended on the cell written last. The endpoint is cut only with the 2 m of the chain."""
+        the seams depended on the cell written last. The endpoint is cut only with the 2 m of the chain.
+
+        Which cell is written last is up to the scheduling: the wrong pixels showed in two runs out of
+        three, hence the repetitions. The R tests run the cells in both orders instead."""
         if shutil.which("gdal_translate") is None:
             self.skipTest("gdal_translate is needed to read the rasters")
         directory = tempfile.mkdtemp()
         try:
             for buffer in (0.0, 2.0):
                 sequential = self.chm_without_noise(1, directory, buffer)
-                for _ in range(3):
+                for _ in range(10):
                     self.assertEqual(self.chm_without_noise(4, directory, buffer), sequential, f"buffer {buffer}")
         finally:
             shutil.rmtree(directory)
