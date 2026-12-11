@@ -190,6 +190,80 @@ test_that("a rotated circle keeps its radius",
   }
 })
 
+test_that("a sheared circle keeps every point of the requested circle",
+{
+  # A matrix that is not a similarity turns the circle into a tilted ellipse,
+  # and what the stages rebuild from the moved region is a circle. It has to
+  # hold the ellipse: its radius is the semi-major axis of the ellipse, the
+  # radius times the largest singular value of the matrix, and half the width
+  # of the box of the ellipse is shorter than that. Z numbers the points.
+  # Every point is more than 5 cm away from the edge of the circle: the moved
+  # coordinates are rounded to the centimetre.
+  points <- expand.grid(X = 0:40 + 0.25, Y = 0:40 + 0.75)
+  points$Z <- as.numeric(seq_len(nrow(points)))
+  f <- exec(write_las(tempfile(fileext = ".las")), on = points,
+            progress = FALSE)
+  on.exit(unlink(f))
+  center <- c(20, 20)
+  radius <- 7.65
+  dx <- points$X - center[1]
+  dy <- points$Y - center[2]
+  inside <- dx^2 + dy^2 <= radius^2
+  query <- reader_circles(center[1], center[2], radius)
+
+  shear <- diag(4)
+  shear[1, 2] <- 0.5
+  mirror <- diag(c(-1, 1, 1, 1))
+  angle <- pi / 6
+  rotation <- diag(4)
+  rotation[1:2, 1:2] <- matrix(c(cos(angle), sin(angle),
+                                 -sin(angle), cos(angle)), nrow = 2)
+  stretch <- diag(c(2, 1, 1, 1))
+
+  # A shear, a shear that flips the orientation, a rotation after a stretch
+  for (m in list(shear, mirror %*% shear, rotation %*% stretch))
+  {
+    # What the stages downstream take for the circle: the points within the
+    # semi-major axis of the moved centre and within the height of the
+    # ellipse, here with 2 cm for the rounding.
+    linear <- m[1:2, 1:2]
+    moved_x <- linear[1, 1] * dx + linear[1, 2] * dy
+    moved_y <- linear[2, 1] * dx + linear[2, 2] * dy
+    reach <- radius * svd(linear)$d[1] + 0.02
+    height <- radius * sqrt(sum(linear[2, ]^2)) + 0.02
+    covered <- moved_x^2 + moved_y^2 <= reach^2 & abs(moved_y) <= height
+
+    for (input in list(points, f))
+    {
+      for (buffer in c(0, 0.01, 6))
+      {
+        mat <- load_matrix(m, check = FALSE)
+        ans <- exec(query + mat + transform_with(mat) + summarise() +
+                    write_las(tempfile(fileext = ".las")), on = input,
+                    buffer = buffer, progress = FALSE)
+        written <- read_las(ans$write_las, "xyz")
+
+        # No point of the circle is taken for a buffer point
+        expect_true(all(points$Z[inside] %in% round(written$Z)))
+        if (buffer < 1)
+        {
+          # Nothing but the circle was read
+          expect_equal(ans$summary$npoints, sum(inside))
+          expect_equal(nrow(written), sum(inside))
+        }
+        else
+        {
+          # The points read around the ellipse, inside the circle that holds
+          # it, are counted with it. No other point is.
+          expect_gte(ans$summary$npoints, sum(inside))
+          expect_lte(ans$summary$npoints, sum(covered))
+        }
+        unlink(ans$write_las)
+      }
+    }
+  }
+})
+
 test_that("circular queries keep their geometry on an EPT endpoint",
 {
   ept <- system.file("extdata", "ept-test-multi", "ept.json", package = "lasR")
@@ -287,6 +361,47 @@ test_that("circular queries keep their geometry through a reprojection",
   ans <- exec(reader_circles(273500, 5274500, 1e7) + transform_crs(32619) +
               summarise(), on = f, buffer = 20, progress = FALSE)
   expect_equal(ans$npoints, nrow(points))
+})
+
+test_that("a circle reprojected by a projection that is not conformal keeps its points",
+{
+  # An equal-area projection turns the circle into a slightly tilted ellipse.
+  # Without a buffer the reader hands over the points of the circle and no
+  # other, so summarise() must count them all. write_las() tells the buffer
+  # points as soon as there is a buffer. No point of the file lies within
+  # 5 mm of the edge of this circle: neither a buffer of 1 mm nor the rounding
+  # of the reprojected coordinates changes the points it holds.
+  f <- system.file("extdata", "Topography.las", package = "lasR")
+  points <- read_las(f, "xyz")
+  circle <- c(273500, 5274500, 82.13)
+  distance <- sqrt((points$X - circle[1])^2 + (points$Y - circle[2])^2)
+  expect_gt(min(abs(distance - circle[3])), 0.005)
+  expected <- sum(distance <= circle[3])
+  query <- reader_circles(circle[1], circle[2], circle[3])
+
+  # NAD83 / Conus Albers and NAD27 / US National Atlas Equal Area. A PROJ
+  # installation may not know both: one it cannot use is left out.
+  tested <- 0
+  for (epsg in c(5070, 9311))
+  {
+    usable <- try(exec(reader_circles(circle[1], circle[2], 1) +
+                       transform_crs(epsg) + summarise(), on = f,
+                       progress = FALSE), silent = TRUE)
+    if (inherits(usable, "try-error")) next
+    tested <- tested + 1
+
+    ans <- exec(query + transform_crs(epsg) + summarise(), on = f,
+                progress = FALSE)
+    expect_equal(ans$npoints, expected)
+
+    output <- exec(query + transform_crs(epsg) +
+                   write_las(tempfile(fileext = ".las")), on = f,
+                   buffer = 0.001, progress = FALSE)
+    expect_equal(exec(summarise(), on = output, progress = FALSE)$npoints,
+                 expected)
+    unlink(output)
+  }
+  skip_if(tested == 0, "PROJ can use neither EPSG:5070 nor EPSG:9311")
 })
 
 test_that("a reprojected circular raster is masked with the requested circle",
