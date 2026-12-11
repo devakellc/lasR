@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <set>
@@ -214,7 +215,7 @@ struct Output
 
 namespace api
 {
-ReturnType execute_checkpoint(nlohmann::json config)
+ReturnType execute_checkpoint(nlohmann::json config, unsigned long long memory)
 {
   auto& options = config["processing"];
   auto& stages = config["pipeline"];
@@ -227,6 +228,61 @@ ReturnType execute_checkpoint(nlohmann::json config)
   FileCollection* catalog = pipeline.get_catalog();
   if (!catalog || (catalog->get_format() != LASFILE && catalog->get_format() != PCDFILE))
     fail("only local point-cloud catalogs are supported");
+
+  auto ncores = get_vector<int>(options.value("ncores", json::array({1, 0})));
+  std::string strategy = options.value("strategy", "concurrent-points");
+  if (ncores.empty() || ncores[0] < 1) fail("invalid thread count");
+  int outer = 1, inner = 1;
+  if (strategy == "concurrent-files") outer = ncores[0];
+  else if (strategy == "concurrent-points") inner = ncores[0];
+  else if (strategy == "nested")
+  {
+    if (ncores.size() < 2 || ncores[1] < 1) fail("invalid nested thread counts");
+    outer = ncores[0]; inner = ncores[1];
+  }
+  else if (strategy != "sequential") fail("invalid processing strategy");
+
+  // A checkpoint belongs to the installed engine build, not merely its package
+  // version: two development builds can share a version but differ in behavior.
+  const json build = engine_build();
+  fs::path manifest_path = fs::path(directory) / "manifest.json";
+  std::unique_ptr<Lock> lock;
+  json manifest;
+
+  // Without an explicit chunk size the queries are tiled to fit the memory the
+  // process may use, so the chunks, their names and the output files depend on
+  // the memory found at start. A fresh run records what the tiling was given;
+  // a resume reads the record before planning and never measures the memory.
+  json sizing;
+  if (resume)
+  {
+    if (!fs::is_directory(directory)) fail("checkpoint directory does not exist");
+    lock = std::make_unique<Lock>(fs::path(directory) / "lock");
+    manifest = read_json(manifest_path);
+    if (!manifest.is_object() || manifest.value("format", json()) != 1 ||
+        manifest.value("build", json()) != build)
+      fail("incompatible checkpoint format or engine build");
+    if (!manifest.contains("auto_chunk")) fail("invalid checkpoint manifest");
+    sizing = manifest["auto_chunk"];
+  }
+  else
+  {
+    // The chunks held at once are the concurrent files, as in execute().
+    AutoChunk measured = auto_chunk(pipeline, std::min(outer, available_threads()), memory);
+    if (measured.sized)
+      sizing = {{"budget", measured.budget}, {"bytes_per_point", measured.bytes_per_point},
+                {"bytes_per_area", measured.bytes_per_area}};
+  }
+  if (!sizing.is_null())
+  {
+    if (!sizing.is_object() || !sizing.value("budget", json()).is_number() ||
+        !sizing.value("bytes_per_point", json()).is_number() ||
+        !sizing.value("bytes_per_area", json()).is_number())
+      fail("invalid checkpoint manifest");
+    if (!catalog->set_auto_chunk(sizing["budget"].get<double>(), sizing["bytes_per_point"].get<double>(),
+                                 sizing["bytes_per_area"].get<double>()))
+      fail(last_error);
+  }
 
   const int n = catalog->get_number_chunks();
   std::vector<Chunk> chunks(n);
@@ -258,8 +314,11 @@ ReturnType execute_checkpoint(nlohmann::json config)
   {
     Chunk& c = chunks[i];
     if (!catalog->get_chunk(i, c)) fail(last_error);
+    // The query is the region the readers clip on: the bbox is clamped to the
+    // files and can stay the same while the query moves.
     plan["chunks"].push_back({{"name", c.name}, {"id", c.id},
       {"bbox", {c.xmin, c.ymin, c.xmax, c.ymax}}, {"buffer", c.buffer},
+      {"query", c.is_query ? json({c.qxmin, c.qymin, c.qxmax, c.qymax}) : json()},
       {"shape", static_cast<int>(c.shape)}, {"process", c.process},
       {"main_files", c.main_files}, {"neighbour_files", c.neighbour_files}});
     if (c.is_empty() || !c.process) continue;
@@ -297,36 +356,28 @@ ReturnType execute_checkpoint(nlohmann::json config)
 
   if (resume)
   {
-    if (!fs::is_directory(directory)) fail("checkpoint directory does not exist");
-  }
-  else if (!fs::create_directory(directory))
-    fail("directory already exists; use resume = TRUE or a new directory");
-  Lock lock(fs::path(directory) / "lock");
-  fs::path manifest_path = fs::path(directory) / "manifest.json";
-  json manifest;
-  // A checkpoint belongs to the installed engine build, not merely its package
-  // version: two development builds can share a version but differ in behavior.
-  const json build = engine_build();
-  if (resume)
-  {
-    manifest = read_json(manifest_path);
-    if (manifest.value("format", 0) != 1 || manifest.at("build") != build)
-      fail("incompatible checkpoint format or engine build");
-    if (manifest.at("plan") != plan)
+    // The sizing above was the first run's: the chunks compared here are the
+    // safety net should it ever give another layout.
+    if (manifest.value("plan", json()) != plan)
       fail("inputs, pipeline, chunk plan or processing settings changed; use a new checkpoint");
     if (!fs::is_directory(fs::path(directory) / "completed"))
       fail("invalid checkpoint: missing completion directory");
   }
   else
   {
+    if (!fs::create_directory(directory))
+      fail("directory already exists; use resume = TRUE or a new directory");
+    lock = std::make_unique<Lock>(fs::path(directory) / "lock");
     std::random_device random;
     std::ostringstream token;
     token << std::hex << random() << random();
-    manifest = {{"format", 1}, {"build", build}, {"token", token.str()}, {"plan", plan}};
+    manifest = {{"format", 1}, {"build", build}, {"token", token.str()},
+                {"auto_chunk", sizing}, {"plan", plan}};
     fs::create_directory(fs::path(directory) / "completed");
     save(manifest_path, manifest);
   }
-  const std::string token = manifest.at("token");
+  const json recorded_token = manifest.value("token", json());
+  const std::string token = recorded_token.is_string() ? recorded_token.get<std::string>() : "";
   if (token.empty() || token.find_first_not_of("0123456789abcdef") != std::string::npos)
     fail("invalid checkpoint token");
   std::vector<json> receipts(n);
@@ -364,18 +415,6 @@ ReturnType execute_checkpoint(nlohmann::json config)
     else fs::remove(receipt_path(i));
   }
 
-  auto ncores = get_vector<int>(options.value("ncores", json::array({1, 0})));
-  std::string strategy = options.value("strategy", "concurrent-points");
-  if (ncores.empty() || ncores[0] < 1) fail("invalid thread count");
-  int outer = 1, inner = 1;
-  if (strategy == "concurrent-files") outer = ncores[0];
-  else if (strategy == "concurrent-points") inner = ncores[0];
-  else if (strategy == "nested")
-  {
-    if (ncores.size() < 2 || ncores[1] < 1) fail("invalid nested thread counts");
-    outer = ncores[0]; inner = ncores[1];
-  }
-  else if (strategy != "sequential") fail("invalid processing strategy");
   outer = std::max(1, std::min({outer, n, available_threads()}));
   inner = std::min(inner, available_threads());
   if (!pipeline.is_parallelized()) inner = 1;

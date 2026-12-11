@@ -31,6 +31,8 @@ namespace Rcpp
 
 #include <Rcpp.h>
 
+#include <fstream>
+
 using namespace Rcpp;
 
 // Generic tools that could be used by any API
@@ -493,10 +495,27 @@ SEXP cpp_test2(std::vector<std::string> on)
   return execute(file);
 }
 
+/*
+ * Runs a checkpointed configuration as if the process could use 'memory' bytes. The chunks of a
+ * fresh run are sized on the memory found at start, and a test cannot change what the machine has:
+ * this is how one gets a first run that found another amount of memory than its resume
+ */
+SEXP cpp_test_checkpoint_memory(std::string config_file, double memory)
+{
+  std::ifstream stream(config_file);
+  if (!stream.is_open()) throw std::runtime_error("Could not open the json file containing the pipeline");
+
+  nlohmann::json config;
+  stream >> config;
+
+  return api::execute_checkpoint(config, (unsigned long long)memory);
+}
+
 RCPP_MODULE(tests)
 {
   function("cpp_test1", &cpp_test1, "Test 1");
   function("cpp_test2", &cpp_test2, "Test 2");
+  function("cpp_test_checkpoint_memory", &cpp_test_checkpoint_memory, "Checkpointed run sized on a given amount of memory");
 }
 
 

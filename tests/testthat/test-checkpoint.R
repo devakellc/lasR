@@ -207,3 +207,48 @@ test_that("buffered queries and connected stages match uninterrupted execution",
   expect_equal(raster_values(actual$rasterize), raster_values(expected$rasterize))
   expect_equal(get_points(actual$write_las), get_points(expected$write_las))
 })
+
+# The chunks of a fresh run are sized on the memory the process may use, which a test cannot
+# change. This starts the run as if the process had `memory` bytes.
+checkpoint_exec_with_memory <- function(pipeline, f, memory)
+{
+  with <- lasR:::parse_options(f$files, NULL, checkpoint = f$state, ncores = sequential(),
+                               noread = TRUE)
+  config <- lasR:::.APIOPERATIONS$generate_json(pipeline, normalizePath(f$files), with)
+  ans <- lasR:::.APITEST$cpp_test_checkpoint_memory(config, memory)
+  Filter(Negate(is.null), ans)[[1]]
+}
+
+test_that("a resume rebuilds the chunks of the first run whatever memory it finds", {
+  f <- checkpoint_fixture(1L)
+  on.exit(unlink(f$root, recursive = TRUE))
+  file.copy(system.file("extdata", "MixedConifer.las", package = "lasR"), f$files[1], overwrite = TRUE)
+  # One rectangle over the whole file, and a stage that holds the points: without a chunk size
+  # the rectangle is tiled to fit the memory.
+  make_pipeline <- function(output)
+    reader_rectangles(481260, 3812921, 481350, 3813011) + sort_points() + write_las(output)
+
+  # With the memory of this machine the rectangle is one chunk.
+  reference <- file.path(f$root, "reference")
+  dir.create(reference)
+  whole <- exec(make_pipeline(file.path(reference, "*.las")), on = f$files, checkpoint = paste0(f$state, "-reference"),
+                ncores = sequential(), noread = TRUE)
+  expect_length(whole, 1L)
+
+  # With 2 MB it is several, each with its own output file.
+  first <- checkpoint_exec_with_memory(make_pipeline(f$output), f, 2e6)
+  expect_gt(length(first), 1L)
+  expect_length(list.files(file.path(f$state, "completed")), length(first))
+  checksums <- tools::md5sum(first)
+  stamps <- file.info(first)$mtime
+
+  # The resume finds the memory of this machine and must plan the chunks of the first run all the
+  # same: it reuses those that are intact and computes the missing one again, identically.
+  unlink(first[2])
+  resumed <- exec(make_pipeline(f$output), on = f$files, checkpoint = f$state, resume = TRUE,
+                  ncores = sequential(), noread = TRUE)
+  expect_identical(resumed, first)
+  expect_identical(tools::md5sum(resumed), checksums)
+  expect_identical(file.info(first[-2])$mtime, stamps[-2])
+  expect_length(list.files(file.path(f$state, "completed")), length(first))
+})

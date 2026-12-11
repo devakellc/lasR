@@ -40,6 +40,37 @@
 namespace api
 {
 
+// What the chunks of a run are sized on. A checkpointed run records it and its resume sizes the
+// chunks on the record (see execute_checkpoint()), so the two cannot be computed in two places
+AutoChunk auto_chunk(const Engine& pipeline, int concurrent_chunks, unsigned long long memory)
+{
+  AutoChunk sizing;
+
+  size_t point_size = pipeline.get_catalog()->get_point_size();
+  unsigned long long ram = memory;
+
+  if (ram == 0)
+  {
+    ram = getAvailableRAM()*1000000ull;
+
+    // A container is capped by its cgroup: MemAvailable is the host's free memory and overstates it
+    unsigned long long limit = getMemoryLimit()*1000000ull;
+    if (limit > 0 && limit < ram) ram = limit;
+  }
+
+  sizing.memory_known = ram > 0;
+  if (point_size == 0 || ram == 0) return sizing;
+
+  // A streamable pipeline never holds the point cloud
+  sizing.bytes_per_point = pipeline.memory_per_point();
+  if (!pipeline.is_streamable()) sizing.bytes_per_point += point_size;
+  sizing.bytes_per_area = pipeline.memory_per_area();
+  sizing.budget = AUTO_CHUNK_SHARE*(double)ram/MAX(1, concurrent_chunks);
+  sizing.sized = true;
+
+  return sizing;
+}
+
 ReturnType execute(const std::string& config_file)
 {
   // Open the JSON file
@@ -166,29 +197,18 @@ ReturnType execute(const std::string& config_file)
     FileCollection* lascatalog = pipeline.get_catalog(); // the pipeline owns the catalog
 
     // The chunks held at once are the concurrent files. A concurrent-points run holds one
-    size_t point_size = lascatalog->get_point_size();
-    unsigned long long ram = api::getAvailableRAM()*1000000ull;
-
-    // A container is capped by its cgroup: MemAvailable is the host's free memory and overstates it
-    unsigned long long limit = api::getMemoryLimit()*1000000ull;
-    if (limit > 0 && limit < ram) ram = limit;
-    if (point_size > 0 && ram > 0)
+    AutoChunk sizing = auto_chunk(pipeline, ncpu_outer_loop);
+    if (sizing.sized)
     {
-      // A streamable pipeline never holds the point cloud
-      double bytes_per_point = pipeline.memory_per_point();
-      if (!pipeline.is_streamable()) bytes_per_point += point_size;
-      double bytes_per_area = pipeline.memory_per_area();
-      double budget = AUTO_CHUNK_SHARE*(double)ram/MAX(1, ncpu_outer_loop);
+      log(flog, verbose, "  Memory per chunk: %.0lf MB\n", sizing.budget/1e6);
+      log(flog, verbose, "  Memory per point: %.0lf bytes\n", sizing.bytes_per_point);
+      log(flog, verbose, "  Memory per m2: %.1lf bytes\n", sizing.bytes_per_area);
 
-      log(flog, verbose, "  Memory per chunk: %.0lf MB\n", budget/1e6);
-      log(flog, verbose, "  Memory per point: %.0lf bytes\n", bytes_per_point);
-      log(flog, verbose, "  Memory per m2: %.1lf bytes\n", bytes_per_area);
-
-      if (!lascatalog->set_auto_chunk(budget, bytes_per_point, bytes_per_area)) throw std::runtime_error(last_error);
+      if (!lascatalog->set_auto_chunk(sizing.budget, sizing.bytes_per_point, sizing.bytes_per_area)) throw std::runtime_error(last_error);
     }
     else
     {
-      log(flog, verbose, "  Chunks not sized: %s unknown\n", ram == 0 ? "available RAM" : "point size");
+      log(flog, verbose, "  Chunks not sized: %s unknown\n", sizing.memory_known ? "point size" : "available RAM");
     }
 
     int n = lascatalog->get_number_chunks();
