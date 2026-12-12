@@ -9,22 +9,12 @@
 - Fix: `local_maximum()` dropped some tree tops as "duplicated FID" when the stored Y integers are negative (Y offset of the file above the data).
 - Change: a LAS or LAZ file, or a tile of an EPT dataset, that ends early or cannot be decoded is now an error naming the file. The previous LASlib stopped reading it without an error, so the chunk lacked the rest of its points.
 - New: `reader()` decodes a LAZ file, COPC included, with the threads of `concurrent_points()` (the inner level of `nested()`), and the points come in the order of a sequential read. A build without OpenMP decodes in parallel too. An EPT endpoint is still decoded by one thread per chunk.
-- Fix: the stages of a pipeline run on a point cloud loaded with `read_cloud()` are given the CRS of the cloud, as for a file. `transform_crs()` followed by `rasterize()` on such a cloud no longer fails ("Access window out of range") or, on a cloud an earlier run moved to a geographic CRS, crashes, the rasters, vectors and summaries carry the CRS of the cloud, and `write_vpc()` refuses such a cloud, which has no file to list.
-- Fix: `callback()` could fail with an error such as "SET_VECTOR_ELT() can only be applied to a 'list'", or return wrong values, when R collected its garbage during `exec()`, and every later `exec()` of the session then hung. The values returned by the function of `callback()` were also kept in memory until the end of the session.
-
-# lasR 0.21.4
-
-- Fix: #355 `normalize()` / `transform_with()` produced NaN heights (written as large negative Z such as -2147483) for points lying on collinear convex hull edges. Zero-area triangles are now skipped during TIN interpolation and non-finite values are treated as no-data.
-
-# lasR 0.21.2
-
 - New: `reader()` accepts several EPT endpoints
 - New: a pipeline can read LAS files and EPT endpoints together
 - New: `multichm()` accepts `ws` as a function for a variable-size window, like `local_maximum()`
 - New: sources with different scale or offset are merged in one chunk
 - Fix: a chunk reads only the points of the part of the area of interest it was queried for, instead of every point of a shared tile, which made a zone of many scattered plots exhaust memory
 - Fix: the chunks are sized on the memory the process may use, not on the free memory of the host, so a container no longer plans chunks it cannot hold
-- Fix: #338 callback returning R object with multiple files
 - Fix: VPC output declares the point cloud extension version 2, which supports
   its point count and type without requiring encoding or per-dimension schemas.
 - Fix: reading a VPC keeps a `pc:count` that does not fit in a 32 bits integer instead of wrapping it.
@@ -70,10 +60,24 @@
 - New: `write_copc(experimental_writer = TRUE)` writes COPC files in one pass with bounded memory, and a collection written to a single `.copc.laz` gets an octree sized on the whole collection, rebuilt on a larger box if a stage moved the points out of it. New arguments `max_extra_depth`, `max_points_per_chunk` and `bbox`. The memory budgets bound the points, not the bookkeeping of the octree, which takes roughly 0.1 to 0.8 byte per point: above a third of a billion points raise `LASR_COPC_RESIDENT_BUDGET` as `?write_copc` explains
 - New: `write_vpc()` writes a 3D `proj:bbox`
 - Fix: a file written by all the chunks together (`write_las()`, `write_pcd()`, a raster or a vector file) or by `write_vpc()` that cannot be finished, on a full disk for example, fails the run instead of being reported as written
+- New: `transform_crs()` reprojects the point cloud to a target CRS (EPSG code or WKT). Unlike `set_crs()`, which only assigns a CRS, `transform_crs()` reprojects the X/Y coordinates with PROJ/GDAL, adapts the scale factors and offsets to the target CRS, updates the bounding box and tags downstream stages and writers with the target CRS. A collection of files that do not share a CRS is reprojected file by file, each from its own CRS, and the extents of the collection are expressed in the CRS of the first file. A target that describes the heights, such as `"EPSG:32617+5703"` or `4979`, reprojects Z as well; a ballpark vertical transformation, which PROJ returns when a geoid grid is missing, is refused rather than silently leaving Z untouched.
+- Fix: the stages of a pipeline run on a point cloud loaded with `read_cloud()` are given the CRS of the cloud, as for a file. `transform_crs()` followed by `rasterize()` on such a cloud no longer fails ("Access window out of range") or, on a cloud an earlier run moved to a geographic CRS, crashes, the rasters, vectors and summaries carry the CRS of the cloud, and `write_vpc()` refuses such a cloud, which has no file to list.
+- Fix: `callback()` could fail with an error such as "SET_VECTOR_ELT() can only be applied to a 'list'", or return wrong values, when R collected its garbage during `exec()`, and every later `exec()` of the session then hung. The values returned by the function of `callback()` were also kept in memory until the end of the session.
+
+# lasR 0.21.4
+
+- Fix: #355 `normalize()` / `transform_with()` produced NaN heights (written as large negative Z such as -2147483) for points lying on collinear convex hull edges. Zero-area triangles are now skipped during TIN interpolation and non-finite values are treated as no-data.
+
+# lasR 0.21.3
+
+- Fix: extra-byte attributes whose scale or offset is not flagged as set in the Extra Bytes VLR (e.g. files written by LAStools, which store a scale of 0) were read as 0 (integers) or NaN (floating point). The scale and offset are now only applied when the options bits declare them.
+
+# lasR 0.21.2
+
+- Fix: #338 callback returning R object with multiple files
 
 # lasR 0.21.1
 
-- New: `local_maximum()` and `local_maximum_raster()` now accept `ws` as a function for variable-size moving windows.
 - Fix: #323: streaming bounding box filter.
 - Fix: #317: `ptd` now bypasses processing when there are 0 points instead of throwing an error.
 - Fix: #321 `classify_with_csf()` no longer reads one element past the end of the ground-index vector once all ground points have been matched, preventing an out-of-bounds heap read on nearly every call.
@@ -87,7 +91,6 @@
 - Change: `drop_noise()` and `keep_noise()` now filter classes 7 and 18 instead of 18 only (#283)
 - New: record `use_attribute` as a field in `local_maximum()` output (#310)
 - New: operator `=` in `transform_with()` to assign a field (#314)
-- New: `transform_crs()` reprojects the point cloud to a target CRS (EPSG code or WKT). Unlike `set_crs()`, which only assigns a CRS, `transform_crs()` reprojects the X/Y coordinates with PROJ/GDAL, adapts the scale factors and offsets to the target CRS, updates the bounding box and tags downstream stages and writers with the target CRS. A collection of files that do not share a CRS is reprojected file by file, each from its own CRS, and the extents of the collection are expressed in the CRS of the first file. A target that describes the heights, such as `"EPSG:32617+5703"` or `4979`, reprojects Z as well; a ballpark vertical transformation, which PROJ returns when a geoid grid is missing, is refused rather than silently leaving Z untouched.
 
 # lasR 0.20.1
 
