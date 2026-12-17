@@ -1,6 +1,43 @@
 #include "GDALdataset.h"
 #include "NA.h"
 
+#if defined(__linux__) && GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,12,0)
+#include <linux/magic.h>
+#include <sys/vfs.h>
+
+namespace {
+class LocalGeoPackage
+{
+public:
+  LocalGeoPackage(const std::string& file, bool geopackage)
+  {
+    if (!geopackage || CPLGetConfigOption(write_option, nullptr)) return;
+    const std::string directory = CPLGetPathSafe(file.c_str());
+    struct statfs fs;
+    if (statfs(directory.empty() ? "." : directory.c_str(), &fs) != 0 ||
+        fs.f_type != NFS_SUPER_MAGIC) return;
+
+    // Keep SQLite transactions on local disk and let GDAL copy the closed file to NFS.
+    staged = true;
+    CPLSetThreadLocalConfigOption(write_option, "FORCED");
+    set_temp_dir = CPLGetConfigOption("CPL_TMPDIR", nullptr) == nullptr;
+    if (set_temp_dir) CPLSetThreadLocalConfigOption("CPL_TMPDIR", "/tmp");
+  }
+
+  ~LocalGeoPackage()
+  {
+    if (set_temp_dir) CPLSetThreadLocalConfigOption("CPL_TMPDIR", nullptr);
+    if (staged) CPLSetThreadLocalConfigOption(write_option, nullptr);
+  }
+
+private:
+  static constexpr const char* write_option = "CPL_VSIL_USE_TEMP_FILE_FOR_RANDOM_WRITE";
+  bool staged = false;
+  bool set_temp_dir = false;
+};
+}
+#endif
+
 bool GDALdataset::initialized = false;
 
 GDALdataset::GDALdataset()
@@ -202,7 +239,12 @@ bool GDALdataset::create_file()
     papszOptions = CSLSetNameValue(papszOptions, "BIGTIFF", "IF_SAFER");
   }
 
-  dataset.reset(driver->Create(file.c_str(), nXsize, nYsize, nBands, eType, papszOptions), GDALClose);
+  {
+#if defined(__linux__) && GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,12,0)
+    LocalGeoPackage local_geopackage(file, is_vector() && ext == "gpkg");
+#endif
+    dataset.reset(driver->Create(file.c_str(), nXsize, nYsize, nBands, eType, papszOptions), GDALClose);
+  }
 
   if (!dataset)
   {

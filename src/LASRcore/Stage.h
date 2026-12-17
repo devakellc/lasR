@@ -366,7 +366,7 @@ public:
   bool set_input_file_name(const std::string& file) override;
   bool set_output_file(const std::string& file) override;
   bool close_output() override { return merged ? true : vector.close(); }
-  bool finish() override { return !merged || vector.is_shared() ? true : vector.close(); }
+  bool finish() override { return vector.is_shared() || vector.close(); }
   //void clear(bool last) override;
   Vector& get_vector() { return vector; };
 
