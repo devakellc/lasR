@@ -4,36 +4,97 @@
 #if defined(__linux__) && GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,12,0)
 #include <linux/magic.h>
 #include <sys/vfs.h>
+#include <unistd.h>
+
+#include <cpl_string.h>
+
+#include <cstdlib>
+#include <string>
+#include <vector>
 
 namespace {
+bool is_nfs(const std::string& directory)
+{
+  struct statfs fs;
+  if (statfs(directory.empty() ? "." : directory.c_str(), &fs) != 0) return false;
+  return fs.f_type == NFS_SUPER_MAGIC;
+}
+
+class PrivateTempDir
+{
+public:
+  PrivateTempDir()
+  {
+    const char* configured = CPLGetConfigOption(temp_dir_option, nullptr);
+    if (configured == nullptr) configured = CPLGetConfigOption("TMPDIR", nullptr);
+    if (configured == nullptr) configured = CPLGetConfigOption("TEMP", nullptr);
+    if (configured == nullptr) configured = "/tmp";
+
+    // Staging on NFS would defeat the purpose: require a local directory for the private temp dir.
+    std::string base = configured;
+    if (base.empty() || is_nfs(base)) return;
+
+    std::string pattern = base;
+    if (pattern.back() != '/') pattern += '/';
+    pattern += "lasr-geopackage-XXXXXX";
+    std::vector<char> name(pattern.begin(), pattern.end());
+    name.push_back('\0');
+    if (char* created = mkdtemp(name.data())) path = created;
+  }
+
+  ~PrivateTempDir()
+  {
+    if (!path.empty()) rmdir(path.c_str());
+  }
+
+  std::string path;
+
+private:
+  static constexpr const char* temp_dir_option = "CPL_TMPDIR";
+};
+
+const std::string& private_temp_dir()
+{
+  static const PrivateTempDir dir;
+  return dir.path;
+}
+
 class LocalGeoPackage
 {
 public:
   LocalGeoPackage(const std::string& file, bool geopackage)
   {
-    if (!geopackage || CPLGetConfigOption(write_option, nullptr)) return;
-    const std::string directory = CPLGetPathSafe(file.c_str());
-    struct statfs fs;
-    if (statfs(directory.empty() ? "." : directory.c_str(), &fs) != 0 ||
-        fs.f_type != NFS_SUPER_MAGIC) return;
+    if (!geopackage) return;
 
-    // Keep SQLite transactions on local disk and let GDAL copy the closed file to NFS.
+    // GDAL stages local files only for FORCED, so treat only an explicit false as an opt-out.
+    const char* configured = CPLGetConfigOption(write_option, nullptr);
+    if (configured != nullptr && !CPLTestBool(configured)) return;
+
+    const std::string directory = CPLGetPathSafe(file.c_str());
+    if (!is_nfs(directory)) return;
+
+    const std::string& temp = private_temp_dir();
+    if (temp.empty()) return;
+
+    // Keep SQLite transactions in a private local directory and let GDAL copy the closed file to NFS.
     staged = true;
     CPLSetThreadLocalConfigOption(write_option, "FORCED");
-    set_temp_dir = CPLGetConfigOption("CPL_TMPDIR", nullptr) == nullptr;
-    if (set_temp_dir) CPLSetThreadLocalConfigOption("CPL_TMPDIR", "/tmp");
+    CPLSetThreadLocalConfigOption(temp_dir_option, temp.c_str());
   }
 
   ~LocalGeoPackage()
   {
-    if (set_temp_dir) CPLSetThreadLocalConfigOption("CPL_TMPDIR", nullptr);
-    if (staged) CPLSetThreadLocalConfigOption(write_option, nullptr);
+    if (staged)
+    {
+      CPLSetThreadLocalConfigOption(temp_dir_option, nullptr);
+      CPLSetThreadLocalConfigOption(write_option, nullptr);
+    }
   }
 
 private:
   static constexpr const char* write_option = "CPL_VSIL_USE_TEMP_FILE_FOR_RANDOM_WRITE";
+  static constexpr const char* temp_dir_option = "CPL_TMPDIR";
   bool staged = false;
-  bool set_temp_dir = false;
 };
 }
 #endif
@@ -241,7 +302,7 @@ bool GDALdataset::create_file()
 
   {
 #if defined(__linux__) && GDAL_VERSION_NUM >= GDAL_COMPUTE_VERSION(3,12,0)
-    LocalGeoPackage local_geopackage(file, is_vector() && ext == "gpkg");
+    LocalGeoPackage local_geopackage(file, ext == "gpkg");
 #endif
     dataset.reset(driver->Create(file.c_str(), nXsize, nYsize, nBands, eType, papszOptions), GDALClose);
   }
