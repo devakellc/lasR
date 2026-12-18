@@ -266,13 +266,14 @@ bool StageRaster::set_chunk(Chunk& chunk)
 
   // merged = true: there is only one master raster that cover the file collection. Each chunk
   //    is written to this master file
-  // merged = false: each chunk is written in a new file. We must destroy the previous raster object
-  //    and create a new one with the same properties (CRS, band names, resolution, etc...).
-  //    Destroying a raster closes the underlying file.
+  // merged = false: finish the previous output before moving to the next chunk.
   if (merged)
     raster.set_chunk(chunk); // Same gdal dataset but new location
   else
+  {
+    if (!raster.close()) return false;
     raster = Raster(raster, chunk); // New gdal datset and new location
+  }
 
   return true;
 }
@@ -363,13 +364,14 @@ bool StageVector::set_chunk(Chunk& chunk)
 
   // merged = true: there is only one master vector file that cover the file collection. Each chunk
   //    is written to this master file
-  // merged = false: each chunk is written in a new file. We must destroy the previous vector object
-  //    and create a new one with the same properties (CRS, number of attributes, etc...).
-  //    Destroying a vector closes the underlying file.
+  // merged = false: finish the previous output before moving to the next chunk.
   if (merged)
     vector.set_chunk(chunk);
   else
+  {
+    if (!vector.close()) return false;
     vector = Vector(vector, chunk);
+  }
 
   return true;
 }
